@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use exp_anyapp_mcp::ax::mock::MockAxBackend;
 use exp_anyapp_mcp::mcp::auth_gate::{approval_topic, canonical_json};
 use exp_anyapp_mcp::mcp::protocol::{serve_mcp_stdio, MAX_JSONRPC_LINE_BYTES};
-use exp_anyapp_mcp::{spawn_anyapp_host, RpcMcpBackend, MCP_BRIDGE_TOPICS};
+use exp_anyapp_mcp::{mcp_bridge_topics_for_peer, spawn_anyapp_host, RpcMcpBackend};
 use mod_net::{BackoffPolicy, Invite, LinkState, NetConfig, NetNode, PeerLink};
 use serde_json::{json, Value};
 use skidact_auth::{
@@ -79,7 +79,7 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_one_time_approval() {
             Arc::new(Bus::new(BusConfig::default()).unwrap()),
         );
         let rev_host = Arc::new(RevocationSet::new());
-        let topics: Vec<String> = MCP_BRIDGE_TOPICS.into_iter().map(str::to_string).collect();
+        let topics = mcp_bridge_topics_for_peer(&kp_client.id().0);
 
         let nh = NetNode::bind(
             &kp_host,
@@ -144,14 +144,16 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_one_time_approval() {
             kp_host.id().0,
             Arc::clone(&rev_host),
             Arc::clone(&mock_ax),
-            None,
             Some(encode_hex(&sess_ticket)),
         )
         .unwrap();
 
         let (c_in, s_in) = tokio::io::duplex(512 * 1024);
         let (s_out, c_out) = tokio::io::duplex(512 * 1024);
-        let backend = Arc::new(RpcMcpBackend::new(&bus_cli, Duration::from_secs(3)).unwrap());
+        let backend = Arc::new(
+            RpcMcpBackend::new_for_peer(&bus_cli, kp_client.id().0, Duration::from_secs(3))
+                .unwrap(),
+        );
         let mcp_task = tokio::spawn(async move {
             let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
         });
@@ -541,7 +543,6 @@ fn macos_live_textedit_background_e2e() {
             kp.id().0,
             Arc::clone(&rev),
             ax,
-            None,
             Some(encode_hex(&sess)),
         )
         .unwrap();
@@ -671,7 +672,7 @@ fn macos_live_real_app_wan_demo() {
             Arc::new(Bus::new(BusConfig::default()).unwrap()),
         );
         let rev_host = Arc::new(RevocationSet::new());
-        let topics: Vec<String> = MCP_BRIDGE_TOPICS.into_iter().map(str::to_string).collect();
+        let topics = mcp_bridge_topics_for_peer(&kp_client.id().0);
 
         let nh = NetNode::bind(
             &kp_host,
@@ -746,14 +747,15 @@ fn macos_live_real_app_wan_demo() {
             kp_host.id().0,
             Arc::clone(&rev_host),
             ax,
-            None,
             Some(encode_hex(&sess_ticket)),
         )
         .unwrap();
 
         let (c_in, s_in) = tokio::io::duplex(512 * 1024);
         let (s_out, c_out) = tokio::io::duplex(512 * 1024);
-        let backend = Arc::new(RpcMcpBackend::new(&bus_cli, Duration::from_secs(5)).unwrap());
+        let backend = Arc::new(
+            RpcMcpBackend::new_for_peer(&bus_cli, kp_client.id().0, Duration::from_secs(5)).unwrap(),
+        );
         let mcp = tokio::spawn(async move {
             let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
         });
@@ -890,322 +892,6 @@ fn macos_live_real_app_wan_demo() {
         drop(w);
         let _ = mcp.await;
         host_srv.abort();
-        assert_eq!(link.shutdown().await, mod_net::LinkStopReason::Shutdown);
-        bh.shutdown().await;
-        nh.close().await;
-        Arc::try_unwrap(nc).ok().unwrap().close().await;
-    });
-}
-
-#[test]
-fn vault_write_note_security_and_atomic_e2e() {
-    use exp_anyapp_mcp::vault::ScopedVault;
-
-    let root = std::path::PathBuf::from(format!("/tmp/skidact-vault-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let escape_dir =
-        std::path::PathBuf::from(format!("/tmp/skidact-vault-escape-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&escape_dir);
-    std::fs::create_dir_all(&escape_dir).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&escape_dir, root.join("sym")).unwrap();
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        let (kp_host, kp_client) = (NodeKeypair::generate(), NodeKeypair::generate());
-        let (bus_host, bus_cli) = (
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-        );
-        let rev_host = Arc::new(RevocationSet::new());
-        let topics: Vec<String> = MCP_BRIDGE_TOPICS.into_iter().map(str::to_string).collect();
-        let nh = NetNode::bind(
-            &kp_host,
-            Arc::clone(&bus_host),
-            Arc::clone(&rev_host),
-            NetConfig {
-                allow_peers: vec![kp_client.id()],
-                bridge_topics: topics.clone(),
-                ticket_issuer: Some(kp_host.id().0),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let nc = Arc::new(
-            NetNode::bind(
-                &kp_client,
-                Arc::clone(&bus_cli),
-                Arc::new(RevocationSet::new()),
-                NetConfig {
-                    allow_peers: vec![kp_host.id()],
-                    bridge_topics: topics,
-                    ticket_issuer: Some(kp_host.id().0),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap(),
-        );
-        let host_ticket = issue(&kp_host, kp_host.id(), 1, 0, vec!["mcp.*"], vec!["mcp.*"]);
-        let sess_ticket = issue(&kp_host, kp_client.id(), 2, 0, vec!["mcp.*"], vec!["mcp.*"]);
-        let inv = Invite::decode(
-            &Invite {
-                addr: nh.loopback_addr(),
-                ticket: sess_ticket.clone(),
-                relay_auth_token: None,
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-        let acc = tokio::spawn(async move { (nh.accept_peer(host_ticket).await.unwrap(), nh) });
-        let link = PeerLink::from_invite(Arc::clone(&nc), &inv, BackoffPolicy::default());
-        let mut st_rx = link.subscribe_state();
-        while *st_rx.borrow() != LinkState::Connected {
-            st_rx.changed().await.unwrap();
-        }
-        let (bh, nh) = acc.await.unwrap();
-
-        let vault = Arc::new(ScopedVault::new(root.clone()));
-        let srv = spawn_anyapp_host(
-            &bus_host,
-            kp_host.id().0,
-            Arc::clone(&rev_host),
-            Arc::new(MockAxBackend::default()),
-            Some(vault),
-            Some(encode_hex(&sess_ticket)),
-        )
-        .unwrap();
-
-        let (c_in, s_in) = tokio::io::duplex(512 * 1024);
-        let (s_out, c_out) = tokio::io::duplex(512 * 1024);
-        let backend = Arc::new(RpcMcpBackend::new(&bus_cli, Duration::from_secs(3)).unwrap());
-        let mcp = tokio::spawn(async move {
-            let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
-        });
-        let mut w = c_in;
-        let mut r = BufReader::new(c_out);
-        let _ = rpc_send(&mut w, &mut r, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
-        let list = rpc_send(&mut w, &mut r, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
-
-        let args_ok = json!({ "rel_path": "01-Architecture/test.md", "content": "# 测试\n\n[[00-Index]]\n" });
-        // 1. Unapproved blocked
-        let unapp = rpc_send(&mut w, &mut r, json!({
-            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "vault_write_note", "arguments": args_ok.clone() }
-        })).await;
-        assert_eq!(unapp["result"]["isError"], true);
-        assert!(unapp["result"]["content"][0]["text"].as_str().unwrap().starts_with("APPROVAL_REQUIRED tool=tool.vault_write_note."));
-
-        // 2. Wildcard blocked
-        let wild = issue(&kp_host, kp_client.id(), 30, FLAG_ONE_TIME, vec!["tool.vault_write_note.*"], vec![]);
-        let wild_r = rpc_send(&mut w, &mut r, json!({
-            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "vault_write_note", "arguments": args_ok.clone(), "_meta": { "skidact_approval_ticket": encode_hex(&wild) } }
-        })).await;
-        assert_eq!(wild_r["result"]["isError"], true);
-
-        // 3. Path traversal / symlink / dotfile / non-.md blocked even with valid FLAG_ONE_TIME
-        for (idx, bad_p) in ["../evil.md", ".obsidian/app.json", "/tmp/abs.md", "a\\b.md", "note.txt", "sym/escape.md"].into_iter().enumerate() {
-            let bad_args = json!({ "rel_path": bad_p, "content": "# x" });
-            let (t, _) = approval_topic("vault_write_note", &bad_args).unwrap();
-            let tik = issue(&kp_host, kp_client.id(), 40 + idx as u8, FLAG_ONE_TIME, vec![&t], vec![]);
-            let res = rpc_send(&mut w, &mut r, json!({
-                "jsonrpc": "2.0", "id": 10 + idx, "method": "tools/call",
-                "params": { "name": "vault_write_note", "arguments": bad_args, "_meta": { "skidact_approval_ticket": encode_hex(&tik) } }
-            })).await;
-            assert_eq!(res["result"]["isError"], true, "expected reject for {bad_p}");
-        }
-
-        // 4. Exact FLAG_ONE_TIME succeeds once, writes atomically, replay fails
-        let (ok_t, _) = approval_topic("vault_write_note", &args_ok).unwrap();
-        let ok_tik = issue(&kp_host, kp_client.id(), 60, FLAG_ONE_TIME, vec![&ok_t], vec![]);
-        let ok_hex = encode_hex(&ok_tik);
-        let ok_r = rpc_send(&mut w, &mut r, json!({
-            "jsonrpc": "2.0", "id": 20, "method": "tools/call",
-            "params": { "name": "vault_write_note", "arguments": args_ok.clone(), "_meta": { "skidact_approval_ticket": ok_hex } }
-        })).await;
-        assert_eq!(ok_r["result"]["isError"], false);
-        assert_eq!(std::fs::read_to_string(root.join("01-Architecture/test.md")).unwrap(), "# 测试\n\n[[00-Index]]\n");
-
-        let replay = rpc_send(&mut w, &mut r, json!({
-            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
-            "params": { "name": "vault_write_note", "arguments": args_ok, "_meta": { "skidact_approval_ticket": ok_hex } }
-        })).await;
-        assert_eq!(replay["result"]["isError"], true);
-
-        drop(w);
-        let _ = mcp.await;
-        srv.abort();
-        assert_eq!(link.shutdown().await, mod_net::LinkStopReason::Shutdown);
-        bh.shutdown().await;
-        nh.close().await;
-        Arc::try_unwrap(nc).ok().unwrap().close().await;
-    });
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&escape_dir);
-}
-
-#[test]
-#[ignore = "pushes staged markdown dir to vault root via real skidact MCP + FLAG_ONE_TIME + optional Obsidian AX check"]
-fn dogfood_push_staging_dir_to_obsidian_via_skidact() {
-    use exp_anyapp_mcp::vault::ScopedVault;
-    use std::io::Write;
-    use std::path::Path;
-
-    let staging = std::path::PathBuf::from(std::env::var("SKIDACT_STAGING_DIR").unwrap());
-    let vault_root = std::path::PathBuf::from(std::env::var("SKIDACT_VAULT_ROOT").unwrap());
-    let forbidden = std::env::var("SKIDACT_FORBIDDEN_SUBSTR").ok();
-    let obsidian_pid: Option<i32> = std::env::var("SKIDACT_OBSIDIAN_PID")
-        .ok()
-        .and_then(|s| s.trim().parse().ok());
-
-    fn collect_md(base: &Path, cur: &Path, out: &mut Vec<(String, String)>) {
-        let mut ents: Vec<_> = std::fs::read_dir(cur)
-            .unwrap()
-            .map(|e| e.unwrap())
-            .collect();
-        ents.sort_by_key(|e| e.file_name());
-        for ent in ents {
-            let p = ent.path();
-            if p.is_dir() {
-                collect_md(base, &p, out);
-            } else if p.extension().and_then(|s| s.to_str()) == Some("md") {
-                let rel = p
-                    .strip_prefix(base)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let body = std::fs::read_to_string(&p).unwrap();
-                assert!(!body.trim().is_empty(), "empty note: {rel}");
-                for pat in ["BEGIN PRIVATE KEY", "shared_token ="] {
-                    assert!(!body.contains(pat), "secret pattern {pat} found in {rel}");
-                }
-                if let Some(pos) = body.find("skinv1_") {
-                    let tail = &body[pos + 7..];
-                    let token_len = tail
-                        .bytes()
-                        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
-                        .count();
-                    assert!(token_len < 40, "real skinv1_ invite token found in {rel}");
-                }
-                if let Some(ref f) = None::<String> {
-                    let _ = f;
-                }
-                out.push((rel, body));
-            }
-        }
-    }
-    let mut notes = Vec::new();
-    collect_md(&staging, &staging, &mut notes);
-    assert!(!notes.is_empty(), "no staged notes found");
-    if let Some(ref secret) = forbidden {
-        if !secret.is_empty() {
-            for (rel, body) in &notes {
-                assert!(
-                    !body.contains(secret),
-                    "forbidden relay secret found in {rel}"
-                );
-            }
-        }
-    }
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        let (kp_host, kp_client) = (NodeKeypair::generate(), NodeKeypair::generate());
-        let (bus_host, bus_cli) = (
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-        );
-        let rev_host = Arc::new(RevocationSet::new());
-        let topics: Vec<String> = MCP_BRIDGE_TOPICS.into_iter().map(str::to_string).collect();
-        let nh = NetNode::bind(
-            &kp_host, Arc::clone(&bus_host), Arc::clone(&rev_host),
-            NetConfig { allow_peers: vec![kp_client.id()], bridge_topics: topics.clone(), ticket_issuer: Some(kp_host.id().0), ..Default::default() },
-        ).await.unwrap();
-        let nc = Arc::new(NetNode::bind(
-            &kp_client, Arc::clone(&bus_cli), Arc::new(RevocationSet::new()),
-            NetConfig { allow_peers: vec![kp_host.id()], bridge_topics: topics, ticket_issuer: Some(kp_host.id().0), ..Default::default() },
-        ).await.unwrap());
-
-        let host_ticket = issue(&kp_host, kp_host.id(), 1, 0, vec!["mcp.*"], vec!["mcp.*"]);
-        let sess_ticket = issue(&kp_host, kp_client.id(), 2, 0, vec!["mcp.*", "tool.ax_list_windows", "tool.ax_snapshot"], vec!["mcp.*"]);
-        let inv = Invite::decode(&Invite { addr: nh.loopback_addr(), ticket: sess_ticket.clone(), relay_auth_token: None }.encode().unwrap()).unwrap();
-        let acc = tokio::spawn(async move { (nh.accept_peer(host_ticket).await.unwrap(), nh) });
-        let link = PeerLink::from_invite(Arc::clone(&nc), &inv, BackoffPolicy::default());
-        let mut st_rx = link.subscribe_state();
-        while *st_rx.borrow() != LinkState::Connected {
-            st_rx.changed().await.unwrap();
-        }
-        let (bh, nh) = acc.await.unwrap();
-
-        let vault = Arc::new(ScopedVault::new(vault_root.clone()));
-        #[cfg(target_os = "macos")]
-        let srv = spawn_anyapp_host(
-            &bus_host, kp_host.id().0, Arc::clone(&rev_host),
-            Arc::new(exp_anyapp_mcp::ax::macos::CidreAxBackend::new(obsidian_pid)),
-            Some(vault), Some(encode_hex(&sess_ticket)),
-        ).unwrap();
-        #[cfg(not(target_os = "macos"))]
-        let srv = spawn_anyapp_host(
-            &bus_host, kp_host.id().0, Arc::clone(&rev_host),
-            Arc::new(MockAxBackend::default()),
-            Some(vault), Some(encode_hex(&sess_ticket)),
-        ).unwrap();
-
-        let (c_in, s_in) = tokio::io::duplex(512 * 1024);
-        let (s_out, c_out) = tokio::io::duplex(512 * 1024);
-        let backend = Arc::new(RpcMcpBackend::new(&bus_cli, Duration::from_secs(5)).unwrap());
-        let mcp = tokio::spawn(async move { let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await; });
-        let mut w = c_in;
-        let mut r = BufReader::new(c_out);
-        let _ = rpc_send(&mut w, &mut r, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
-
-        // Prove unapproved write fails closed first
-        let first_args = json!({ "rel_path": notes[0].0, "content": notes[0].1 });
-        let unapp = rpc_send(&mut w, &mut r, json!({
-            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": "vault_write_note", "arguments": first_args }
-        })).await;
-        assert_eq!(unapp["result"]["isError"], true);
-
-        for (i, (rel, body)) in notes.iter().enumerate() {
-            let args = json!({ "rel_path": rel, "content": body });
-            let (topic, _) = approval_topic("vault_write_note", &args).unwrap();
-            let tik = issue(&kp_host, kp_client.id(), 100 + i as u8, FLAG_ONE_TIME, vec![&topic], vec![]);
-            let res = rpc_send(&mut w, &mut r, json!({
-                "jsonrpc": "2.0", "id": 10 + i, "method": "tools/call",
-                "params": { "name": "vault_write_note", "arguments": args, "_meta": { "skidact_approval_ticket": encode_hex(&tik) } }
-            })).await;
-            assert_eq!(res["result"]["isError"], false, "write failed for {rel}: {res}");
-            let _ = writeln!(std::io::stdout().lock(), "DOGFOOD_WROTE {rel} ({} bytes)", body.len());
-        }
-
-        if let Some(pid) = obsidian_pid {
-            let ax_res = rpc_send(&mut w, &mut r, json!({
-                "jsonrpc": "2.0", "id": 999, "method": "tools/call",
-                "params": { "name": "ax_snapshot", "arguments": { "pid": pid, "max_depth": 8, "max_nodes": 256 } }
-            })).await;
-            let _ = writeln!(
-                std::io::stdout().lock(),
-                "OBSIDIAN_AX_CHECK isError={} len={}",
-                ax_res["result"]["isError"],
-                ax_res["result"]["content"][0]["text"].as_str().map_or(0, str::len)
-            );
-        }
-
-        drop(w);
-        let _ = mcp.await;
-        srv.abort();
         assert_eq!(link.shutdown().await, mod_net::LinkStopReason::Shutdown);
         bh.shutdown().await;
         nh.close().await;

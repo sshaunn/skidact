@@ -15,6 +15,9 @@ pub struct VerifyPolicy {
     pub max_ttl_s: u64,
     pub max_clock_skew_s: u64,
     pub min_iat_unix_s: u64,
+    pub require_one_time_only: bool,
+    pub forbid_wildcards: bool,
+    pub forbid_sub: bool,
 }
 
 impl Default for VerifyPolicy {
@@ -23,6 +26,23 @@ impl Default for VerifyPolicy {
             max_ttl_s: 86_400,
             max_clock_skew_s: 30,
             min_iat_unix_s: 0,
+            require_one_time_only: false,
+            forbid_wildcards: false,
+            forbid_sub: false,
+        }
+    }
+}
+
+impl VerifyPolicy {
+    /// Strict attenuation policy for non-root approver keys (one-time, <=120s TTL, no wildcards/sub).
+    pub fn approver_default() -> Self {
+        Self {
+            max_ttl_s: 120,
+            max_clock_skew_s: 30,
+            min_iat_unix_s: 0,
+            require_one_time_only: true,
+            forbid_wildcards: true,
+            forbid_sub: true,
         }
     }
 }
@@ -58,6 +78,9 @@ pub struct VerifiedTicket {
 impl VerifiedTicket {
     pub fn can_pub(&self, topic: &str) -> bool {
         self.allow_pub.iter().any(|p| topic_matches(p, topic))
+    }
+    pub fn has_exact_pub(&self, topic: &str) -> bool {
+        self.allow_pub.iter().any(|p| p == topic)
     }
     pub fn can_sub(&self, topic: &str) -> bool {
         self.allow_sub.iter().any(|p| topic_matches(p, topic))
@@ -191,8 +214,25 @@ impl UnverifiedTicket {
                 && self.exp_unix_s - self.iat_unix_s <= policy.max_ttl_s,
             AuthError::TtlExceeded
         );
+        if policy.require_one_time_only {
+            req!((self.flags & FLAG_ONE_TIME) != 0, AuthError::PolicyDenied);
+        }
+        if policy.forbid_sub {
+            req!(self.allow_sub.is_empty(), AuthError::PolicyDenied);
+        }
+        if policy.forbid_wildcards {
+            req!(
+                !self
+                    .allow_pub
+                    .iter()
+                    .chain(&self.allow_sub)
+                    .any(|p| p.contains('*')),
+                AuthError::PolicyDenied
+            );
+        }
+        let min_iat = policy.min_iat_unix_s.max(revocations.min_iat_unix_s());
         req!(
-            self.iat_unix_s >= policy.min_iat_unix_s && !revocations.is_revoked(&self.ticket_id),
+            self.iat_unix_s >= min_iat && !revocations.is_revoked(&self.ticket_id),
             AuthError::RevokedOrReplayed
         );
         req!(
@@ -207,7 +247,12 @@ impl UnverifiedTicket {
         )
         .map_err(|_| AuthError::BadSignature)?;
         if (self.flags & FLAG_ONE_TIME) != 0 {
-            revocations.record_or_revoke(self.ticket_id, self.exp_unix_s, now_unix_s)?;
+            revocations.record_or_revoke_with_skew(
+                self.ticket_id,
+                self.exp_unix_s,
+                now_unix_s,
+                policy.max_clock_skew_s,
+            )?;
         }
         Ok(VerifiedTicket {
             flags: self.flags,

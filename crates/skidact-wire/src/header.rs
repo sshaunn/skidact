@@ -6,6 +6,9 @@ pub const MAGIC: [u8; 2] = *b"SK";
 pub const WIRE_VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 24;
 pub const MAX_PAYLOAD_LEN: u32 = 1_048_576;
+pub const MAX_PING_PAYLOAD_LEN: usize = 64;
+pub const TLV_ORIGIN_NODE_ID: u8 = 0x01;
+pub const ORIGIN_TLV_LEN: u16 = 34;
 pub const FLAG_UNRELIABLE_OK: u16 = 0x0001;
 pub const CRITICAL_FLAGS_MASK: u16 = 0xFF00;
 
@@ -225,4 +228,40 @@ pub fn decode_err(buf: &[u8]) -> Result<(u16, &str), WireError> {
     let msg = core::str::from_utf8(buf.get(4..).ok_or(WireError::InvalidControlPayload)?)
         .map_err(|_| WireError::InvalidControlPayload)?;
     Ok((u16::from_le_bytes([h[0], h[1]]), msg))
+}
+
+/// Encodes `[type=0x01, len=32, node_id[32]]` into `out`.
+pub fn encode_origin_tlv(node_id: &[u8; 32], out: &mut [u8; 34]) {
+    if let Some((hdr, body)) = out.split_at_mut_checked(2) {
+        if let Some((ty, len)) = hdr.split_at_mut_checked(1) {
+            ty.copy_from_slice(&[TLV_ORIGIN_NODE_ID]);
+            len.copy_from_slice(&[32]);
+        }
+        body.copy_from_slice(node_id);
+    }
+}
+
+/// Validates leading `ext_len` TLV slice, rejecting truncated or duplicate `TLV_ORIGIN_NODE_ID`.
+pub fn parse_origin_tlv(
+    ext_len: u16,
+    payload: &[u8],
+) -> Result<(Option<[u8; 32]>, &[u8]), WireError> {
+    let ext = usize::from(ext_len);
+    let mut cur = payload.get(..ext).ok_or(WireError::InvalidExtLen)?;
+    let user_payload = payload.get(ext..).ok_or(WireError::InvalidExtLen)?;
+    let mut origin: Option<[u8; 32]> = None;
+    while !cur.is_empty() {
+        let ty = *cur.first().ok_or(WireError::InvalidExtLen)?;
+        let len = usize::from(*cur.get(1).ok_or(WireError::InvalidExtLen)?);
+        let val = cur.get(2..2 + len).ok_or(WireError::InvalidExtLen)?;
+        cur = cur.get(2 + len..).ok_or(WireError::InvalidExtLen)?;
+        if ty == TLV_ORIGIN_NODE_ID {
+            if origin.is_some() {
+                return Err(WireError::InvalidExtLen);
+            }
+            let arr: [u8; 32] = val.try_into().map_err(|_| WireError::InvalidExtLen)?;
+            origin = Some(arr);
+        }
+    }
+    Ok((origin, user_payload))
 }

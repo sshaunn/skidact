@@ -174,7 +174,10 @@ where
     let (mut frames, mut bytes) = (0usize, 0usize);
     while let Ok(Some((hdr, payload))) = reader.read_frame(&mut rx, state.cfg.partial_timeout).await
     {
-        if Instant::now() >= ctx.expires_at {
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if now_s >= ctx.ticket.expires_at_unix_s() || Instant::now() >= ctx.expires_at {
             break;
         }
         let ep = state.revocations.epoch();

@@ -298,5 +298,87 @@ fn t6_active_revoke_t8_auth_t8b_exhaust_t9_bomb_t11_path_and_unsub() {
             .unwrap();
         assert!(srv2.await.unwrap().is_ok());
         let _ = VerifyPolicy::default();
+
+        // v0.3.1: UDS ext_len != 0 on Data MUST be rejected (prevents TLV_ORIGIN_NODE_ID spoofing)
+        let (mut c_ext, s_ext) = tokio::io::duplex(4096);
+        let (sr_e, sw_e) = tokio::io::split(s_ext);
+        let srv_e = tokio::spawn(serve_stream(Arc::clone(&state), sr_e, sw_e));
+        let t_ok = UnverifiedTicket::issue(
+            &kp,
+            [0u8; 32],
+            [9u8; 16],
+            now,
+            now + 60,
+            0,
+            vec!["act.*".into()],
+            vec!["act.*".into()],
+        )
+        .unwrap();
+        c_ext
+            .write_all(&raw_frame(FrameKind::Auth, TopicId::CONTROL, 1, &t_ok))
+            .await
+            .unwrap();
+        c_ext.read_exact(&mut ack).await.unwrap();
+        let tn_ok = encode_bind_pub("act.one", &mut tb).unwrap();
+        c_ext
+            .write_all(&raw_frame(
+                FrameKind::BindPub,
+                TopicId::CONTROL,
+                2,
+                &tb[..tn_ok],
+            ))
+            .await
+            .unwrap();
+        c_ext.read_exact(&mut ack).await.unwrap();
+        let bind_tid = FrameHeader::decode(&ack).unwrap().topic_id;
+
+        // Oversized Ping (> 64B) rejected
+        let mut ping_hdr = [0u8; 24];
+        FrameHeader::ctrl(FrameKind::Ping, TopicId::CONTROL, 3, 65)
+            .encode(&mut ping_hdr)
+            .unwrap();
+        c_ext.write_all(&ping_hdr).await.unwrap();
+        c_ext.write_all(&[b'p'; 65]).await.unwrap();
+        c_ext.read_exact(&mut err_hdr).await.unwrap();
+        assert_eq!(FrameHeader::decode(&err_hdr).unwrap().kind, FrameKind::Err);
+        let _ = srv_e.await;
+
+        // Forged ext_len=34 Data rejected
+        let (mut c_ext2, s_ext2) = tokio::io::duplex(4096);
+        let (sr_e2, sw_e2) = tokio::io::split(s_ext2);
+        let srv_e2 = tokio::spawn(serve_stream(Arc::clone(&state), sr_e2, sw_e2));
+        c_ext2
+            .write_all(&raw_frame(FrameKind::Auth, TopicId::CONTROL, 1, &t_ok))
+            .await
+            .unwrap();
+        c_ext2.read_exact(&mut ack).await.unwrap();
+        c_ext2
+            .write_all(&raw_frame(
+                FrameKind::BindPub,
+                TopicId::CONTROL,
+                2,
+                &tb[..tn_ok],
+            ))
+            .await
+            .unwrap();
+        c_ext2.read_exact(&mut ack).await.unwrap();
+        let _ = bind_tid;
+        let forged_tid = FrameHeader::decode(&ack).unwrap().topic_id;
+        let mut forged_hdr = [0u8; 24];
+        FrameHeader {
+            kind: FrameKind::Data,
+            flags: 0,
+            ext_len: 34,
+            topic_id: forged_tid,
+            payload_len: 36,
+            seq: 4,
+        }
+        .encode(&mut forged_hdr)
+        .unwrap();
+        c_ext2.write_all(&forged_hdr).await.unwrap();
+        c_ext2.write_all(&[0x01u8; 36]).await.unwrap();
+        c_ext2.read_exact(&mut err_hdr).await.unwrap();
+        assert_eq!(FrameHeader::decode(&err_hdr).unwrap().kind, FrameKind::Err);
+        let _ = srv_e2.await;
     });
 }

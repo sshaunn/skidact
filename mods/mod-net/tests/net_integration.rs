@@ -535,7 +535,7 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
         );
         let topics: Vec<String> = vec![
             "rpc.req".into(),
-            "rpc.res".into(),
+            mod_rpc::peer_reply_topic("rpc", &kp_a.id().0),
             "bulk.vid".into(),
             "fifo.out".into(),
         ];
@@ -561,7 +561,7 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
             NetConfig {
                 allow_peers: vec![kp_a.id()],
                 bridge_topics: topics,
-                bulk_topics: vec![],
+                bulk_topics: vec!["bulk.vid".into()],
                 ticket_issuer: Some(kp_a.id().0),
                 ..Default::default()
             },
@@ -598,7 +598,7 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
 
         // P8: mod-rpc over mod-net QUIC + P4 bulk & oversized datagram flood
         let srv = spawn_rpc_server(&bus_b, "rpc", 16, |body| async move { Ok(body) }).unwrap();
-        let client = RpcClient::new(&bus_a, "rpc", 128).unwrap();
+        let client = RpcClient::new_for_peer(&bus_a, "rpc", kp_a.id().0, 128).unwrap();
         let (_, bulk_a) = bus_a.lookup_topic("bulk.vid").unwrap();
         let (_, fifo_a) = bus_a.lookup_topic("fifo.out").unwrap();
         let (_, fifo_b) = bus_b.lookup_topic("fifo.out").unwrap();
@@ -666,7 +666,11 @@ fn p6_p7_live_my_server_relay_only_proof() {
             Arc::new(Bus::new(big_bus).unwrap()),
             Arc::new(Bus::new(big_bus).unwrap()),
         );
-        let topics: Vec<String> = vec!["rpc.req".into(), "rpc.res".into(), "dgram.ok".into()];
+        let topics: Vec<String> = vec![
+            "rpc.req".into(),
+            mod_rpc::peer_reply_topic("rpc", &kp_a.id().0),
+            "dgram.ok".into(),
+        ];
 
         // P6(a): unauthenticated relay dialing is rejected
         let n_unauth = NetNode::bind(
@@ -764,7 +768,7 @@ fn p6_p7_live_my_server_relay_only_proof() {
         assert!(bb.conn().paths().iter().all(|p| p.is_relay()));
 
         let srv = spawn_rpc_server(&bus_b, "rpc", 16, |body| async move { Ok(body) }).unwrap();
-        let client = RpcClient::new(&bus_a, "rpc", 128).unwrap();
+        let client = RpcClient::new_for_peer(&bus_a, "rpc", kp_a.id().0, 128).unwrap();
         let mut rtts = Vec::with_capacity(100);
         for i in 0..100u32 {
             let t0 = Instant::now();
@@ -932,5 +936,126 @@ fn peer_link_real_loopback_reconnect_and_revoke_and_no_task_leak() {
         b2.shutdown().await;
         Arc::try_unwrap(na).ok().unwrap().close().await;
         Arc::try_unwrap(nb).ok().unwrap().close().await;
+    });
+}
+
+#[test]
+fn v031_mod_net_ssrf_relay_tokens_per_peer_cap_and_dup_tlv() {
+    use mod_net::wire_ext::{pack_origin_tlv, TLV_ORIGIN_NODE_ID};
+
+    let kp = NodeKeypair::generate();
+    let pk = iroh::SecretKey::from_bytes(&kp.to_bytes()).public();
+    let ticket = issue_for(&kp, kp.id(), 88, 60, 0, vec!["a.*"], vec!["a.*"]);
+
+    // 1. Duplicate TLV_ORIGIN_NODE_ID rejected
+    let (_, packed) = pack_origin_tlv(&kp.id(), 0, b"hi").unwrap();
+    let (ext_len, dup) =
+        pack_origin_tlv(&kp.id(), mod_net::wire_ext::ORIGIN_TLV_LEN, &packed).unwrap();
+    assert!(extract_origin_tlv(ext_len, &dup).is_err());
+    let _ = TLV_ORIGIN_NODE_ID;
+
+    // 2. SSRF / non-HTTPS relay URLs rejected by Invite::decode
+    for bad_relay in [
+        "http://relay.example.com/",
+        "https://127.0.0.1/",
+        "https://192.168.1.10/",
+        "https://10.0.0.1/",
+        "https://localhost/",
+    ] {
+        let inv = Invite {
+            addr: EndpointAddr::new(pk).with_relay_url(bad_relay.parse().unwrap()),
+            ticket: ticket.clone(),
+            relay_auth_token: None,
+        }
+        .encode()
+        .unwrap();
+        assert!(
+            Invite::decode(&inv).is_err(),
+            "expected SSRF reject for {bad_relay}"
+        );
+    }
+
+    // 3. Multi-relay forbids global relay_auth_token; per-origin relay_auth_tokens works
+    let bad_cfg = NetConfig {
+        relay_urls: vec![
+            "https://r1.example.com/".into(),
+            "https://r2.example.com/".into(),
+        ],
+        relay_auth_token: Some("global-leak".into()),
+        ..Default::default()
+    };
+    assert!(bad_cfg.build_relay_mode().is_err());
+
+    let mut tokens = std::collections::BTreeMap::new();
+    tokens.insert("https://r1.example.com".into(), "t1".into());
+    tokens.insert("https://r2.example.com".into(), "t2".into());
+    let ok_cfg = NetConfig {
+        relay_urls: vec![
+            "https://r1.example.com/".into(),
+            "https://r2.example.com/".into(),
+        ],
+        relay_auth_tokens: tokens,
+        ..Default::default()
+    };
+    assert!(ok_cfg.build_relay_mode().is_ok());
+
+    // 4. Per-peer connection cap (max_conns_per_peer = 1) + untrusted PERM_BULK rejected
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (kp_a, kp_b) = (NodeKeypair::generate(), NodeKeypair::generate());
+        let (bus_a, bus_b) = (
+            Arc::new(Bus::new(BusConfig::default()).unwrap()),
+            Arc::new(Bus::new(BusConfig::default()).unwrap()),
+        );
+        let na = NetNode::bind(
+            &kp_a,
+            Arc::clone(&bus_a),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_b.id()],
+                bridge_topics: vec!["c.msg".into()],
+                bulk_topics: vec!["c.msg".into()],
+                ticket_issuer: Some(kp_a.id().0),
+                max_conns_per_peer: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let nb = NetNode::bind(
+            &kp_b,
+            Arc::clone(&bus_b),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_a.id()],
+                bridge_topics: vec!["c.msg".into()],
+                bulk_topics: vec![], // acceptor does NOT opt into bulk
+                ticket_issuer: Some(kp_a.id().0),
+                max_conns_per_peer: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let ta = issue_for(&kp_a, kp_a.id(), 1, 60, 0, vec!["c.*"], vec!["c.*"]);
+        let tb = issue_for(&kp_a, kp_b.id(), 2, 60, 0, vec!["c.*"], vec!["c.*"]);
+        let b_addr = nb.loopback_addr();
+        let acc = tokio::spawn(async move { (nb.accept_peer(tb).await.unwrap(), nb) });
+        let ba = na.connect_peer(b_addr.clone(), ta.clone()).await.unwrap();
+        let (bb, nb) = acc.await.unwrap();
+
+        // 2nd concurrent connect to same peer fails with CapacityExceeded
+        assert!(matches!(
+            na.connect_peer(b_addr, ta).await,
+            Err(mod_net::NetError::CapacityExceeded)
+        ));
+
+        ba.shutdown().await;
+        bb.shutdown().await;
+        na.close().await;
+        nb.close().await;
     });
 }

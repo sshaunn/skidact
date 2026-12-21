@@ -5,6 +5,7 @@ use bytes::Bytes;
 use skidact_bus::{RecvEvent, SubMode, Subscription, TopicRing};
 use skidact_wire::{
     decode_bind_pub, decode_sub_req, encode_err, encode_lagged, FrameHeader, FrameKind, TopicId,
+    MAX_PING_PAYLOAD_LEN,
 };
 use tokio::sync::{mpsc, Semaphore};
 
@@ -70,6 +71,9 @@ pub(crate) async fn dispatch_frame(
 ) -> bool {
     match hdr.kind {
         FrameKind::Data => {
+            if hdr.ext_len != 0 {
+                return reject(&ctx.egress_tx, hdr.seq, 403, "ext not allowed on uds").await;
+            }
             let Ok(idx) = ctx
                 .bound_pubs
                 .binary_search_by_key(&hdr.topic_id, |(id, _)| *id)
@@ -152,6 +156,9 @@ pub(crate) async fn dispatch_frame(
             .await
         }
         FrameKind::Ping => {
+            if payload.len() > MAX_PING_PAYLOAD_LEN {
+                return reject(&ctx.egress_tx, hdr.seq, 413, "ping too large").await;
+            }
             send_ctrl(
                 &ctx.egress_tx,
                 FrameKind::Pong,

@@ -4,10 +4,13 @@ use skidact_wire::{validate_topic_name, TopicId};
 
 use crate::{BusConfig, BusError, TopicRing};
 
+type TopicList = Arc<RwLock<Vec<(String, Arc<TopicRing>)>>>;
+
 /// Concurrent topic registry mapping validated topic names to monotonic `TopicId(u32)` rings.
+#[derive(Clone)]
 pub struct Bus {
     cfg: BusConfig,
-    topics: RwLock<Vec<(String, Arc<TopicRing>)>>,
+    topics: TopicList,
 }
 
 impl Bus {
@@ -16,7 +19,7 @@ impl Bus {
         cfg.validate()?;
         Ok(Self {
             cfg,
-            topics: RwLock::new(Vec::new()),
+            topics: Arc::new(RwLock::new(Vec::new())),
         })
     }
 
