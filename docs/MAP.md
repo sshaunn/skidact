@@ -2,33 +2,38 @@
 
 | Metric | Current | Budget |
 |---|---:|---:|
-| Core Lib Prod LoC (`wire+auth+bus+ipc`) | 991 | 1000 |
-| CLI Prod LoC (`skidact-cli`) | 3 | 200 |
-| Max File Prod LoC | 246 | 280 |
+| Core Lib Prod LoC (`wire+auth+bus+ipc`) | 1668 | 1700 |
+| CLI Prod LoC (`skidact-cli`) | 141 | 200 |
+| Max File Prod LoC | 247 | 280 |
 | `skidact-wire` Direct Runtime Deps | 0 | 0 |
 | Unique Direct Runtime Deps (`crates/*`) | 5 | 8 |
-| Direct Dev Deps | 1 | 3 |
+| Direct Dev Deps | 2 | 3 |
 
 - **Runtime Deps**: bytes, ed25519-dalek, rand_core, tokio, zeroize
-- **Dev Deps**: proptest
+- **Dev Deps**: proptest, tokio
 
 ## Crates & Public Surface
-- **`skidact-auth`** (462 LoC) -> int:[skidact-wire] rt:[ed25519-dalek,rand_core,zeroize]
-  - `src/fs_unix.rs` (89L): fn ensure_secure_dir, fn save_keypair, fn load_keypair
+- **`skidact-auth`** (458 LoC) -> int:[skidact-wire] rt:[ed25519-dalek,rand_core,zeroize]
+  - `src/fs_unix.rs` (79L): fn ensure_secure_dir, fn save_keypair, fn load_keypair
   - `src/keypair.rs` (46L): struct NodeId, fn from_hex, fn to_hex, struct NodeKeypair, fn generate, fn from_bytes, fn id, fn to_bytes
-  - `src/lib.rs` (38L): enum AuthError
+  - `src/lib.rs` (43L): enum AuthError
   - `src/revocation.rs` (43L): const MAX_REVOCATIONS, struct RevocationSet, fn new, fn epoch, fn is_revoked, fn record_or_revoke
-  - `src/ticket.rs` (246L): const TICKET_MAGIC, const TICKET_VERSION, const MAX_TICKET_BYTES, const MAX_PATTERNS, const FLAG_ONE_TIME, struct VerifyPolicy, struct UnverifiedTicket, struct VerifiedTicket
-- **`skidact-bus`** (263 LoC) -> int:[skidact-wire] rt:[bytes,tokio]
+  - `src/ticket.rs` (247L): const TICKET_MAGIC, const TICKET_VERSION, const MAX_TICKET_BYTES, const MAX_PATTERNS, const FLAG_ONE_TIME, struct VerifyPolicy, struct UnverifiedTicket, struct VerifiedTicket
+- **`skidact-bus`** (251 LoC) -> int:[skidact-wire] rt:[bytes,tokio]
   - `src/lib.rs` (45L): struct BusConfig, enum BusError, fn validate
   - `src/registry.rs` (46L): struct Bus, fn new, fn get_or_create_topic, fn lookup_topic
-  - `src/ring.rs` (172L): struct BusFrame, enum RecvEvent, enum SubMode, struct TopicRing, struct Subscription, fn new, fn publish, fn subscribe
-- **`skidact-cli`** (3 LoC) -> int:[skidact-auth,skidact-bus,skidact-ipc,skidact-wire] rt:[bytes,tokio]
-  - `src/main.rs` (3L): internal
-- **`skidact-ipc`** (1 LoC) -> int:[skidact-auth,skidact-bus,skidact-wire] rt:[bytes,tokio]
-  - `src/lib.rs` (1L): internal
-- **`skidact-wire`** (265 LoC) -> int:[] rt:[]
-  - `src/header.rs` (212L): const MAGIC, const WIRE_VERSION, const HEADER_LEN, const MAX_PAYLOAD_LEN, const FLAG_UNRELIABLE_OK, const CRITICAL_FLAGS_MASK, enum FrameKind, const fn
+  - `src/ring.rs` (160L): struct BusFrame, enum RecvEvent, enum SubMode, struct TopicRing, struct Subscription, fn new, fn publish, fn subscribe
+- **`skidact-cli`** (141 LoC) -> int:[skidact-auth,skidact-bus,skidact-ipc,skidact-wire] rt:[bytes,tokio]
+  - `src/main.rs` (141L): internal
+- **`skidact-ipc`** (697 LoC) -> int:[skidact-auth,skidact-bus,skidact-wire] rt:[bytes,tokio]
+  - `src/client.rs` (103L): struct Client, fn connect_unix, fn auth, fn bind_pub, fn subscribe, fn unsubscribe, fn publish, fn recv
+  - `src/codec.rs` (103L): struct FrameReader, fn new, fn read_frame, fn write_frame
+  - `src/handlers.rs` (194L): fn send_ctrl, fn dispatch_frame
+  - `src/lib.rs` (39L): mod transport_unix, enum IpcError
+  - `src/session.rs` (191L): struct BrokerConfig, struct BrokerState, fn new, type EgressMsg, struct SessionCtx, fn serve_stream
+  - `src/transport_unix.rs` (67L): fn serve_unix
+- **`skidact-wire`** (262 LoC) -> int:[] rt:[]
+  - `src/header.rs` (209L): const MAGIC, const WIRE_VERSION, const HEADER_LEN, const MAX_PAYLOAD_LEN, const FLAG_UNRELIABLE_OK, const CRITICAL_FLAGS_MASK, enum FrameKind, const fn
   - `src/lib.rs` (9L): internal
   - `src/topic.rs` (44L): const MAX_TOPIC_LEN, fn validate_topic_name, fn validate_pattern, fn topic_matches
 

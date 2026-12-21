@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -19,30 +19,20 @@ pub struct BusFrame {
     pub payload: Bytes,
 }
 
-/// Event yielded by `Subscription::try_recv` / `Subscription::recv`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecvEvent {
     Frame(BusFrame),
     Lagged(u64),
 }
 
-/// Subscription starting cursor mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubMode {
     Latest,
     Since(Duration),
 }
 
-struct Slot {
-    seq: u64,
-    flags: u16,
-    ext_len: u16,
-    ingest_at: Instant,
-    payload: Bytes,
-}
-
 struct RingState {
-    slots: VecDeque<Slot>,
+    slots: VecDeque<BusFrame>,
     retained_bytes: usize,
     next_seq: u64,
     last_ts: Option<Instant>,
@@ -59,13 +49,12 @@ pub struct TopicRing {
 
 /// Non-blocking subscriber cursor into a `TopicRing`.
 pub struct Subscription {
-    ring: std::sync::Arc<TopicRing>,
+    ring: Arc<TopicRing>,
     cursor: u64,
     rx: watch::Receiver<()>,
 }
 
 impl TopicRing {
-    /// Creates a new bounded ring for `topic_id`.
     pub fn new(topic_id: TopicId, cap_slots: usize, max_bytes: usize) -> Self {
         let (tx, _) = watch::channel(());
         Self {
@@ -114,7 +103,8 @@ impl TopicRing {
             let seq = st.next_seq;
             st.next_seq = st.next_seq.saturating_add(1);
             st.retained_bytes += plen;
-            st.slots.push_back(Slot {
+            st.slots.push_back(BusFrame {
+                topic_id: self.topic_id,
                 seq,
                 flags,
                 ext_len,
@@ -130,7 +120,7 @@ impl TopicRing {
     }
 
     /// Creates a `Subscription` positioned at `Latest` or `Since(Duration)`.
-    pub fn subscribe(self: &std::sync::Arc<Self>, mode: SubMode) -> Subscription {
+    pub fn subscribe(self: &Arc<Self>, mode: SubMode) -> Subscription {
         let cursor = match self.state.lock() {
             Ok(st) => match mode {
                 SubMode::Latest => st.next_seq,
@@ -150,13 +140,12 @@ impl TopicRing {
             Err(_) => 1,
         };
         Subscription {
-            ring: std::sync::Arc::clone(self),
+            ring: Arc::clone(self),
             cursor,
             rx: self.tx.subscribe(),
         }
     }
 
-    /// Returns currently retained bytes in this ring (primarily for diagnostics/tests).
     pub fn retained_bytes(&self) -> usize {
         self.state.lock().map_or(0, |st| st.retained_bytes)
     }
@@ -172,17 +161,11 @@ impl Subscription {
             self.cursor = head_seq;
             return Some(RecvEvent::Lagged(dropped));
         }
-        let idx = usize::try_from(self.cursor - head_seq).ok()?;
-        let slot = st.slots.get(idx)?;
+        let slot = st
+            .slots
+            .get(usize::try_from(self.cursor - head_seq).ok()?)?;
         self.cursor = slot.seq.saturating_add(1);
-        Some(RecvEvent::Frame(BusFrame {
-            topic_id: self.ring.topic_id,
-            seq: slot.seq,
-            flags: slot.flags,
-            ext_len: slot.ext_len,
-            ingest_at: slot.ingest_at,
-            payload: slot.payload.clone(),
-        }))
+        Some(RecvEvent::Frame(slot.clone()))
     }
 
     /// Async receive using `mark_unchanged()` before locking to guarantee 0 lost wakeups.
