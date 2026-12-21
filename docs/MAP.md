@@ -7,10 +7,10 @@
 | Max File Prod LoC | 247 | 280 |
 | `skidact-wire` Direct Runtime Deps | 0 | 0 |
 | Unique Direct Runtime Deps (`crates/*`) | 5 | 8 |
-| Direct Dev Deps | 2 | 3 |
+| Direct Dev Deps (`crates/*`) | 2 | 3 |
 
-- **Runtime Deps**: bytes, ed25519-dalek, rand_core, tokio, zeroize
-- **Dev Deps**: proptest, tokio
+- **Runtime Deps (`crates/*`)**: bytes, ed25519-dalek, rand_core, tokio, zeroize
+- **Dev Deps (`crates/*`)**: proptest, tokio
 
 ## Crates & Public Surface
 - **`skidact-auth`** (458 LoC) -> int:[skidact-wire] rt:[ed25519-dalek,rand_core,zeroize]
@@ -36,5 +36,9 @@
   - `src/header.rs` (209L): const MAGIC, const WIRE_VERSION, const HEADER_LEN, const MAX_PAYLOAD_LEN, const FLAG_UNRELIABLE_OK, const CRITICAL_FLAGS_MASK, enum FrameKind, const fn
   - `src/lib.rs` (9L): internal
   - `src/topic.rs` (44L): const MAX_TOPIC_LEN, fn validate_topic_name, fn validate_pattern, fn topic_matches
+- **`mod-net`** (512 LoC) -> int:[skidact-auth,skidact-bus,skidact-wire] rt:[bytes,iroh,tokio,zeroize]
+  - `src/bridge.rs` (233L): struct PeerBridge, fn peer_id, fn shutdown, fn start
+  - `src/lib.rs` (162L): mod wire_ext, const SKIDACT_ALPN, enum NetError, struct NetConfig, fn build_relay_mode, struct NetNode, fn bind, fn node_id
+  - `src/wire_ext.rs` (117L): const TLV_ORIGIN_NODE_ID, const ORIGIN_TLV_LEN, fn pack_origin_tlv, fn extract_origin_tlv, fn encode_topic_map, fn decode_topic_map, fn encode_datagram_frame, fn decode_datagram_frame
 
-## Zones: `mods/`=['empty'] | `labs/`=['empty']
+## Zones: `mods/`=['mod-net'] | `labs/`=['exp-headless-agent (expires 2027-01-20)']
