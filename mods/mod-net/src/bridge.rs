@@ -36,12 +36,22 @@ pub(crate) struct BridgeCtx {
 
 type LaneMsg = (FrameHeader, Bytes, Option<OwnedSemaphorePermit>);
 
+struct AbortOnDrop(Vec<JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
+}
+
 /// Active bidirectional QUIC bridge to an authenticated remote `skidact` peer.
 pub struct PeerBridge {
     peer_id: NodeId,
     conn: Connection,
     dropped_datagrams: Arc<AtomicU64>,
-    supervisor: JoinHandle<()>,
+    supervisor: JoinHandle<DisconnectReason>,
 }
 
 impl PeerBridge {
@@ -53,6 +63,11 @@ impl PeerBridge {
     }
     pub fn conn(&self) -> &Connection {
         &self.conn
+    }
+    pub async fn wait_closed(&mut self) -> DisconnectReason {
+        (&mut self.supervisor)
+            .await
+            .unwrap_or(DisconnectReason::Closed)
     }
 
     pub async fn shutdown(self) {
@@ -385,7 +400,8 @@ async fn supervise(
     tasks: Vec<JoinHandle<()>>,
     close_reason: Arc<AtomicU8>,
     _permit: OwnedSemaphorePermit,
-) {
+) -> DisconnectReason {
+    let _task_guard = AbortOnDrop(tasks);
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -428,9 +444,8 @@ async fn supervise(
         } => { let () = res; DisconnectReason::Closed }
     };
 
-    for h in tasks {
-        h.abort();
-    }
+    drop(_task_guard);
     conn.close(0u32.into(), b"closed");
     let _ = ctx.events_tx.send(PeerEvent::Disconnected(peer_id, reason));
+    reason
 }

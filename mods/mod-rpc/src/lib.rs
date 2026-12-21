@@ -52,15 +52,16 @@ fn encode_rpc_frame(corr: &[u8; 16], status: u8, body: &[u8]) -> Bytes {
     buf.freeze()
 }
 
-fn decode_rpc_frame(ext_len: u16, payload: &Bytes) -> Option<([u8; 16], u8, Bytes)> {
+fn decode_rpc_frame(ext_len: u16, payload: &Bytes) -> Option<(Bytes, [u8; 16], u8, Bytes)> {
     let ext = usize::from(ext_len);
     if ext + HDR_LEN > payload.len() {
         return None;
     }
+    let ext_bytes = payload.slice(..ext);
     let body = payload.slice(ext..);
     let corr: [u8; 16] = body.get(..16)?.try_into().ok()?;
     let status = *body.get(16)?;
-    Some((corr, status, body.slice(HDR_LEN..)))
+    Some((ext_bytes, corr, status, body.slice(HDR_LEN..)))
 }
 
 type InflightMap = Arc<Mutex<HashMap<[u8; 16], oneshot::Sender<(u8, Bytes)>>>>;
@@ -100,7 +101,7 @@ impl RpcClient {
         let demux_task = tokio::spawn(async move {
             while let Some(ev) = sub.recv().await {
                 let RecvEvent::Frame(f) = ev else { continue };
-                let Some((id, status, body)) = decode_rpc_frame(f.ext_len, &f.payload) else {
+                let Some((_, id, status, body)) = decode_rpc_frame(f.ext_len, &f.payload) else {
                     continue;
                 };
                 if status == STATUS_REQ {
@@ -171,15 +172,16 @@ impl Drop for RpcClient {
     }
 }
 
-/// Spawns a bounded-concurrency RPC server listening on `<service>.req` and replying on `<service>.res`.
-pub fn spawn_rpc_server<F, Fut>(
+/// Spawns a bounded-concurrency RPC server listening on `<service>.req` and replying on `<service>.res`,
+/// forwarding leading `ext_len` bytes alongside the request body.
+pub fn spawn_rpc_server_with_ext<F, Fut>(
     bus: &Bus,
     service: &str,
     max_concurrency: usize,
     handler: F,
 ) -> Result<JoinHandle<()>, RpcError>
 where
-    F: Fn(Bytes) -> Fut + Send + Sync + 'static,
+    F: Fn(Bytes, Bytes) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
 {
     let (_, req_ring) = bus.get_or_create_topic(&format!("{service}.req"))?;
@@ -191,7 +193,8 @@ where
     Ok(tokio::spawn(async move {
         while let Some(ev) = sub.recv().await {
             let RecvEvent::Frame(f) = ev else { continue };
-            let Some((corr, STATUS_REQ, body)) = decode_rpc_frame(f.ext_len, &f.payload) else {
+            let Some((ext, corr, STATUS_REQ, body)) = decode_rpc_frame(f.ext_len, &f.payload)
+            else {
                 continue;
             };
             let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
@@ -202,7 +205,7 @@ where
             let out = Arc::clone(&res_ring);
             tokio::spawn(async move {
                 let _permit = permit;
-                let (status, pl) = match h(body).await {
+                let (status, pl) = match h(ext, body).await {
                     Ok(ok_pl) => (STATUS_OK, ok_pl),
                     Err(e) => (STATUS_ERR, Bytes::from(e.into_bytes())),
                 };
@@ -210,4 +213,22 @@ where
             });
         }
     }))
+}
+
+/// Spawns a bounded-concurrency RPC server listening on `<service>.req` and replying on `<service>.res`.
+pub fn spawn_rpc_server<F, Fut>(
+    bus: &Bus,
+    service: &str,
+    max_concurrency: usize,
+    handler: F,
+) -> Result<JoinHandle<()>, RpcError>
+where
+    F: Fn(Bytes) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
+{
+    let handler = Arc::new(handler);
+    spawn_rpc_server_with_ext(bus, service, max_concurrency, move |_ext, body| {
+        let h = Arc::clone(&handler);
+        async move { h(body).await }
+    })
 }

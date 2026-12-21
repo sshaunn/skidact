@@ -1,0 +1,50 @@
+# expires: 2027-02-20
+[workspace]
+
+[package]
+name = "exp-anyapp-mcp"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+skidact-wire = { path = "../../crates/skidact-wire" }
+skidact-auth = { path = "../../crates/skidact-auth" }
+skidact-bus = { path = "../../crates/skidact-bus" }
+mod-net = { path = "../../mods/mod-net" }
+mod-rpc = { path = "../../mods/mod-rpc" }
+bytes = "1"
+blake3 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-util", "io-std", "sync", "time", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cidre = { version = "0.30", default-features = false, features = ["ax"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+dead_code = "deny"
+unused_imports = "deny"
+unused_must_use = "deny"
+unreachable_code = "deny"
+unreachable_patterns = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+unwrap_used = "forbid"
+expect_used = "forbid"
+panic = "forbid"
+indexing_slicing = "forbid"
+todo = "forbid"
+unimplemented = "forbid"
+dbg_macro = "forbid"
+disallowed_methods = "forbid"
+print_stdout = "deny"
+print_stderr = "deny"
+wildcard_imports = "deny"
+allow_attributes_without_reason = "deny"
