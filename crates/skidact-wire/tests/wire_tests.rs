@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use skidact_wire::{
     decode_bind_pub, decode_err, decode_lagged, decode_sub_req, encode_bind_pub, encode_err,
     encode_lagged, encode_sub_req, topic_matches, validate_pattern, validate_topic_name,

@@ -1,16 +1,40 @@
 # `skidact`
 
-Ultra-minimal, zero-copy, zero-trust Rust Layer-0 microkernel.
+Ultra-minimal, zero-copy, zero-trust Rust Layer-0 microkernel and modular capability bus.
 
-- **Zone 1 (`crates/`)**: Frozen Layer-0 primitives (`wire`, `auth`, `bus`, `ipc`, `cli`), `<= 1,000 + 200` AST prod LoC, `5` runtime deps (`0` proc-macros).
-- **Zone 2 (`mods/`)**: Independent pluggable modules (`0.2.0+`), zero lateral deps.
-- **Zone 3 (`labs/`)**: Disposable standalone experiments (`make lab NAME=exp-foo`).
+## 4-Layer Architecture & Boundaries
 
-## Golden Commands
+Dependency direction MUST flow strictly downward (`L3 -> L2 -> L1 -> L0`):
+
+| Layer / Zone | Location | Role | Hard Invariants |
+|---|---|---|---|
+| **Layer 0: Microkernel** | `crates/*` (`wire`, `auth`, `bus`, `ipc`, `cli`) | Opaque-byte framing, Ed25519/SKTK auth, zero-copy SPMC bus, local `0600` UDS | `skidact-wire` `#![no_std]` + 0 deps; `crates/*` `<= 8` runtime deps; `crates/* -x-> mods/*` |
+| **Layer 1: Capability Modules** | `mods/mod-*` (`mod-net`, ...) | Reusable OS primitives, P2P QUIC/Relay, protocol bridges | Mechanism/knobs only (no UI/Prompt/policy); `mods/A -x-> mods/B`; Rule of Two |
+| **Layer 2: Host Bindings** | `bindings/*` (`v0.4+`) | `UniFFI` / `PyO3` / C ABI FFI wrappers | Pure marshaling — zero state machines or retry logic |
+| **Layer 3: Applications** | External repos (`fuckUU`, AI apps) | UI/UX, touch gestures, bitrate presets, Prompts, Agent planning | Owns all product policy, domain semantics, and approvals |
+| **Sandbox** | `labs/exp-*` | Standalone `[workspace]` prototypes | Isolated from root `Cargo.lock`; promote via Rule of Two or `rm -rf` |
+
+## 5-Question Acid Test (Where Does Code Go?)
+
+1. Needed *unchanged* even in an unrelated domain (e.g. IoT/quant)? -> **Layer 0 (`crates/`)**
+2. Wraps OS/network/protocol primitives with zero UI/Prompt, needed by `>= 2` apps? -> **Layer 1 (`mods/mod-*`)**
+3. Pure FFI translation? -> **Layer 2 (`bindings/`)**
+4. Governs UX, presets, specific app semantics, or AI Prompts/planning? -> **Layer 3 (External App)**
+5. Unvalidated experiment? -> **Start in `labs/exp-*`**
+
+## Anti-Patterns
+
+- **Upward Leak**: Never add domain nouns/fields (`video`/`ai`) into `crates/*`; use `flags`/`ext_len` TLV or `TopicId`.
+- **Policy in Mechanism**: `mods/*` expose knobs and emit events; Layer-3 apps turn the knobs.
+- **Lateral Module Coupling**: Never import `mod-A` from `mod-B`; compose via Layer-0 `Bus` topics.
+
+## Golden Commands & Specs
 
 ```sh
-make dev     # fmt + 2-pass clippy + unit tests (< 3s)
-make verify  # full 5-gate check + guard + MAP.md + Python E2E + llvm-cov >= 80%
-make perf    # Clean-CPU open-loop P50/P95/P99/P99.95 tail-latency gate
-make map     # regenerate docs/MAP.md global observer
+make dev          # fmt + single-pass clippy + workspace tests (incl. arch_invariants)
+make verify       # verify-fast + cargo llvm-cov --fail-under-lines 80
+make perf         # Clean-CPU open-loop P50/P95/P99/P99.95 tail-latency gate
+make lab NAME=exp # run standalone experiment in labs/exp
 ```
+
+- Wire & Ticket Binary Spec: [docs/WIRE_SPEC.md](docs/WIRE_SPEC.md)

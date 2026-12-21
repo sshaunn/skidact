@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
