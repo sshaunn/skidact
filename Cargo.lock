@@ -1631,14 +1631,13 @@ dependencies = [
 
 [[package]]
 name = "mod-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "iroh",
  "mod-rpc",
  "skidact-auth",
  "skidact-bus",
- "skidact-ipc",
  "skidact-wire",
  "tokio",
  "zeroize",
@@ -1646,12 +1645,11 @@ dependencies = [
 
 [[package]]
 name = "mod-rpc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "rand_core 0.6.4",
  "skidact-bus",
- "skidact-wire",
  "tokio",
 ]
 
@@ -2694,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-auth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "rand_core 0.6.4",
@@ -2704,7 +2702,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-bus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "proptest",
@@ -2714,7 +2712,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "skidact-auth",
@@ -2726,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "skidact-auth",
@@ -2737,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-wire"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "slab"

@@ -8,13 +8,44 @@ pub const TLV_ORIGIN_NODE_ID: u8 = 0x01;
 pub const ORIGIN_TLV_LEN: u16 = 34;
 pub const PERM_PUB: u8 = 0x01;
 pub const PERM_SUB: u8 = 0x02;
-const MAX_HELLO_BYTES: usize = 64 * 1024;
+pub const PERM_BULK: u8 = 0x04;
+pub(crate) const MAX_HELLO_BYTES: usize = 64 * 1024;
 
 /// Handshake payload exchanged on Bi-Stream #0 (`ticket` + `[(tid, perms, topic)]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeHello {
     pub ticket: Vec<u8>,
     pub topics: Vec<(TopicId, u8, String)>,
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize, msg: &str) -> Result<&'a [u8], NetError> {
+        let head = self
+            .0
+            .get(..n)
+            .ok_or_else(|| NetError::Protocol(msg.into()))?;
+        self.0 = self.0.get(n..).unwrap_or_default();
+        Ok(head)
+    }
+    fn u8(&mut self, msg: &str) -> Result<u8, NetError> {
+        Ok(*self.take(1, msg)?.first().unwrap_or(&0))
+    }
+    fn u16(&mut self, msg: &str) -> Result<u16, NetError> {
+        let b: [u8; 2] = self
+            .take(2, msg)?
+            .try_into()
+            .map_err(|_| NetError::Protocol(msg.into()))?;
+        Ok(u16::from_le_bytes(b))
+    }
+    fn u32(&mut self, msg: &str) -> Result<u32, NetError> {
+        let b: [u8; 4] = self
+            .take(4, msg)?
+            .try_into()
+            .map_err(|_| NetError::Protocol(msg.into()))?;
+        Ok(u32::from_le_bytes(b))
+    }
 }
 
 /// Prepends `[type=1, len=32, origin_node_id[32]]` before `payload` (preserving any existing `ext` bytes).
@@ -44,29 +75,16 @@ pub fn extract_origin_tlv(
     payload: &Bytes,
 ) -> Result<(Option<NodeId>, Bytes), NetError> {
     let ext = usize::from(ext_len);
-    if ext > payload.len() {
-        return Err(NetError::Protocol("ext_len exceeds payload".into()));
-    }
-    if ext == 0 {
-        return Ok((None, payload.clone()));
-    }
-    let tlv = payload
-        .get(..ext)
-        .ok_or_else(|| NetError::Protocol("bad ext slice".into()))?;
-    let (mut pos, mut origin) = (0usize, None);
-    while pos < tlv.len() {
-        let ty = *tlv
-            .get(pos)
-            .ok_or_else(|| NetError::Protocol("truncated tlv".into()))?;
-        let len = usize::from(
-            *tlv.get(pos + 1)
-                .ok_or_else(|| NetError::Protocol("truncated tlv len".into()))?,
-        );
-        pos += 2;
-        let val = tlv
-            .get(pos..pos + len)
-            .ok_or_else(|| NetError::Protocol("truncated tlv val".into()))?;
-        pos += len;
+    let mut r = Reader(
+        payload
+            .get(..ext)
+            .ok_or_else(|| NetError::Protocol("ext_len exceeds payload".into()))?,
+    );
+    let mut origin = None;
+    while !r.0.is_empty() {
+        let ty = r.u8("truncated tlv")?;
+        let len = usize::from(r.u8("truncated tlv len")?);
+        let val = r.take(len, "truncated tlv val")?;
         if ty == TLV_ORIGIN_NODE_ID && origin.is_none() {
             let arr: [u8; 32] = val
                 .try_into()
@@ -107,49 +125,24 @@ pub fn decode_hello(buf: &[u8]) -> Result<BridgeHello, NetError> {
     if buf.len() > MAX_HELLO_BYTES {
         return Err(NetError::Protocol("hello too large".into()));
     }
-    let tlen_b: [u8; 2] = buf
-        .get(..2)
-        .and_then(|s| s.try_into().ok())
-        .ok_or_else(|| NetError::Protocol("bad hello".into()))?;
-    let tlen = usize::from(u16::from_le_bytes(tlen_b));
-    let mut off = 2usize;
-    let ticket = buf
-        .get(off..off + tlen)
-        .ok_or_else(|| NetError::Protocol("bad hello ticket".into()))?
-        .to_vec();
-    off += tlen;
-    let cnt_b: [u8; 2] = buf
-        .get(off..off + 2)
-        .and_then(|s| s.try_into().ok())
-        .ok_or_else(|| NetError::Protocol("bad hello cnt".into()))?;
-    off += 2;
-    let count = usize::from(u16::from_le_bytes(cnt_b));
+    let mut r = Reader(buf);
+    let tlen = usize::from(r.u16("bad hello")?);
+    let ticket = r.take(tlen, "bad hello ticket")?.to_vec();
+    let count = usize::from(r.u16("bad hello cnt")?);
     let mut topics = Vec::with_capacity(count.min(256));
     for _ in 0..count {
-        let tid_b: [u8; 4] = buf
-            .get(off..off + 4)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(|| NetError::Protocol("bad tid".into()))?;
-        let perms = *buf
-            .get(off + 4)
-            .ok_or_else(|| NetError::Protocol("bad perms".into()))?;
-        let len = usize::from(
-            *buf.get(off + 5)
-                .ok_or_else(|| NetError::Protocol("bad topic len".into()))?,
-        );
-        off += 6;
-        let raw = buf
-            .get(off..off + len)
-            .ok_or_else(|| NetError::Protocol("bad topic".into()))?;
-        off += len;
+        let tid = TopicId(r.u32("bad tid")?);
+        let perms = r.u8("bad perms")?;
+        let len = usize::from(r.u8("bad topic len")?);
+        let raw = r.take(len, "bad topic")?;
         let name =
             core::str::from_utf8(raw).map_err(|_| NetError::Protocol("non-utf8 topic".into()))?;
         if !validate_topic_name(name) {
             return Err(NetError::Protocol("invalid topic".into()));
         }
-        topics.push((TopicId(u32::from_le_bytes(tid_b)), perms, name.to_string()));
+        topics.push((tid, perms, name.to_string()));
     }
-    if off != buf.len() {
+    if !r.0.is_empty() {
         return Err(NetError::Protocol("trailing hello bytes".into()));
     }
     Ok(BridgeHello { ticket, topics })
@@ -168,8 +161,7 @@ pub fn encode_datagram_frame(hdr: &FrameHeader, payload: &[u8]) -> Result<Bytes,
 /// Zero-copy decode of a QUIC datagram `[24B header][payload]`.
 pub fn decode_datagram_frame(raw: Bytes) -> Result<(FrameHeader, Bytes), NetError> {
     let hdr = FrameHeader::decode(&raw)?;
-    let plen = hdr.payload_len as usize;
-    if raw.len() != HEADER_LEN + plen {
+    if raw.len() != HEADER_LEN + hdr.payload_len as usize {
         return Err(NetError::Protocol("datagram len mismatch".into()));
     }
     Ok((hdr, raw.slice(HEADER_LEN..)))

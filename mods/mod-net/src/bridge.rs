@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::{Bytes, BytesMut};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use skidact_auth::{NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket};
+use skidact_auth::{NodeId, RevocationSet, VerifiedTicket};
 use skidact_bus::{Bus, RecvEvent, SubMode, Subscription, TopicRing};
 use skidact_wire::{
     FrameHeader, FrameKind, TopicId, FLAG_UNRELIABLE_OK, HEADER_LEN, MAX_PAYLOAD_LEN,
@@ -14,15 +14,16 @@ use tokio::sync::{broadcast, mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, timeout_at, Instant};
 
+use crate::handshake::run_handshake;
 use crate::wire_ext::{
-    decode_datagram_frame, decode_hello, encode_datagram_frame, encode_hello, extract_origin_tlv,
-    pack_origin_tlv, BridgeHello, PERM_PUB, PERM_SUB,
+    decode_datagram_frame, encode_datagram_frame, extract_origin_tlv, pack_origin_tlv,
 };
 use crate::{DisconnectReason, NetConfig, NetError, PeerEvent};
 
-const MAX_HANDSHAKE_LEN: usize = 64 * 1024;
-const PRIO_CONTROL: i32 = 10;
 const PRIO_BULK: i32 = 0;
+const CLOSE_NORMAL: u8 = 0;
+const CLOSE_WRITE_STALL: u8 = 1;
+const CLOSE_PROTOCOL: u8 = 2;
 
 pub(crate) struct BridgeCtx {
     pub local_id: NodeId,
@@ -73,100 +74,57 @@ impl PeerBridge {
             local_entries.push((tid, name.clone(), ring));
         }
 
-        let hs = timeout(ctx.cfg.handshake_timeout, async {
-            let (mut s0, mut r0) = if initiator {
-                conn.open_bi().await
-            } else {
-                conn.accept_bi().await
-            }
-            .map_err(|e| NetError::Transport(e.to_string()))?;
-            let _ = s0.set_priority(PRIO_CONTROL);
-            if initiator {
-                negotiate_initiator(
-                    &ctx,
-                    peer_id,
-                    &mut s0,
-                    &mut r0,
-                    local_ticket,
-                    &local_entries,
-                )
-                .await
-                .map(|x| (s0, r0, x))
-            } else {
-                negotiate_acceptor(
-                    &ctx,
-                    peer_id,
-                    &mut s0,
-                    &mut r0,
-                    local_ticket,
-                    &local_entries,
-                )
-                .await
-                .map(|x| (s0, r0, x))
-            }
-        })
-        .await
-        .map_err(|_| NetError::Timeout)??;
-
-        let (s0, r0, (peer_vt, inbound_map, outbound)) = hs;
-        let has_bulk = outbound
-            .iter()
-            .any(|(_, n, _)| ctx.cfg.bulk_topics.contains(n));
-        let (bulk_send, bulk_recv) = if has_bulk || !ctx.cfg.bulk_topics.is_empty() {
-            let (s1, r1) = if initiator {
-                let (mut s, r) = conn
-                    .open_bi()
-                    .await
-                    .map_err(|e| NetError::Transport(e.to_string()))?;
-                s.write_all(&[1u8])
-                    .await
-                    .map_err(|e| NetError::Transport(e.to_string()))?;
-                (s, r)
-            } else {
-                let (s, mut r) = conn
-                    .accept_bi()
-                    .await
-                    .map_err(|e| NetError::Transport(e.to_string()))?;
-                let mut b = [0u8; 1];
-                r.read_exact(&mut b)
-                    .await
-                    .map_err(|e| NetError::Transport(e.to_string()))?;
-                (s, r)
-            };
-            let _ = s1.set_priority(PRIO_BULK);
-            (Some(s1), Some(r1))
-        } else {
-            (None, None)
-        };
+        let (s0, r0, hs) = run_handshake(
+            &ctx,
+            peer_id,
+            &conn,
+            local_ticket,
+            &local_entries,
+            initiator,
+        )
+        .await?;
 
         let (lane0_tx, lane0_rx) = mpsc::channel::<LaneMsg>(ctx.cfg.max_egress_msgs);
-        let (lane1_tx, lane1_rx) = mpsc::channel::<LaneMsg>(ctx.cfg.max_egress_msgs);
         let egress_sem = Arc::new(Semaphore::new(ctx.cfg.max_egress_bytes));
         let dropped_datagrams = Arc::new(AtomicU64::new(0));
-        let inbound_arc = Arc::new(inbound_map);
+        let close_reason = Arc::new(AtomicU8::new(CLOSE_NORMAL));
+        let inbound_arc = Arc::new(hs.inbound);
 
-        let mut tasks = Vec::with_capacity(outbound.len() + 6);
+        let mut tasks = Vec::with_capacity(hs.outbound.len() + 6);
         tasks.push(tokio::spawn(run_writer(
             s0,
             lane0_rx,
             conn.clone(),
-            ctx.cfg.write_stall_timeout,
-            ctx.events_tx.clone(),
-            peer_id,
+            ctx.cfg.io_timeout,
+            Arc::clone(&close_reason),
         )));
-        if let Some(s1) = bulk_send {
+
+        let lane1_tx = if hs.use_bulk {
+            let (s1, r1) = open_bulk_stream(&conn, initiator).await?;
+            let (tx1, rx1) = mpsc::channel::<LaneMsg>(ctx.cfg.max_egress_msgs);
             tasks.push(tokio::spawn(run_writer(
                 s1,
-                lane1_rx,
+                rx1,
                 conn.clone(),
-                ctx.cfg.write_stall_timeout,
-                ctx.events_tx.clone(),
-                peer_id,
+                ctx.cfg.io_timeout,
+                Arc::clone(&close_reason),
             )));
-        }
-        for (rtid, name, ring) in outbound {
-            let tx = if ctx.cfg.bulk_topics.contains(&name) {
-                lane1_tx.clone()
+            tasks.push(tokio::spawn(pump_inbound_stream(
+                peer_id,
+                r1,
+                conn.clone(),
+                Arc::clone(&inbound_arc),
+                ctx.cfg.io_timeout,
+                Arc::clone(&close_reason),
+            )));
+            Some(tx1)
+        } else {
+            None
+        };
+
+        for (rtid, _name, ring, is_bulk) in hs.outbound {
+            let tx = if is_bulk {
+                lane1_tx.as_ref().unwrap_or(&lane0_tx).clone()
             } else {
                 lane0_tx.clone()
             };
@@ -185,30 +143,24 @@ impl PeerBridge {
             r0,
             conn.clone(),
             Arc::clone(&inbound_arc),
-            ctx.cfg.partial_frame_timeout,
+            ctx.cfg.io_timeout,
+            Arc::clone(&close_reason),
         )));
-        if let Some(r1) = bulk_recv {
-            tasks.push(tokio::spawn(pump_inbound_stream(
-                peer_id,
-                r1,
-                conn.clone(),
-                Arc::clone(&inbound_arc),
-                ctx.cfg.partial_frame_timeout,
-            )));
-        }
         tasks.push(tokio::spawn(pump_inbound_datagrams(
             peer_id,
             conn.clone(),
             inbound_arc,
+            Arc::clone(&close_reason),
         )));
 
         let _ = ctx.events_tx.send(PeerEvent::Connected(peer_id));
         let supervisor = tokio::spawn(supervise(
             ctx,
             peer_id,
-            peer_vt,
+            hs.peer_vt,
             conn.clone(),
             tasks,
+            close_reason,
             peer_permit,
         ));
         Ok(Self {
@@ -220,146 +172,37 @@ impl PeerBridge {
     }
 }
 
-fn verify_peer_ticket(
-    ctx: &BridgeCtx,
-    peer_id: NodeId,
-    raw: &[u8],
-) -> Result<VerifiedTicket, NetError> {
-    let issuer = ctx.cfg.ticket_issuer.unwrap_or(ctx.local_id.0);
-    let now_s = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let uv = UnverifiedTicket::decode(raw)?;
-    Ok(uv.verify(
-        &issuer,
-        &peer_id.0,
-        now_s,
-        &ctx.cfg.verify_policy,
-        &ctx.revocations,
-    )?)
+async fn open_bulk_stream(
+    conn: &Connection,
+    initiator: bool,
+) -> Result<(SendStream, RecvStream), NetError> {
+    let (s1, r1) = if initiator {
+        let (mut s, r) = conn
+            .open_bi()
+            .await
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        s.write_all(&[1u8])
+            .await
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        (s, r)
+    } else {
+        let (s, mut r) = conn
+            .accept_bi()
+            .await
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        let mut b = [0u8; 1];
+        r.read_exact(&mut b)
+            .await
+            .map_err(|e| NetError::Transport(e.to_string()))?;
+        (s, r)
+    };
+    let _ = s1.set_priority(PRIO_BULK);
+    Ok((s1, r1))
 }
 
-async fn write_frame_raw(send: &mut SendStream, bytes: &[u8]) -> Result<(), NetError> {
-    send.write_all(&(bytes.len() as u32).to_le_bytes())
-        .await
-        .map_err(|e| NetError::Transport(e.to_string()))?;
-    send.write_all(bytes)
-        .await
-        .map_err(|e| NetError::Transport(e.to_string()))?;
-    Ok(())
-}
-
-async fn read_hello(recv: &mut RecvStream) -> Result<BridgeHello, NetError> {
-    let mut len_b = [0u8; 4];
-    recv.read_exact(&mut len_b)
-        .await
-        .map_err(|e| NetError::Transport(e.to_string()))?;
-    let len = u32::from_le_bytes(len_b) as usize;
-    if len > MAX_HANDSHAKE_LEN {
-        return Err(NetError::Protocol("hello too large".into()));
-    }
-    let mut buf = vec![0u8; len];
-    recv.read_exact(&mut buf)
-        .await
-        .map_err(|e| NetError::Transport(e.to_string()))?;
-    decode_hello(&buf)
-}
-
-type HandshakeResult = (
-    VerifiedTicket,
-    HashMap<TopicId, Arc<TopicRing>>,
-    Vec<(TopicId, String, Arc<TopicRing>)>,
-);
-
-async fn negotiate_initiator(
-    ctx: &BridgeCtx,
-    peer_id: NodeId,
-    send: &mut SendStream,
-    recv: &mut RecvStream,
-    local_ticket: Vec<u8>,
-    local_entries: &[(TopicId, String, Arc<TopicRing>)],
-) -> Result<HandshakeResult, NetError> {
-    let topics = local_entries
-        .iter()
-        .map(|(tid, n, _)| (*tid, PERM_PUB | PERM_SUB, n.clone()))
-        .collect();
-    write_frame_raw(
-        send,
-        &encode_hello(&BridgeHello {
-            ticket: local_ticket,
-            topics,
-        })?,
-    )
-    .await?;
-    let reply = read_hello(recv).await?;
-    let vt = verify_peer_ticket(ctx, peer_id, &reply.ticket)?;
-
-    let local_by_name: HashMap<&str, (TopicId, &Arc<TopicRing>)> = local_entries
-        .iter()
-        .map(|(tid, n, r)| (n.as_str(), (*tid, r)))
-        .collect();
-    let mut inbound = HashMap::new();
-    let mut outbound = Vec::new();
-    for (rtid, perms, name) in reply.topics {
-        if let Some(&(ltid, ring)) = local_by_name.get(name.as_str()) {
-            let allow_in =
-                (perms & PERM_SUB) != 0 && (!ctx.cfg.require_mutual_ticket || vt.can_pub(&name));
-            let allow_out =
-                (perms & PERM_PUB) != 0 && (!ctx.cfg.require_mutual_ticket || vt.can_sub(&name));
-            if allow_in {
-                inbound.insert(ltid, Arc::clone(ring));
-            }
-            if allow_out {
-                outbound.push((rtid, name, Arc::clone(ring)));
-            }
-        }
-    }
-    Ok((vt, inbound, outbound))
-}
-
-async fn negotiate_acceptor(
-    ctx: &BridgeCtx,
-    peer_id: NodeId,
-    send: &mut SendStream,
-    recv: &mut RecvStream,
-    local_ticket: Vec<u8>,
-    local_entries: &[(TopicId, String, Arc<TopicRing>)],
-) -> Result<HandshakeResult, NetError> {
-    let req = read_hello(recv).await?;
-    let vt = verify_peer_ticket(ctx, peer_id, &req.ticket)?;
-    let local_by_name: HashMap<&str, (TopicId, &Arc<TopicRing>)> = local_entries
-        .iter()
-        .map(|(tid, n, r)| (n.as_str(), (*tid, r)))
-        .collect();
-
-    let mut inbound = HashMap::new();
-    let mut outbound = Vec::new();
-    let mut granted = Vec::new();
-    for (rtid, _req_perms, name) in req.topics {
-        if let Some(&(ltid, ring)) = local_by_name.get(name.as_str()) {
-            let mut perms = 0u8;
-            if vt.can_pub(&name) {
-                perms |= PERM_PUB;
-                inbound.insert(ltid, Arc::clone(ring));
-            }
-            if vt.can_sub(&name) {
-                perms |= PERM_SUB;
-                outbound.push((rtid, name.clone(), Arc::clone(ring)));
-            }
-            if perms != 0 {
-                granted.push((ltid, perms, name));
-            }
-        }
-    }
-    write_frame_raw(
-        send,
-        &encode_hello(&BridgeHello {
-            ticket: local_ticket,
-            topics: granted,
-        })?,
-    )
-    .await?;
-    Ok((vt, inbound, outbound))
+fn close_local(conn: &Connection, cell: &AtomicU8, code: u32, kind: u8, msg: &[u8]) {
+    let _ = cell.compare_exchange(CLOSE_NORMAL, kind, Ordering::AcqRel, Ordering::Acquire);
+    conn.close(code.into(), msg);
 }
 
 async fn run_writer(
@@ -367,8 +210,7 @@ async fn run_writer(
     mut rx: mpsc::Receiver<LaneMsg>,
     conn: Connection,
     stall: Duration,
-    events_tx: broadcast::Sender<PeerEvent>,
-    peer_id: NodeId,
+    close_reason: Arc<AtomicU8>,
 ) {
     while let Some((hdr, payload, permit)) = rx.recv().await {
         let mut raw_hdr = [0u8; HEADER_LEN];
@@ -381,11 +223,7 @@ async fn run_writer(
             Ok::<_, iroh::endpoint::WriteError>(())
         };
         if timeout(stall, write_fut).await.is_err() {
-            let _ = events_tx.send(PeerEvent::Disconnected(
-                peer_id,
-                DisconnectReason::WriteStall,
-            ));
-            conn.close(408u32.into(), b"write stall");
+            close_local(&conn, &close_reason, 408, CLOSE_WRITE_STALL, b"write stall");
             break;
         }
         drop(permit);
@@ -445,20 +283,27 @@ async fn pump_outbound(
 fn deliver_inbound(
     peer_id: NodeId,
     conn: &Connection,
+    close_reason: &AtomicU8,
     hdr: FrameHeader,
     payload: Bytes,
     inbound: &HashMap<TopicId, Arc<TopicRing>>,
 ) -> bool {
     let Ok((origin, _)) = extract_origin_tlv(hdr.ext_len, &payload) else {
-        conn.close(403u32.into(), b"bad tlv");
+        close_local(conn, close_reason, 403, CLOSE_PROTOCOL, b"bad tlv");
         return false;
     };
     if origin != Some(peer_id) {
-        conn.close(403u32.into(), b"forged origin");
+        close_local(conn, close_reason, 403, CLOSE_PROTOCOL, b"forged origin");
         return false;
     }
     let Some(ring) = inbound.get(&hdr.topic_id) else {
-        conn.close(403u32.into(), b"unauthorized topic");
+        close_local(
+            conn,
+            close_reason,
+            403,
+            CLOSE_PROTOCOL,
+            b"unauthorized topic",
+        );
         return false;
     };
     let _ = ring.publish(hdr.flags, hdr.ext_len, payload);
@@ -471,20 +316,33 @@ async fn pump_inbound_stream(
     conn: Connection,
     inbound: Arc<HashMap<TopicId, Arc<TopicRing>>>,
     partial_timeout: Duration,
+    close_reason: Arc<AtomicU8>,
 ) {
     let mut hdr_buf = [0u8; HEADER_LEN];
     while recv.read_exact(&mut hdr_buf).await.is_ok() {
         let Ok(hdr) = FrameHeader::decode(&hdr_buf) else {
-            conn.close(400u32.into(), b"bad header");
+            close_local(&conn, &close_reason, 400, CLOSE_PROTOCOL, b"bad header");
             break;
         };
         if hdr.kind != FrameKind::Data || !inbound.contains_key(&hdr.topic_id) {
-            conn.close(403u32.into(), b"unauthorized topic");
+            close_local(
+                &conn,
+                &close_reason,
+                403,
+                CLOSE_PROTOCOL,
+                b"unauthorized topic",
+            );
             break;
         }
         let plen = hdr.payload_len as usize;
         if plen > MAX_PAYLOAD_LEN as usize {
-            conn.close(413u32.into(), b"payload too large");
+            close_local(
+                &conn,
+                &close_reason,
+                413,
+                CLOSE_PROTOCOL,
+                b"payload too large",
+            );
             break;
         }
         let mut pl = BytesMut::zeroed(plen);
@@ -492,10 +350,10 @@ async fn pump_inbound_stream(
             .await
             .map_or(true, |r| r.is_err())
         {
-            conn.close(408u32.into(), b"frame timeout");
+            close_local(&conn, &close_reason, 408, CLOSE_PROTOCOL, b"frame timeout");
             break;
         }
-        if !deliver_inbound(peer_id, &conn, hdr, pl.freeze(), &inbound) {
+        if !deliver_inbound(peer_id, &conn, &close_reason, hdr, pl.freeze(), &inbound) {
             break;
         }
     }
@@ -505,12 +363,15 @@ async fn pump_inbound_datagrams(
     peer_id: NodeId,
     conn: Connection,
     inbound: Arc<HashMap<TopicId, Arc<TopicRing>>>,
+    close_reason: Arc<AtomicU8>,
 ) {
     while let Ok(dgram) = conn.read_datagram().await {
         let Ok((hdr, payload)) = decode_datagram_frame(dgram) else {
             continue;
         };
-        if hdr.kind == FrameKind::Data && !deliver_inbound(peer_id, &conn, hdr, payload, &inbound) {
+        if hdr.kind == FrameKind::Data
+            && !deliver_inbound(peer_id, &conn, &close_reason, hdr, payload, &inbound)
+        {
             break;
         }
     }
@@ -522,6 +383,7 @@ async fn supervise(
     vt: VerifiedTicket,
     conn: Connection,
     tasks: Vec<JoinHandle<()>>,
+    close_reason: Arc<AtomicU8>,
     _permit: OwnedSemaphorePermit,
 ) {
     let now_s = SystemTime::now()
@@ -540,7 +402,11 @@ async fn supervise(
     };
 
     let reason = tokio::select! {
-        _ = conn.closed() => DisconnectReason::Closed,
+        _ = conn.closed() => match close_reason.load(Ordering::Acquire) {
+            CLOSE_WRITE_STALL => DisconnectReason::WriteStall,
+            CLOSE_PROTOCOL => DisconnectReason::ProtocolViolation,
+            _ => DisconnectReason::Closed,
+        },
         r = timeout_at(exp, rev_watch) => match r {
             Ok(why) => why,
             Err(_) => DisconnectReason::Expired,

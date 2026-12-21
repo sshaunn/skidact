@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use bytes::{BufMut, Bytes, BytesMut};
 use rand_core::{OsRng, RngCore};
-use skidact_bus::{Bus, BusError, RecvEvent, SubMode, TopicRing};
+use skidact_bus::{Bus, BusError, RecvEvent, SubMode};
 use tokio::sync::{oneshot, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -44,6 +44,25 @@ impl From<BusError> for RpcError {
     }
 }
 
+fn encode_rpc_frame(corr: &[u8; 16], status: u8, body: &[u8]) -> Bytes {
+    let mut buf = BytesMut::with_capacity(HDR_LEN + body.len());
+    buf.put_slice(corr);
+    buf.put_u8(status);
+    buf.put_slice(body);
+    buf.freeze()
+}
+
+fn decode_rpc_frame(ext_len: u16, payload: &Bytes) -> Option<([u8; 16], u8, Bytes)> {
+    let ext = usize::from(ext_len);
+    if ext + HDR_LEN > payload.len() {
+        return None;
+    }
+    let body = payload.slice(ext..);
+    let corr: [u8; 16] = body.get(..16)?.try_into().ok()?;
+    let status = *body.get(16)?;
+    Some((corr, status, body.slice(HDR_LEN..)))
+}
+
 type InflightMap = Arc<Mutex<HashMap<[u8; 16], oneshot::Sender<(u8, Bytes)>>>>;
 
 struct InflightGuard {
@@ -63,7 +82,7 @@ impl Drop for InflightGuard {
 /// Note: `<service>.res` is broadcast within the local trust domain; use a 1:1 link or
 /// per-caller `<svc>.<id>` topic when multi-tenant response privacy is required.
 pub struct RpcClient {
-    req_ring: Arc<TopicRing>,
+    req_ring: Arc<skidact_bus::TopicRing>,
     inflight: InflightMap,
     max_inflight: usize,
     nonce: [u8; 8],
@@ -81,16 +100,7 @@ impl RpcClient {
         let demux_task = tokio::spawn(async move {
             while let Some(ev) = sub.recv().await {
                 let RecvEvent::Frame(f) = ev else { continue };
-                let ext = usize::from(f.ext_len);
-                if ext + HDR_LEN > f.payload.len() {
-                    continue;
-                }
-                let body = f.payload.slice(ext..);
-                let Some(id): Option<[u8; 16]> = body.get(..16).and_then(|s| s.try_into().ok())
-                else {
-                    continue;
-                };
-                let Some(&status) = body.get(16) else {
+                let Some((id, status, body)) = decode_rpc_frame(f.ext_len, &f.payload) else {
                     continue;
                 };
                 if status == STATUS_REQ {
@@ -98,7 +108,7 @@ impl RpcClient {
                 }
                 if let Ok(mut g) = map.lock() {
                     if let Some(tx) = g.remove(&id) {
-                        let _ = tx.send((status, body.slice(HDR_LEN..)));
+                        let _ = tx.send((status, body));
                     }
                 }
             }
@@ -138,11 +148,8 @@ impl RpcClient {
             map: Arc::clone(&self.inflight),
         };
 
-        let mut buf = BytesMut::with_capacity(HDR_LEN + payload.len());
-        buf.put_slice(&corr);
-        buf.put_u8(STATUS_REQ);
-        buf.put_slice(payload);
-        self.req_ring.publish(0, 0, buf.freeze())?;
+        self.req_ring
+            .publish(0, 0, encode_rpc_frame(&corr, STATUS_REQ, payload))?;
 
         let (status, resp) = timeout(wait, rx)
             .await
@@ -184,39 +191,23 @@ where
     Ok(tokio::spawn(async move {
         while let Some(ev) = sub.recv().await {
             let RecvEvent::Frame(f) = ev else { continue };
-            let ext = usize::from(f.ext_len);
-            if ext + HDR_LEN > f.payload.len() {
-                continue;
-            }
-            let msg = f.payload.slice(ext..);
-            if msg.get(16) != Some(&STATUS_REQ) {
-                continue;
-            }
-            let Some(corr): Option<[u8; 16]> = msg.get(..16).and_then(|s| s.try_into().ok()) else {
+            let Some((corr, STATUS_REQ, body)) = decode_rpc_frame(f.ext_len, &f.payload) else {
                 continue;
             };
             let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
-                send_reply(&res_ring, &corr, STATUS_ERR, b"overloaded");
+                let _ = res_ring.publish(0, 0, encode_rpc_frame(&corr, STATUS_ERR, b"overloaded"));
                 continue;
             };
-            let body = msg.slice(HDR_LEN..);
             let h = Arc::clone(&handler);
             let out = Arc::clone(&res_ring);
             tokio::spawn(async move {
                 let _permit = permit;
-                match h(body).await {
-                    Ok(ok_pl) => send_reply(&out, &corr, STATUS_OK, &ok_pl),
-                    Err(e) => send_reply(&out, &corr, STATUS_ERR, e.as_bytes()),
-                }
+                let (status, pl) = match h(body).await {
+                    Ok(ok_pl) => (STATUS_OK, ok_pl),
+                    Err(e) => (STATUS_ERR, Bytes::from(e.into_bytes())),
+                };
+                let _ = out.publish(0, 0, encode_rpc_frame(&corr, status, &pl));
             });
         }
     }))
-}
-
-fn send_reply(ring: &TopicRing, corr: &[u8; 16], status: u8, body: &[u8]) {
-    let mut buf = BytesMut::with_capacity(HDR_LEN + body.len());
-    buf.put_slice(corr);
-    buf.put_u8(status);
-    buf.put_slice(body);
-    let _ = ring.publish(0, 0, buf.freeze());
 }

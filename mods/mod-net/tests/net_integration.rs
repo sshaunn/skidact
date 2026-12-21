@@ -87,11 +87,6 @@ fn wire_ext_relay_config_and_sanitize_addr_unit_tests() {
         ..Default::default()
     };
     assert!(opt_a.build_relay_mode().is_ok());
-    let opt_b = NetConfig {
-        enable_relay_quic: true,
-        ..opt_a
-    };
-    assert!(opt_b.build_relay_mode().is_ok());
     assert!(matches!(
         NetConfig {
             relay_urls: vec!["not a url".into()],
@@ -206,6 +201,7 @@ fn p2_chain_and_triangle_loop_free_and_forged_origin_rejection() {
         );
 
         // Triangle A <-> B <-> C <-> A
+        let mut ev_b = nb.subscribe_events();
         let (nb_addr, nc_addr) = (nb.loopback_addr(), nc.loopback_addr());
         let ac_b = tokio::spawn({
             let tb = tb.clone();
@@ -265,9 +261,36 @@ fn p2_chain_and_triangle_loop_free_and_forged_origin_rejection() {
         assert!(sub_b.try_recv().is_none());
         assert!(sub_c.try_recv().is_none());
 
-        for br in [ab, ac, ba, bc, ca, cb] {
+        for br in [ac, bc, ca, cb] {
             br.shutdown().await;
         }
+        // Forged origin datagram on A -> B triggers ProtocolViolation disconnect on B (single event)
+        let (forged_ext, forged_pl) = pack_origin_tlv(&NodeId([0xEE; 32]), 0, b"forged").unwrap();
+        let (b_tid, _) = bus_b.lookup_topic("chat.sync").unwrap();
+        let forged_hdr = FrameHeader {
+            kind: FrameKind::Data,
+            flags: FLAG_UNRELIABLE_OK,
+            ext_len: forged_ext,
+            topic_id: b_tid,
+            payload_len: forged_pl.len() as u32,
+            seq: 99,
+        };
+        let dg = encode_datagram_frame(&forged_hdr, &forged_pl).unwrap();
+        let _ = ab.conn().send_datagram(dg);
+        let mut saw_proto = false;
+        for _ in 0..8 {
+            if let Ok(PeerEvent::Disconnected(id, DisconnectReason::ProtocolViolation)) =
+                ev_b.recv().await
+            {
+                if id == kp_a.id() {
+                    saw_proto = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_proto);
+        ab.shutdown().await;
+        ba.shutdown().await;
         na.close().await;
         nb.close().await;
         nc.close().await;
@@ -537,7 +560,7 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
             NetConfig {
                 allow_peers: vec![kp_a.id()],
                 bridge_topics: topics,
-                bulk_topics: vec!["bulk.vid".into()],
+                bulk_topics: vec![],
                 ticket_issuer: Some(kp_a.id().0),
                 ..Default::default()
             },
@@ -621,70 +644,6 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
         na.close().await;
         nb.close().await;
     });
-}
-
-#[test]
-fn skidact_bridge_cli_e2e() {
-    use std::io::{BufRead, BufReader};
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
-
-    let dir = std::path::PathBuf::from(format!("/tmp/sk-br-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let kp = NodeKeypair::generate();
-    skidact_auth::save_keypair(&dir, &kp).unwrap();
-    let peer = NodeKeypair::generate();
-    let dir_s = dir.to_string_lossy().to_string();
-    let sock_s = dir.join("br.sock").to_string_lossy().to_string();
-    let bin = env!("CARGO_BIN_EXE_skidact-bridge");
-
-    let t_out = Command::new(bin)
-        .args([
-            "ticket",
-            "--dir",
-            &dir_s,
-            "--subject",
-            &peer.id().to_hex(),
-            "--pub",
-            "a.*",
-            "--sub",
-            "a.*",
-        ])
-        .output()
-        .unwrap();
-    assert!(t_out.status.success());
-    let ticket = String::from_utf8(t_out.stdout).unwrap().trim().to_string();
-
-    let mut child = Command::new(bin)
-        .args([
-            "up",
-            "--dir",
-            &dir_s,
-            "--sock",
-            &sock_s,
-            "--peer",
-            &peer.id().to_hex(),
-            "--topics",
-            "a.demo",
-            "--ticket",
-            &ticket,
-        ])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut rdr = BufReader::new(child.stdout.take().unwrap());
-    let mut l1 = String::new();
-    let mut l2 = String::new();
-    rdr.read_line(&mut l1).unwrap();
-    rdr.read_line(&mut l2).unwrap();
-    assert!(l1.starts_with("NODE "));
-    assert!(l2.starts_with("READY "));
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
