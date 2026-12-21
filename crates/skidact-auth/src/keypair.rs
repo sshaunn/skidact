@@ -1,0 +1,69 @@
+use core::fmt;
+
+use ed25519_dalek::{Signer, SigningKey};
+use rand_core::OsRng;
+use zeroize::ZeroizeOnDrop;
+
+use crate::{ticket::decode_hex, ticket::encode_hex, AuthError};
+
+/// 32-byte Ed25519 public node identifier.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(pub [u8; 32]);
+
+impl NodeId {
+    /// Parses a 64-char lowercase/uppercase hex string into a `NodeId`.
+    pub fn from_hex(s: &str) -> Result<Self, AuthError> {
+        let bytes = decode_hex(s)?;
+        let arr: [u8; 32] = bytes.try_into().map_err(|_| AuthError::BadFormat)?;
+        Ok(Self(arr))
+    }
+
+    /// Encodes the `NodeId` as lowercase hex.
+    pub fn to_hex(&self) -> String {
+        encode_hex(&self.0)
+    }
+}
+
+impl fmt::Debug for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "NodeId({})", self.to_hex())
+    }
+}
+
+/// Ed25519 node signing keypair with redacted `Debug` and drop-time scrubbing.
+pub struct NodeKeypair(SigningKey);
+
+impl ZeroizeOnDrop for NodeKeypair {}
+
+impl fmt::Debug for NodeKeypair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NodeKeypair([REDACTED])")
+    }
+}
+
+impl NodeKeypair {
+    /// Generates a fresh random Ed25519 keypair from OS CSPRNG.
+    pub fn generate() -> Self {
+        Self(SigningKey::generate(&mut OsRng))
+    }
+
+    /// Constructs a keypair from a 32-byte secret seed.
+    pub fn from_bytes(seed: &[u8; 32]) -> Self {
+        Self(SigningKey::from_bytes(seed))
+    }
+
+    /// Returns the public `NodeId`.
+    pub fn id(&self) -> NodeId {
+        NodeId(self.0.verifying_key().to_bytes())
+    }
+
+    /// Returns a copy of the 32-byte secret seed.
+    pub fn to_bytes(&self) -> [u8; 32] {
+        self.0.to_bytes()
+    }
+
+    /// Signs `msg` with this node's Ed25519 key.
+    pub fn sign(&self, msg: &[u8]) -> [u8; 64] {
+        self.0.sign(msg).to_bytes()
+    }
+}
