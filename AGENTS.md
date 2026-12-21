@@ -1,6 +1,6 @@
 # `skidact` Agent & Developer Rules
 
-1. **Global Observe First**: Read [docs/MAP.md](docs/MAP.md) BEFORE editing any file. Check Zone-1 LoC (`<= 1,000` libs + `<= 200` CLI) and dep (`<= 8` runtime) headroom.
+1. **Global Observe First**: Read [docs/MAP.md](docs/MAP.md) BEFORE editing any file. Check Zone-1 LoC (`<= 1,700` `rustfmt` prod LoC (~487 logical statements) + `<= 200` CLI) and dep (`<= 8` runtime) headroom.
 2. **Route by Zone**:
    - Experiments / new ideas -> `labs/exp-<name>/` (standalone `[workspace]`, `# expires: YYYY-MM-DD`).
    - Domain / network / AI / OS modules -> `mods/mod-<name>/` (never `mods/A -> mods/B`).

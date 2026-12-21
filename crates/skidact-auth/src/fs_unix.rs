@@ -40,17 +40,13 @@ const O_NONBLOCK: i32 = 0x0800;
 /// and returns the directory owner's UID. Requires non-root execution for POSIX DAC.
 pub fn ensure_secure_dir(dir: &Path) -> Result<u32, AuthError> {
     if !dir.exists() {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(dir)
-            .map_err(|e| AuthError::Io(e.to_string()))?;
+        DirBuilder::new().mode(0o700).create(dir)?;
     }
-    let f = OpenOptions::new()
+    let meta = OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(dir)
-        .map_err(|e| AuthError::Io(e.to_string()))?;
-    let meta = f.metadata().map_err(|e| AuthError::Io(e.to_string()))?;
+        .open(dir)?
+        .metadata()?;
     if !meta.is_dir() || (meta.mode() & 0o7777) != 0o700 {
         return Err(AuthError::InsecurePermissions);
     }
@@ -60,18 +56,15 @@ pub fn ensure_secure_dir(dir: &Path) -> Result<u32, AuthError> {
 /// Atomically writes `node.key` with `0600` mode (`create_new(true)` + `O_NOFOLLOW`).
 pub fn save_keypair(dir: &Path, keypair: &NodeKeypair) -> Result<(), AuthError> {
     let _ = ensure_secure_dir(dir)?;
-    let path = dir.join("node.key");
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(path)
-        .map_err(|e| AuthError::Io(e.to_string()))?;
+        .open(dir.join("node.key"))?;
     let seed = Zeroizing::new(keypair.to_bytes());
-    f.write_all(&*seed)
-        .map_err(|e| AuthError::Io(e.to_string()))?;
-    f.sync_all().map_err(|e| AuthError::Io(e.to_string()))?;
+    f.write_all(&*seed)?;
+    f.sync_all()?;
     Ok(())
 }
 
@@ -79,13 +72,11 @@ pub fn save_keypair(dir: &Path, keypair: &NodeKeypair) -> Result<(), AuthError> 
 /// `0600` file with `nlink == 1`, `len == 32`, and matching owner UID (0-TOCTOU).
 pub fn load_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
     let dir_uid = ensure_secure_dir(dir)?;
-    let path = dir.join("node.key");
     let mut f = OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(path)
-        .map_err(|e| AuthError::Io(e.to_string()))?;
-    let meta = f.metadata().map_err(|e| AuthError::Io(e.to_string()))?;
+        .open(dir.join("node.key"))?;
+    let meta = f.metadata()?;
     if !meta.is_file()
         || (meta.mode() & 0o7777) != 0o600
         || meta.nlink() != 1
@@ -95,7 +86,6 @@ pub fn load_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
         return Err(AuthError::InsecurePermissions);
     }
     let mut seed = Zeroizing::new([0u8; 32]);
-    f.read_exact(&mut *seed)
-        .map_err(|e| AuthError::Io(e.to_string()))?;
+    f.read_exact(&mut *seed)?;
     Ok(NodeKeypair::from_bytes(&seed))
 }

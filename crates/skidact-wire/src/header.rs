@@ -83,7 +83,18 @@ pub struct FrameHeader {
 }
 
 impl FrameHeader {
-    pub fn encode(&self, out: &mut [u8; HEADER_LEN]) -> Result<(), WireError> {
+    pub const fn ctrl(kind: FrameKind, topic_id: TopicId, seq: u64, payload_len: u32) -> Self {
+        Self {
+            kind,
+            flags: 0,
+            ext_len: 0,
+            topic_id,
+            payload_len,
+            seq,
+        }
+    }
+
+    fn validate(&self) -> Result<(), WireError> {
         if self.flags & CRITICAL_FLAGS_MASK != 0 {
             return Err(WireError::UnknownCriticalFlags(self.flags));
         }
@@ -93,10 +104,13 @@ impl FrameHeader {
         if u32::from(self.ext_len) > self.payload_len {
             return Err(WireError::InvalidExtLen);
         }
-        out[0] = MAGIC[0];
-        out[1] = MAGIC[1];
-        out[2] = WIRE_VERSION;
-        out[3] = self.kind as u8;
+        Ok(())
+    }
+
+    pub fn encode(&self, out: &mut [u8; HEADER_LEN]) -> Result<(), WireError> {
+        self.validate()?;
+        out[0..2].copy_from_slice(&MAGIC);
+        out[2..4].copy_from_slice(&[WIRE_VERSION, self.kind as u8]);
         out[4..6].copy_from_slice(&self.flags.to_le_bytes());
         out[6..8].copy_from_slice(&self.ext_len.to_le_bytes());
         out[8..12].copy_from_slice(&self.topic_id.0.to_le_bytes());
@@ -110,35 +124,22 @@ impl FrameHeader {
             .get(..HEADER_LEN)
             .and_then(|s| s.try_into().ok())
             .ok_or(WireError::Truncated)?;
-        if h[0] != MAGIC[0] || h[1] != MAGIC[1] {
+        if [h[0], h[1]] != MAGIC {
             return Err(WireError::BadMagic);
         }
         if h[2] != WIRE_VERSION {
             return Err(WireError::UnsupportedVersion(h[2]));
         }
-        let kind = FrameKind::from_u8(h[3])?;
-        let flags = u16::from_le_bytes([h[4], h[5]]);
-        if flags & CRITICAL_FLAGS_MASK != 0 {
-            return Err(WireError::UnknownCriticalFlags(flags));
-        }
-        let ext_len = u16::from_le_bytes([h[6], h[7]]);
-        let topic_id = TopicId(u32::from_le_bytes([h[8], h[9], h[10], h[11]]));
-        let payload_len = u32::from_le_bytes([h[12], h[13], h[14], h[15]]);
-        if payload_len > MAX_PAYLOAD_LEN {
-            return Err(WireError::PayloadTooLarge(payload_len));
-        }
-        if u32::from(ext_len) > payload_len {
-            return Err(WireError::InvalidExtLen);
-        }
-        let seq = u64::from_le_bytes([h[16], h[17], h[18], h[19], h[20], h[21], h[22], h[23]]);
-        Ok(Self {
-            kind,
-            flags,
-            ext_len,
-            topic_id,
-            payload_len,
-            seq,
-        })
+        let hdr = Self {
+            kind: FrameKind::from_u8(h[3])?,
+            flags: u16::from_le_bytes([h[4], h[5]]),
+            ext_len: u16::from_le_bytes([h[6], h[7]]),
+            topic_id: TopicId(u32::from_le_bytes([h[8], h[9], h[10], h[11]])),
+            payload_len: u32::from_le_bytes([h[12], h[13], h[14], h[15]]),
+            seq: u64::from_le_bytes([h[16], h[17], h[18], h[19], h[20], h[21], h[22], h[23]]),
+        };
+        hdr.validate()?;
+        Ok(hdr)
     }
 }
 
@@ -170,22 +171,18 @@ fn decode_topic_tail(buf: &[u8], tail_len: usize) -> Result<(&str, &[u8]), WireE
     if !validate_topic_name(s) {
         return Err(WireError::InvalidTopic);
     }
-    let tail = buf.get(t_end..).ok_or(WireError::InvalidControlPayload)?;
-    Ok((s, tail))
+    Ok((s, buf.get(t_end..).ok_or(WireError::InvalidControlPayload)?))
 }
 
 pub fn encode_bind_pub(topic: &str, out: &mut [u8]) -> Result<usize, WireError> {
     encode_topic_tail(topic, &[], out)
 }
-
 pub fn decode_bind_pub(buf: &[u8]) -> Result<&str, WireError> {
     Ok(decode_topic_tail(buf, 0)?.0)
 }
-
 pub fn encode_sub_req(topic: &str, since_ms: u64, out: &mut [u8]) -> Result<usize, WireError> {
     encode_topic_tail(topic, &since_ms.to_le_bytes(), out)
 }
-
 pub fn decode_sub_req(buf: &[u8]) -> Result<(&str, u64), WireError> {
     let (s, tail) = decode_topic_tail(buf, 8)?;
     let arr: [u8; 8] = tail
@@ -193,44 +190,39 @@ pub fn decode_sub_req(buf: &[u8]) -> Result<(&str, u64), WireError> {
         .map_err(|_| WireError::InvalidControlPayload)?;
     Ok((s, u64::from_le_bytes(arr)))
 }
-
 pub const fn encode_lagged(dropped: u64) -> [u8; 8] {
     dropped.to_le_bytes()
 }
-
 pub fn decode_lagged(buf: &[u8]) -> Result<u64, WireError> {
     let arr: [u8; 8] = buf
         .try_into()
         .map_err(|_| WireError::InvalidControlPayload)?;
     Ok(u64::from_le_bytes(arr))
 }
-
 pub fn encode_err(code: u16, msg: &str, out: &mut [u8]) -> Result<usize, WireError> {
     let b = msg.as_bytes();
     let msg_len = u16::try_from(b.len()).map_err(|_| WireError::BufferTooSmall)?;
     let total = 4 + b.len();
     let dst = out.get_mut(..total).ok_or(WireError::BufferTooSmall)?;
-    if let Some((hdr_dst, msg_dst)) = dst.split_at_mut_checked(4) {
-        if let Some((c_dst, l_dst)) = hdr_dst.split_at_mut_checked(2) {
-            c_dst.copy_from_slice(&code.to_le_bytes());
-            l_dst.copy_from_slice(&msg_len.to_le_bytes());
+    if let Some((hdr, msg_dst)) = dst.split_at_mut_checked(4) {
+        if let Some((c, l)) = hdr.split_at_mut_checked(2) {
+            c.copy_from_slice(&code.to_le_bytes());
+            l.copy_from_slice(&msg_len.to_le_bytes());
         }
         msg_dst.copy_from_slice(b);
     }
     Ok(total)
 }
-
 pub fn decode_err(buf: &[u8]) -> Result<(u16, &str), WireError> {
     let h: [u8; 4] = buf
         .get(..4)
         .and_then(|s| s.try_into().ok())
         .ok_or(WireError::InvalidControlPayload)?;
-    let code = u16::from_le_bytes([h[0], h[1]]);
     let msg_len = usize::from(u16::from_le_bytes([h[2], h[3]]));
     if buf.len() != 4 + msg_len {
         return Err(WireError::InvalidControlPayload);
     }
     let msg = core::str::from_utf8(buf.get(4..).ok_or(WireError::InvalidControlPayload)?)
         .map_err(|_| WireError::InvalidControlPayload)?;
-    Ok((code, msg))
+    Ok((u16::from_le_bytes([h[0], h[1]]), msg))
 }
