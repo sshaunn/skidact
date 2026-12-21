@@ -1,11 +1,15 @@
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use exp_anyapp_mcp::mcp::protocol::serve_mcp_stdio;
+use exp_anyapp_mcp::vault::ScopedVault;
 use exp_anyapp_mcp::{spawn_anyapp_host, RpcMcpBackend, MCP_BRIDGE_TOPICS};
 use mod_net::{BackoffPolicy, Invite, NetConfig, NetNode, PeerLink, TransportMode};
-use skidact_auth::{encode_hex, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
+use skidact_auth::{
+    encode_hex, load_keypair, save_keypair, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
+};
 use skidact_bus::{Bus, BusConfig};
 use tokio::io::BufReader;
 
@@ -13,6 +17,25 @@ fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2)
         .find(|w| w.first().is_some_and(|s| s == flag))
         .and_then(|w| w.get(1).cloned())
+}
+
+fn load_or_create_key(dir: Option<String>) -> Result<NodeKeypair, Box<dyn std::error::Error>> {
+    let kp = match dir {
+        Some(d) => {
+            let p = PathBuf::from(d);
+            match load_keypair(&p) {
+                Ok(k) => k,
+                Err(_) => {
+                    let k = NodeKeypair::generate();
+                    save_keypair(&p, &k)?;
+                    k
+                }
+            }
+        }
+        None => NodeKeypair::generate(),
+    };
+    writeln!(std::io::stderr().lock(), "NODE_ID {}", kp.id().to_hex())?;
+    Ok(kp)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some("host") => run_host(&args).await,
             Some("client") => run_client(&args).await,
             _ => Err(
-                "usage: exp-anyapp-mcp [host --allow-peer <hex> | client --invite <skinv1_...>]"
+                "usage: exp-anyapp-mcp [host --allow-peer <hex> [--key <dir>] [--vault-root <path>] | client --invite <skinv1_...> [--key <dir>]]"
                     .into(),
             ),
         }
@@ -38,8 +61,9 @@ async fn run_host(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let relay = arg_val(args, "--relay");
     let token = arg_val(args, "--token");
     let pid: Option<i32> = arg_val(args, "--pid").and_then(|s| s.parse().ok());
+    let vault = arg_val(args, "--vault-root").map(|p| Arc::new(ScopedVault::new(PathBuf::from(p))));
 
-    let kp = NodeKeypair::generate();
+    let kp = load_or_create_key(arg_val(args, "--key"))?;
     let bus = Arc::new(Bus::new(BusConfig::default())?);
     let rev = Arc::new(RevocationSet::new());
     let relay_urls: Vec<String> = relay.into_iter().collect();
@@ -108,7 +132,14 @@ async fn run_host(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let _ = pid;
         Arc::new(exp_anyapp_mcp::ax::mock::MockAxBackend::default())
     };
-    let _srv = spawn_anyapp_host(&bus, kp.id().0, rev, ax, Some(encode_hex(&client_ticket)))?;
+    let _srv = spawn_anyapp_host(
+        &bus,
+        kp.id().0,
+        rev,
+        ax,
+        vault,
+        Some(encode_hex(&client_ticket)),
+    )?;
     loop {
         let _bridge = node.accept_peer(host_ticket.clone()).await?;
     }
@@ -117,7 +148,7 @@ async fn run_host(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 async fn run_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let raw_inv = arg_val(args, "--invite").ok_or("missing --invite <skinv1_...>")?;
     let inv = Invite::decode(&raw_inv)?;
-    let kp = NodeKeypair::generate();
+    let kp = load_or_create_key(arg_val(args, "--key"))?;
     let bus = Arc::new(Bus::new(BusConfig::default())?);
     let rev = Arc::new(RevocationSet::new());
     let relay_urls: Vec<String> = inv.addr.relay_urls().map(ToString::to_string).collect();
