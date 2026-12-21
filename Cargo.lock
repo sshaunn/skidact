@@ -1635,11 +1635,24 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "iroh",
+ "mod-rpc",
  "skidact-auth",
  "skidact-bus",
+ "skidact-ipc",
  "skidact-wire",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "mod-rpc"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "rand_core 0.6.4",
+ "skidact-bus",
+ "skidact-wire",
+ "tokio",
 ]
 
 [[package]]

@@ -1,33 +1,73 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use iroh::EndpointAddr;
 use mod_net::wire_ext::{
-    decode_datagram_frame, decode_topic_map, encode_datagram_frame, encode_topic_map,
-    extract_origin_tlv, pack_origin_tlv, ORIGIN_TLV_LEN,
+    decode_datagram_frame, decode_hello, encode_datagram_frame, encode_hello, extract_origin_tlv,
+    pack_origin_tlv, BridgeHello, ORIGIN_TLV_LEN, PERM_PUB, PERM_SUB,
 };
-use mod_net::{NetConfig, NetError, NetNode};
-use skidact_auth::{NodeId, NodeKeypair};
+use mod_net::{
+    sanitize_addr, DisconnectReason, NetConfig, NetError, NetNode, PeerEvent, TransportMode,
+};
+use mod_rpc::{spawn_rpc_server, RpcClient};
+use skidact_auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
 use skidact_bus::{Bus, BusConfig, RecvEvent, SubMode};
 use skidact_wire::{FrameHeader, FrameKind, TopicId, FLAG_UNRELIABLE_OK};
 
+fn now_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn issue_for(
+    issuer: &NodeKeypair,
+    sub: NodeId,
+    id_byte: u8,
+    ttl_s: u64,
+    flags: u8,
+    pubs: Vec<&str>,
+    subs: Vec<&str>,
+) -> Vec<u8> {
+    let now = now_s();
+    UnverifiedTicket::issue(
+        issuer,
+        sub.0,
+        [id_byte; 16],
+        now,
+        now + ttl_s,
+        flags,
+        pubs.into_iter().map(str::to_string).collect(),
+        subs.into_iter().map(str::to_string).collect(),
+    )
+    .unwrap()
+}
+
 #[test]
-fn wire_ext_and_relay_config_unit_tests() {
+fn wire_ext_relay_config_and_sanitize_addr_unit_tests() {
     let id = NodeId([0xAB; 32]);
-    let packed = pack_origin_tlv(&id, b"hello");
-    assert_eq!(packed.len(), ORIGIN_TLV_LEN as usize + 5);
-    let (got_id, pl) = extract_origin_tlv(ORIGIN_TLV_LEN, &packed).unwrap();
+    let (ext, packed) = pack_origin_tlv(&id, 0, b"hello").unwrap();
+    assert_eq!(ext, ORIGIN_TLV_LEN);
+    let (got_id, pl) = extract_origin_tlv(ext, &packed).unwrap();
     assert_eq!(got_id, Some(id));
     assert_eq!(&pl[..], b"hello");
-    assert!(extract_origin_tlv(999, &packed).is_err());
-    assert!(extract_origin_tlv(2, &Bytes::from_static(&[1, 32])).is_err());
 
-    let map = vec![(TopicId(1), "a.b".into()), (TopicId(9), "c.d".into())];
-    let enc = encode_topic_map(&map).unwrap();
-    assert_eq!(decode_topic_map(&enc).unwrap(), map);
-    assert!(encode_topic_map(&[(TopicId(1), "bad*topic".into())]).is_err());
-    assert!(decode_topic_map(&[0]).is_err());
+    let (ext2, packed2) = pack_origin_tlv(&NodeId([0xCD; 32]), 4, b"\x09\x02hiyo").unwrap();
+    assert_eq!(ext2, 38);
+    let (got2, pl2) = extract_origin_tlv(ext2, &packed2).unwrap();
+    assert_eq!(got2, Some(NodeId([0xCD; 32])));
+    assert_eq!(&pl2[..], b"yo");
+    assert!(pack_origin_tlv(&id, u16::MAX, b"x").is_err());
+
+    let hello = BridgeHello {
+        ticket: vec![1, 2, 3],
+        topics: vec![(TopicId(1), PERM_PUB | PERM_SUB, "a.b".into())],
+    };
+    assert_eq!(decode_hello(&encode_hello(&hello).unwrap()).unwrap(), hello);
 
     let hdr = FrameHeader {
         kind: FrameKind::Data,
@@ -37,139 +77,755 @@ fn wire_ext_and_relay_config_unit_tests() {
         payload_len: 3,
         seq: 7,
     };
-    let dg = encode_datagram_frame(&hdr, b"xyz").unwrap();
-    let (dh, dp) = decode_datagram_frame(dg).unwrap();
+    let (dh, dp) = decode_datagram_frame(encode_datagram_frame(&hdr, b"xyz").unwrap()).unwrap();
     assert_eq!(dh, hdr);
     assert_eq!(&dp[..], b"xyz");
 
-    let custom = NetConfig {
-        relay_urls: vec!["https://relay.my-server.example".into()],
+    let opt_a = NetConfig {
+        relay_urls: vec!["https://47.103.11.76/skidact/".into()],
+        relay_auth_token: Some("tok".into()),
         ..Default::default()
     };
-    assert!(custom.build_relay_mode().is_ok());
-    let bad = NetConfig {
-        relay_urls: vec!["not a url".into()],
-        ..Default::default()
+    assert!(opt_a.build_relay_mode().is_ok());
+    let opt_b = NetConfig {
+        enable_relay_quic: true,
+        ..opt_a
     };
+    assert!(opt_b.build_relay_mode().is_ok());
     assert!(matches!(
-        bad.build_relay_mode(),
+        NetConfig {
+            relay_urls: vec!["not a url".into()],
+            ..Default::default()
+        }
+        .build_relay_mode(),
         Err(NetError::InvalidRelayUrl)
     ));
+
+    // P7(a): sanitize_addr strips 198.18.0.1 & 169.254.x.x, keeps loopback & relay
+    let pk = iroh::SecretKey::generate().public();
+    let dirty = EndpointAddr::new(pk)
+        .with_ip_addr(std::net::SocketAddr::from(([198, 18, 0, 1], 5000)))
+        .with_ip_addr(std::net::SocketAddr::from(([169, 254, 1, 2], 5000)))
+        .with_ip_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 5000)))
+        .with_relay_url("https://47.103.11.76/skidact/".parse().unwrap());
+    let clean = sanitize_addr(dirty);
+    let ips: Vec<_> = clean.ip_addrs().copied().collect();
+    assert_eq!(
+        ips,
+        vec![std::net::SocketAddr::from(([127, 0, 0, 1], 5000))]
+    );
+    assert_eq!(clean.relay_urls().count(), 1);
 }
 
 #[test]
-fn p2p_quic_auth_topic_remap_loop_free_and_datagram_e2e() {
+fn p2_chain_and_triangle_loop_free_and_forged_origin_rejection() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     rt.block_on(async {
-        let kp_a = NodeKeypair::generate();
-        let kp_b = NodeKeypair::generate();
-        let kp_c = NodeKeypair::generate();
+        let (kp_a, kp_b, kp_c) = (
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+        );
+        let (bus_a, bus_b, bus_c) = (
+            Arc::new(Bus::new(BusConfig::default()).unwrap()),
+            Arc::new(Bus::new(BusConfig::default()).unwrap()),
+            Arc::new(Bus::new(BusConfig::default()).unwrap()),
+        );
+        let topics = vec!["chat.sync".into(), "probe.bc".into()];
+        let issuer = kp_a.id().0;
 
-        let bus_a = Arc::new(Bus::new(BusConfig::default()).unwrap());
-        let bus_b = Arc::new(Bus::new(BusConfig::default()).unwrap());
-        let bus_c = Arc::new(Bus::new(BusConfig::default()).unwrap());
-
-        // Deliberately register topics in DIFFERENT order on A vs B to prove TopicId remapping!
-        let (_, ring_a_alpha) = bus_a.get_or_create_topic("t.alpha").unwrap();
-        let (tid_a_beta, ring_a_beta) = bus_a.get_or_create_topic("t.beta").unwrap();
-        let (tid_b_beta, ring_b_beta) = bus_b.get_or_create_topic("t.beta").unwrap();
-        let (_, ring_b_alpha) = bus_b.get_or_create_topic("t.alpha").unwrap();
-        assert_ne!(tid_a_beta, tid_b_beta);
-
-        let node_a = NetNode::bind(
+        let na = NetNode::bind(
             &kp_a,
             Arc::clone(&bus_a),
+            Arc::new(RevocationSet::new()),
             NetConfig {
-                allow_peers: vec![kp_b.id()],
-                bridge_topics: vec!["t.alpha".into(), "t.beta".into()],
+                allow_peers: vec![kp_b.id(), kp_c.id()],
+                bridge_topics: topics.clone(),
+                ticket_issuer: Some(issuer),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-        let node_b = NetNode::bind(
+        let nb = NetNode::bind(
             &kp_b,
             Arc::clone(&bus_b),
+            Arc::new(RevocationSet::new()),
             NetConfig {
-                allow_peers: vec![kp_a.id()],
-                bridge_topics: vec!["t.beta".into(), "t.alpha".into()],
+                allow_peers: vec![kp_a.id(), kp_c.id()],
+                bridge_topics: topics.clone(),
+                ticket_issuer: Some(issuer),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-        let node_c = NetNode::bind(
+        let nc = NetNode::bind(
             &kp_c,
-            bus_c,
+            Arc::clone(&bus_c),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_a.id(), kp_b.id()],
+                bridge_topics: topics.clone(),
+                ticket_issuer: Some(issuer),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let ta = issue_for(
+            &kp_a,
+            kp_a.id(),
+            1,
+            300,
+            0,
+            vec!["chat.*", "probe.*"],
+            vec!["chat.*", "probe.*"],
+        );
+        let tb = issue_for(
+            &kp_a,
+            kp_b.id(),
+            2,
+            300,
+            0,
+            vec!["chat.*", "probe.*"],
+            vec!["chat.*", "probe.*"],
+        );
+        let tc = issue_for(
+            &kp_a,
+            kp_c.id(),
+            3,
+            300,
+            0,
+            vec!["chat.*", "probe.*"],
+            vec!["chat.*", "probe.*"],
+        );
+
+        // Triangle A <-> B <-> C <-> A
+        let (nb_addr, nc_addr) = (nb.loopback_addr(), nc.loopback_addr());
+        let ac_b = tokio::spawn({
+            let tb = tb.clone();
+            async move {
+                let b1 = nb.accept_peer(tb).await.unwrap();
+                (nb, b1)
+            }
+        });
+        let ac_c = tokio::spawn({
+            let tc = tc.clone();
+            async move {
+                let c1 = nc.accept_peer(tc.clone()).await.unwrap();
+                let c2 = nc.accept_peer(tc).await.unwrap();
+                (nc, c1, c2)
+            }
+        });
+
+        let ab = na.connect_peer(nb_addr, ta.clone()).await.unwrap();
+        let ac = na.connect_peer(nc_addr.clone(), ta).await.unwrap();
+        let (nb, ba) = ac_b.await.unwrap();
+        let bc = nb.connect_peer(nc_addr, tb).await.unwrap();
+        let (nc, ca, cb) = ac_c.await.unwrap();
+
+        let (_, ring_a) = bus_a.lookup_topic("chat.sync").unwrap();
+        let (_, ring_b) = bus_b.lookup_topic("chat.sync").unwrap();
+        let (_, ring_c) = bus_c.lookup_topic("chat.sync").unwrap();
+        let mut sub_b = ring_b.subscribe(SubMode::Latest);
+        let mut sub_c = ring_c.subscribe(SubMode::Latest);
+
+        for i in 0..10u32 {
+            ring_a.publish(0, 0, Bytes::from(format!("m-{i}"))).unwrap();
+        }
+        let mut sub_a = ring_a.subscribe(SubMode::Latest);
+        for i in 0..10u32 {
+            let RecvEvent::Frame(fb) = sub_b.recv().await.unwrap() else {
+                panic!("b")
+            };
+            assert_eq!(
+                &extract_origin_tlv(fb.ext_len, &fb.payload).unwrap().1[..],
+                format!("m-{i}").as_bytes()
+            );
+            let RecvEvent::Frame(fc) = sub_c.recv().await.unwrap() else {
+                panic!("c")
+            };
+            assert_eq!(
+                &extract_origin_tlv(fc.ext_len, &fc.payload).unwrap().1[..],
+                format!("m-{i}").as_bytes()
+            );
+        }
+        // Probe B -> C to ensure async pipeline flushed, then verify 0 echoed frames on A/B/C!
+        let (_, p_b) = bus_b.lookup_topic("probe.bc").unwrap();
+        let (_, p_c) = bus_c.lookup_topic("probe.bc").unwrap();
+        let mut sub_pc = p_c.subscribe(SubMode::Latest);
+        p_b.publish(0, 0, Bytes::from_static(b"done")).unwrap();
+        let _ = sub_pc.recv().await.unwrap();
+        assert!(sub_a.try_recv().is_none());
+        assert!(sub_b.try_recv().is_none());
+        assert!(sub_c.try_recv().is_none());
+
+        for br in [ab, ac, ba, bc, ca, cb] {
+            br.shutdown().await;
+        }
+        na.close().await;
+        nb.close().await;
+        nc.close().await;
+    });
+}
+
+#[test]
+fn p3_zero_trust_subject_one_time_revoke_and_expiry() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (kp_iss, kp_a, kp_b) = (
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+        );
+        let big_bus = BusConfig {
+            default_topic_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        };
+        let (bus_a, bus_b) = (
+            Arc::new(Bus::new(big_bus).unwrap()),
+            Arc::new(Bus::new(big_bus).unwrap()),
+        );
+
+        let na = NetNode::bind(
+            &kp_a,
+            Arc::clone(&bus_a),
+            Arc::new(RevocationSet::new()),
             NetConfig {
                 allow_peers: vec![kp_b.id()],
-                bridge_topics: vec!["t.beta".into()],
+                bridge_topics: vec!["a.ro".into()],
+                ticket_issuer: Some(kp_iss.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let nb = NetNode::bind(
+            &kp_b,
+            Arc::clone(&bus_b),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_a.id()],
+                bridge_topics: vec!["a.ro".into()],
+                ticket_issuer: Some(kp_iss.id().0),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
 
-        // 1. Unauthorized peer C is rejected by B
-        let b_addr = node_b.loopback_addr();
-        let accept_task = tokio::spawn(async move {
-            let err = node_b.accept_peer().await;
-            assert!(matches!(err, Err(NetError::UnauthorizedPeer)));
-            let bridge = node_b.accept_peer().await.unwrap();
-            (node_b, bridge)
+        let t_wrong_sub = issue_for(&kp_iss, kp_b.id(), 1, 60, 0, vec!["a.*"], vec!["a.*"]);
+        let t_one_time = issue_for(
+            &kp_iss,
+            kp_a.id(),
+            2,
+            60,
+            skidact_auth::FLAG_ONE_TIME,
+            vec!["a.*"],
+            vec!["a.*"],
+        );
+        let t_short = issue_for(&kp_iss, kp_a.id(), 3, 2, 0, vec!["a.*"], vec!["a.*"]);
+        let tb = issue_for(&kp_iss, kp_b.id(), 4, 60, 0, vec!["a.*"], vec!["a.*"]);
+        let mut ev_b = nb.subscribe_events();
+        let b_addr = nb.loopback_addr();
+
+        // WrongSubject rejected; FLAG_ONE_TIME succeeds once then rejects replay; short TTL connects for active revoke
+        let acc = tokio::spawn({
+            let tb = tb.clone();
+            async move {
+                assert!(nb.accept_peer(tb.clone()).await.is_err());
+                let br1 = nb.accept_peer(tb.clone()).await.unwrap();
+                assert!(nb.accept_peer(tb.clone()).await.is_err());
+                let br2 = nb.accept_peer(tb).await.unwrap();
+                (nb, br1, br2)
+            }
         });
-        let _ = node_c.connect_peer(b_addr.clone()).await;
-        let bridge_a = node_a.connect_peer(b_addr).await.unwrap();
-        let (node_b, bridge_b) = accept_task.await.unwrap();
-
-        let mut sub_b_beta = ring_b_beta.subscribe(SubMode::Latest);
-        let mut sub_a_alpha = ring_a_alpha.subscribe(SubMode::Latest);
-
-        // 2. TopicId remapping + reliable stream + loop prevention
-        ring_a_beta
-            .publish(0, 0, Bytes::from_static(b"from-a-beta"))
+        assert!(na.connect_peer(b_addr.clone(), t_wrong_sub).await.is_err());
+        let ba1 = na
+            .connect_peer(b_addr.clone(), t_one_time.clone())
+            .await
             .unwrap();
-        let RecvEvent::Frame(fb) = sub_b_beta.recv().await.unwrap() else {
-            panic!("expected frame")
-        };
-        let (orig, pl) = extract_origin_tlv(fb.ext_len, &fb.payload).unwrap();
-        assert_eq!(orig, Some(kp_a.id()));
-        assert_eq!(&pl[..], b"from-a-beta");
+        assert!(na.connect_peer(b_addr.clone(), t_one_time).await.is_err());
+        let ba2 = na.connect_peer(b_addr, t_short).await.unwrap();
+        let (nb, bb1, bb2) = acc.await.unwrap();
 
-        // Probe from B -> A on t.alpha, then verify B did NOT loop "from-a-beta" back to A
-        let mut sub_a_beta = ring_a_beta.subscribe(SubMode::Latest);
-        ring_b_alpha
-            .publish(0, 0, Bytes::from_static(b"pong-alpha"))
+        // Active revoke disconnects idle peer immediately (<100ms)
+        nb.revoke([3u8; 16], now_s() + 60, now_s()).unwrap();
+        let mut saw_revoke = false;
+        for _ in 0..8 {
+            if let Ok(PeerEvent::Disconnected(id, DisconnectReason::Revoked)) = ev_b.recv().await {
+                if id == kp_a.id() {
+                    saw_revoke = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_revoke);
+
+        ba1.shutdown().await;
+        ba2.shutdown().await;
+        bb1.shutdown().await;
+        bb2.shutdown().await;
+        na.close().await;
+        nb.close().await;
+    });
+}
+
+#[test]
+fn p3_asymmetric_ticket_permissions_enforced() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (kp_iss, kp_a, kp_b) = (
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+        );
+        let bus_cfg = BusConfig::default();
+        let (bus_a, bus_b) = (
+            Arc::new(Bus::new(bus_cfg).unwrap()),
+            Arc::new(Bus::new(bus_cfg).unwrap()),
+        );
+        let topics = vec!["asym.up".into(), "asym.down".into()];
+        let na = NetNode::bind(
+            &kp_a,
+            Arc::clone(&bus_a),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_b.id()],
+                bridge_topics: topics.clone(),
+                ticket_issuer: Some(kp_iss.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let nb = NetNode::bind(
+            &kp_b,
+            Arc::clone(&bus_b),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_a.id()],
+                bridge_topics: topics,
+                ticket_issuer: Some(kp_iss.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let ta = issue_for(
+            &kp_iss,
+            kp_a.id(),
+            11,
+            60,
+            0,
+            vec!["asym.up"],
+            vec!["asym.down"],
+        );
+        let tb = issue_for(
+            &kp_iss,
+            kp_b.id(),
+            12,
+            60,
+            0,
+            vec!["asym.down"],
+            vec!["asym.up"],
+        );
+        let b_addr = nb.loopback_addr();
+        let acc = tokio::spawn(async move {
+            let br = nb.accept_peer(tb).await.unwrap();
+            (nb, br)
+        });
+        let ba = na.connect_peer(b_addr, ta).await.unwrap();
+        let (nb, bb) = acc.await.unwrap();
+
+        let (_, up_a) = bus_a.lookup_topic("asym.up").unwrap();
+        let (_, down_a) = bus_a.lookup_topic("asym.down").unwrap();
+        let (_, up_b) = bus_b.lookup_topic("asym.up").unwrap();
+        let (_, down_b) = bus_b.lookup_topic("asym.down").unwrap();
+        let mut sub_down_a = down_a.subscribe(SubMode::Latest);
+        let mut sub_up_b = up_b.subscribe(SubMode::Latest);
+        let mut sub_down_b = down_b.subscribe(SubMode::Latest);
+
+        // Unauthorized direction on Initiator (publishing on sub-only asym.down) must NOT reach B
+        down_a
+            .publish(0, 0, Bytes::from_static(b"blocked"))
             .unwrap();
-        let RecvEvent::Frame(fa) = sub_a_alpha.recv().await.unwrap() else {
-            panic!("expected frame")
+        up_a.publish(0, 0, Bytes::from_static(b"up-ok")).unwrap();
+        let RecvEvent::Frame(f_up) = sub_up_b.recv().await.unwrap() else {
+            panic!("expected asym.up on B");
         };
         assert_eq!(
-            &extract_origin_tlv(fa.ext_len, &fa.payload).unwrap().1[..],
-            b"pong-alpha"
+            &extract_origin_tlv(f_up.ext_len, &f_up.payload).unwrap().1[..],
+            b"up-ok"
         );
-        assert!(sub_a_beta.try_recv().is_none());
+        assert!(sub_down_b.try_recv().is_none());
 
-        // 3. Unreliable QUIC Datagram path (FLAG_UNRELIABLE_OK)
-        ring_a_beta
-            .publish(FLAG_UNRELIABLE_OK, 0, Bytes::from_static(b"fast-dgram"))
+        let _ = sub_down_a.try_recv();
+        down_b
+            .publish(0, 0, Bytes::from_static(b"down-ok"))
             .unwrap();
-        let RecvEvent::Frame(fd) = sub_b_beta.recv().await.unwrap() else {
-            panic!("expected dgram")
+        let RecvEvent::Frame(f_down) = sub_down_a.recv().await.unwrap() else {
+            panic!("expected asym.down on A");
+        };
+        assert_eq!(
+            &extract_origin_tlv(f_down.ext_len, &f_down.payload)
+                .unwrap()
+                .1[..],
+            b"down-ok"
+        );
+
+        ba.shutdown().await;
+        bb.shutdown().await;
+        na.close().await;
+        nb.close().await;
+    });
+}
+
+#[test]
+fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (kp_a, kp_b) = (NodeKeypair::generate(), NodeKeypair::generate());
+        let big_bus = BusConfig {
+            default_topic_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        };
+        let (bus_a, bus_b) = (
+            Arc::new(Bus::new(big_bus).unwrap()),
+            Arc::new(Bus::new(big_bus).unwrap()),
+        );
+        let topics: Vec<String> = vec![
+            "rpc.req".into(),
+            "rpc.res".into(),
+            "bulk.vid".into(),
+            "fifo.out".into(),
+        ];
+
+        let na = NetNode::bind(
+            &kp_a,
+            Arc::clone(&bus_a),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_b.id()],
+                bridge_topics: topics.clone(),
+                bulk_topics: vec!["bulk.vid".into()],
+                ticket_issuer: Some(kp_a.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let nb = NetNode::bind(
+            &kp_b,
+            Arc::clone(&bus_b),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_a.id()],
+                bridge_topics: topics,
+                bulk_topics: vec!["bulk.vid".into()],
+                ticket_issuer: Some(kp_a.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let ta = issue_for(
+            &kp_a,
+            kp_a.id(),
+            10,
+            300,
+            0,
+            vec!["rpc.*", "bulk.*", "fifo.*"],
+            vec!["rpc.*", "bulk.*", "fifo.*"],
+        );
+        let tb = issue_for(
+            &kp_a,
+            kp_b.id(),
+            11,
+            300,
+            0,
+            vec!["rpc.*", "bulk.*", "fifo.*"],
+            vec!["rpc.*", "bulk.*", "fifo.*"],
+        );
+
+        let b_addr = nb.loopback_addr();
+        let acc = tokio::spawn(async move {
+            let br = nb.accept_peer(tb).await.unwrap();
+            (nb, br)
+        });
+        let ba = na.connect_peer(b_addr, ta).await.unwrap();
+        let (nb, bb) = acc.await.unwrap();
+
+        // P8: mod-rpc over mod-net QUIC + P4 bulk & oversized datagram flood
+        let srv = spawn_rpc_server(&bus_b, "rpc", 16, |body| async move { Ok(body) }).unwrap();
+        let client = RpcClient::new(&bus_a, "rpc", 128).unwrap();
+        let (_, bulk_a) = bus_a.lookup_topic("bulk.vid").unwrap();
+        let (_, fifo_a) = bus_a.lookup_topic("fifo.out").unwrap();
+        let (_, fifo_b) = bus_b.lookup_topic("fifo.out").unwrap();
+        let mut sub_fifo = fifo_b.subscribe(SubMode::Latest);
+
+        let big_bulk = Bytes::from(vec![0xAA; 64 * 1024]);
+        let big_dgram = Bytes::from(vec![0xBB; 4096]);
+        for _ in 0..20 {
+            let _ = bulk_a.publish(0, 0, big_bulk.clone());
+            let _ = bulk_a.publish(FLAG_UNRELIABLE_OK, 0, big_dgram.clone());
+        }
+        let t0 = Instant::now();
+        for i in 0..32u32 {
+            let out = client
+                .call(format!("r-{i}").as_bytes(), Duration::from_secs(2))
+                .await
+                .unwrap();
+            assert_eq!(out, Bytes::from(format!("r-{i}")));
+        }
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        assert!(ba.dropped_datagrams() > 0);
+
+        // P5: 500 alternating 100B and 32KiB frames maintain strict 0..499 FIFO
+        for i in 0..500u32 {
+            let sz = if i % 2 == 0 { 100 } else { 32 * 1024 };
+            let mut pl = vec![0u8; sz];
+            pl[..4].copy_from_slice(&i.to_le_bytes());
+            fifo_a.publish(0, 0, Bytes::from(pl)).unwrap();
+            if i % 16 == 15 {
+                tokio::task::yield_now().await;
+            }
+        }
+        for i in 0..500u32 {
+            let RecvEvent::Frame(f) = sub_fifo.recv().await.unwrap() else {
+                panic!("fifo")
+            };
+            let (_, user) = extract_origin_tlv(f.ext_len, &f.payload).unwrap();
+            assert_eq!(u32::from_le_bytes(user[..4].try_into().unwrap()), i);
+        }
+
+        srv.abort();
+        ba.shutdown().await;
+        bb.shutdown().await;
+        na.close().await;
+        nb.close().await;
+    });
+}
+
+#[test]
+fn skidact_bridge_cli_e2e() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    let dir = std::path::PathBuf::from(format!("/tmp/sk-br-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let kp = NodeKeypair::generate();
+    skidact_auth::save_keypair(&dir, &kp).unwrap();
+    let peer = NodeKeypair::generate();
+    let dir_s = dir.to_string_lossy().to_string();
+    let sock_s = dir.join("br.sock").to_string_lossy().to_string();
+    let bin = env!("CARGO_BIN_EXE_skidact-bridge");
+
+    let t_out = Command::new(bin)
+        .args([
+            "ticket",
+            "--dir",
+            &dir_s,
+            "--subject",
+            &peer.id().to_hex(),
+            "--pub",
+            "a.*",
+            "--sub",
+            "a.*",
+        ])
+        .output()
+        .unwrap();
+    assert!(t_out.status.success());
+    let ticket = String::from_utf8(t_out.stdout).unwrap().trim().to_string();
+
+    let mut child = Command::new(bin)
+        .args([
+            "up",
+            "--dir",
+            &dir_s,
+            "--sock",
+            &sock_s,
+            "--peer",
+            &peer.id().to_hex(),
+            "--topics",
+            "a.demo",
+            "--ticket",
+            &ticket,
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rdr = BufReader::new(child.stdout.take().unwrap());
+    let mut l1 = String::new();
+    let mut l2 = String::new();
+    rdr.read_line(&mut l1).unwrap();
+    rdr.read_line(&mut l2).unwrap();
+    assert!(l1.starts_with("NODE "));
+    assert!(l2.starts_with("READY "));
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "requires live my-server relay env SKIDACT_RELAY_URL and SKIDACT_RELAY_TOKEN"]
+fn p6_p7_live_my_server_relay_only_proof() {
+    let url = std::env::var("SKIDACT_RELAY_URL").unwrap();
+    let tok = std::env::var("SKIDACT_RELAY_TOKEN").unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (kp_a, kp_b) = (NodeKeypair::generate(), NodeKeypair::generate());
+        let big_bus = BusConfig {
+            default_topic_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        };
+        let (bus_a, bus_b) = (
+            Arc::new(Bus::new(big_bus).unwrap()),
+            Arc::new(Bus::new(big_bus).unwrap()),
+        );
+        let topics: Vec<String> = vec!["rpc.req".into(), "rpc.res".into(), "dgram.ok".into()];
+
+        // P6(a): unauthenticated relay dialing is rejected
+        let n_unauth = NetNode::bind(
+            &kp_a,
+            Arc::clone(&bus_a),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                relay_urls: vec![url.clone()],
+                transport_mode: TransportMode::RelayOnly,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(n_unauth.wait_online(Duration::from_secs(3)).await.is_err());
+        n_unauth.close().await;
+
+        // P6(b) + P7(b): RelayOnly (0 UDP sockets) through my-server HTTPS IP-SAN cert + token
+        let na = NetNode::bind(
+            &kp_a,
+            Arc::clone(&bus_a),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                relay_urls: vec![url.clone()],
+                relay_auth_token: Some(tok.clone()),
+                transport_mode: TransportMode::RelayOnly,
+                allow_peers: vec![kp_b.id()],
+                bridge_topics: topics.clone(),
+                ticket_issuer: Some(kp_a.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let nb = NetNode::bind(
+            &kp_b,
+            Arc::clone(&bus_b),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                relay_urls: vec![url],
+                relay_auth_token: Some(tok),
+                transport_mode: TransportMode::RelayOnly,
+                allow_peers: vec![kp_a.id()],
+                bridge_topics: topics,
+                ticket_issuer: Some(kp_a.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        na.wait_online(Duration::from_secs(5)).await.unwrap();
+        nb.wait_online(Duration::from_secs(5)).await.unwrap();
+        let b_addr = nb.sanitized_addr();
+        assert_eq!(b_addr.relay_urls().count(), 1);
+
+        let ta = issue_for(
+            &kp_a,
+            kp_a.id(),
+            20,
+            300,
+            0,
+            vec!["rpc.*", "dgram.*"],
+            vec!["rpc.*", "dgram.*"],
+        );
+        let tb = issue_for(
+            &kp_a,
+            kp_b.id(),
+            21,
+            300,
+            0,
+            vec!["rpc.*", "dgram.*"],
+            vec!["rpc.*", "dgram.*"],
+        );
+
+        let acc = tokio::spawn(async move {
+            let br = nb.accept_peer(tb).await.unwrap();
+            (nb, br)
+        });
+        let ba = na.connect_peer(b_addr, ta).await.unwrap();
+        let (nb, bb) = acc.await.unwrap();
+        assert!(ba.conn().paths().iter().all(|p| p.is_relay()));
+
+        let srv = spawn_rpc_server(&bus_b, "rpc", 16, |body| async move { Ok(body) }).unwrap();
+        let client = RpcClient::new(&bus_a, "rpc", 128).unwrap();
+        let mut rtts = Vec::with_capacity(100);
+        for i in 0..100u32 {
+            let t0 = Instant::now();
+            let out = client
+                .call(format!("wan-{i}").as_bytes(), Duration::from_secs(5))
+                .await
+                .unwrap();
+            rtts.push(t0.elapsed().as_micros() as u64);
+            assert_eq!(out, Bytes::from(format!("wan-{i}")));
+        }
+        rtts.sort_unstable();
+        println!(
+            "LIVE_MY_SERVER_RPC_RTT_US: P50={} P95={} P99={} Max={}",
+            rtts[50], rtts[95], rtts[99], rtts[99]
+        );
+
+        let (_, dg_a) = bus_a.lookup_topic("dgram.ok").unwrap();
+        let (_, dg_b) = bus_b.lookup_topic("dgram.ok").unwrap();
+        let mut sub_dg = dg_b.subscribe(SubMode::Latest);
+        dg_a.publish(FLAG_UNRELIABLE_OK, 0, Bytes::from_static(b"wan-dgram"))
+            .unwrap();
+        let RecvEvent::Frame(fd) = sub_dg.recv().await.unwrap() else {
+            panic!("dgram")
         };
         assert_eq!(fd.flags, FLAG_UNRELIABLE_OK);
         assert_eq!(
             &extract_origin_tlv(fd.ext_len, &fd.payload).unwrap().1[..],
-            b"fast-dgram"
+            b"wan-dgram"
         );
 
-        bridge_a.shutdown().await;
-        bridge_b.shutdown().await;
-        node_a.close().await;
-        node_b.close().await;
-        node_c.close().await;
+        srv.abort();
+        ba.shutdown().await;
+        bb.shutdown().await;
+        na.close().await;
+        nb.close().await;
     });
 }

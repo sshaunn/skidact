@@ -77,9 +77,18 @@ pub fn spawn_studio_host(
 mod tests {
     use super::*;
     use mod_net::{NetConfig, NetNode};
-    use skidact_auth::{NodeKeypair, RevocationSet, UnverifiedTicket, VerifyPolicy};
+    use skidact_auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, VerifyPolicy};
     use skidact_bus::BusConfig;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn issue_raw(kp: &NodeKeypair, sub: NodeId, pubs: Vec<&str>, subs: Vec<&str>) -> Vec<u8> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        UnverifiedTicket::issue(
+            kp, sub.0, [1u8; 16], now, now + 300, 0,
+            pubs.into_iter().map(str::to_string).collect(),
+            subs.into_iter().map(str::to_string).collect(),
+        ).unwrap()
+    }
 
     fn issue_and_verify(
         kp: &NodeKeypair,
@@ -87,17 +96,7 @@ mod tests {
         subs: Vec<&str>,
     ) -> VerifiedTicket {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let raw = UnverifiedTicket::issue(
-            kp,
-            [0u8; 32],
-            [1u8; 16],
-            now,
-            now + 300,
-            0,
-            pubs.into_iter().map(str::to_string).collect(),
-            subs.into_iter().map(str::to_string).collect(),
-        )
-        .unwrap();
+        let raw = issue_raw(kp, NodeId([0u8; 32]), pubs, subs);
         UnverifiedTicket::decode(&raw)
             .unwrap()
             .verify(&kp.id().0, &[0u8; 32], now, &VerifyPolicy::default(), &RevocationSet::new())
@@ -116,9 +115,11 @@ mod tests {
         let host_node = NetNode::bind(
             &kp_host,
             Arc::clone(&bus_host),
+            Arc::new(RevocationSet::new()),
             NetConfig {
                 allow_peers: vec![kp_agent.id()],
                 bridge_topics: topics.clone(),
+                ticket_issuer: Some(kp_host.id().0),
                 ..Default::default()
             },
         )
@@ -127,21 +128,25 @@ mod tests {
         let agent_node = NetNode::bind(
             &kp_agent,
             Arc::clone(&bus_agent),
+            Arc::new(RevocationSet::new()),
             NetConfig {
                 allow_peers: vec![kp_host.id()],
                 bridge_topics: topics,
+                ticket_issuer: Some(kp_host.id().0),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
 
+        let th = issue_raw(&kp_host, kp_host.id(), vec!["sense.*", "act.*"], vec!["sense.*", "act.*"]);
+        let ta = issue_raw(&kp_host, kp_agent.id(), vec!["act.*"], vec!["sense.*", "act.*"]);
         let host_addr = host_node.loopback_addr();
         let accept = tokio::spawn(async move {
-            let bridge = host_node.accept_peer().await.unwrap();
+            let bridge = host_node.accept_peer(th).await.unwrap();
             (host_node, bridge)
         });
-        let agent_bridge = agent_node.connect_peer(host_addr).await.unwrap();
+        let agent_bridge = agent_node.connect_peer(host_addr, ta).await.unwrap();
         let (host_node, host_bridge) = accept.await.unwrap();
 
         let state = Arc::new(Mutex::new(StudioState::default()));
