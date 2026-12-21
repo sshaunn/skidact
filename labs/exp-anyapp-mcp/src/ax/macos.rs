@@ -48,6 +48,12 @@ fn read_str_attr(elem: &ax::UiElement, attr: &ax::Attr) -> Option<String> {
         .and_then(|v| v.try_as_string().map(|s| s.to_string()))
 }
 
+fn read_label(elem: &ax::UiElement) -> Option<String> {
+    read_str_attr(elem, ax::attr::title())
+        .filter(|s| !s.is_empty())
+        .or_else(|| read_str_attr(elem, ax::attr::desc()).filter(|s| !s.is_empty()))
+}
+
 fn read_role(elem: &ax::UiElement) -> String {
     elem.role().map(|r| r.to_string()).unwrap_or_default()
 }
@@ -85,8 +91,7 @@ fn walk_node(
 ) -> AxNode {
     let _ = elem.set_messaging_timeout(Duration::from_millis(500));
     let role = read_role(elem);
-    let title = read_str_attr(elem, ax::attr::title())
-        .map(|s| sanitize_text(&role, &s, bounds.max_text_bytes));
+    let title = read_label(elem).map(|s| sanitize_text(&role, &s, bounds.max_text_bytes));
     let value = read_str_attr(elem, ax::attr::value())
         .map(|s| sanitize_text(&role, &s, bounds.max_text_bytes));
     let actions = elem
@@ -250,8 +255,7 @@ impl AxBackend for CidreAxBackend {
                     return Err(AxError::StaleHandle);
                 }
                 if let Some(exp_t) = expected_title {
-                    let cur_t = read_str_attr(&elem, ax::attr::title())
-                        .map(|s| sanitize_text(&expected_role, &s, 512));
+                    let cur_t = read_label(&elem).map(|s| sanitize_text(&expected_role, &s, 512));
                     if cur_t.as_deref() != Some(exp_t.as_str()) {
                         return Err(AxError::StaleHandle);
                     }

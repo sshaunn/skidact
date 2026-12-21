@@ -1,5 +1,6 @@
 pub mod ax;
 pub mod mcp;
+pub mod vault;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -18,12 +19,13 @@ use crate::ax::{ax_tool_defs, execute_ax_tool, AxBackend};
 use crate::mcp::auth_gate::{ToolAuthGate, ToolPolicy};
 use crate::mcp::protocol::McpBackend;
 use crate::mcp::wire::{McpBusReq, McpBusRes, McpToolDef};
+use crate::vault::{execute_vault_tool, vault_tool_defs, ScopedVault};
 
 pub const MCP_BRIDGE_TOPICS: [&str; 2] = ["mcp.req", "mcp.res"];
 
 fn policy_for_tool(name: &str) -> ToolPolicy {
     match name {
-        "ax_press" | "ax_set_value" => ToolPolicy::RequireOneTimeApproval,
+        "ax_press" | "ax_set_value" | "vault_write_note" => ToolPolicy::RequireOneTimeApproval,
         _ => ToolPolicy::RequireSessionCap,
     }
 }
@@ -33,12 +35,14 @@ pub fn spawn_anyapp_host<A: AxBackend>(
     issuer_pk: [u8; 32],
     revocations: Arc<RevocationSet>,
     ax: Arc<A>,
+    vault: Option<Arc<ScopedVault>>,
     session_ticket_hex: Option<String>,
 ) -> Result<JoinHandle<()>, mod_rpc::RpcError> {
     let gate = Arc::new(ToolAuthGate::new(issuer_pk, revocations));
     spawn_rpc_server_with_ext(bus, "mcp", 16, move |ext, body| {
         let gate = Arc::clone(&gate);
         let ax = Arc::clone(&ax);
+        let vault = vault.clone();
         let sess_tok = session_ticket_hex.clone();
         async move {
             let ext_len = u16::try_from(ext.len()).map_err(|_| "ext too large".to_string())?;
@@ -46,9 +50,13 @@ pub fn spawn_anyapp_host<A: AxBackend>(
             let req: McpBusReq =
                 serde_json::from_slice(&body).map_err(|_| "bad mcp bus request".to_string())?;
             let res = match req {
-                McpBusReq::ListTools => McpBusRes::Tools {
-                    tools: ax_tool_defs(),
-                },
+                McpBusReq::ListTools => {
+                    let mut tools = ax_tool_defs();
+                    if vault.is_some() {
+                        tools.extend(vault_tool_defs());
+                    }
+                    McpBusRes::Tools { tools }
+                }
                 McpBusReq::Call {
                     name,
                     arguments,
@@ -60,10 +68,20 @@ pub fn spawn_anyapp_host<A: AxBackend>(
                         ToolPolicy::RequireSessionCap => ticket_hex.or(sess_tok),
                     };
                     match gate.authorize(pol, origin, &name, &arguments, effective_tok.as_deref()) {
-                        Ok(()) => match execute_ax_tool(&ax, &name, &arguments).await {
-                            Ok(result) => McpBusRes::Ok { result },
-                            Err(message) => McpBusRes::Err { message },
-                        },
+                        Ok(()) => {
+                            let exec_res = if name == "vault_write_note" {
+                                match &vault {
+                                    Some(v) => execute_vault_tool(v, &arguments),
+                                    None => Err("vault tool not enabled".into()),
+                                }
+                            } else {
+                                execute_ax_tool(&ax, &name, &arguments).await
+                            };
+                            match exec_res {
+                                Ok(result) => McpBusRes::Ok { result },
+                                Err(message) => McpBusRes::Err { message },
+                            }
+                        }
                         Err(message) => McpBusRes::Err { message },
                     }
                 }
