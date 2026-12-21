@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+skidact-wire.workspace = true
 ed25519-dalek.workspace = true
 rand_core.workspace = true
 zeroize.workspace = true

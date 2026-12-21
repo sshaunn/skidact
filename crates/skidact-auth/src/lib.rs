@@ -1,4 +1,46 @@
-//! Ed25519 identity and scoped binary ticket verification for `skidact`.
+//! Ed25519 identity, 0-unsafe POSIX key storage, and Typestate binary tickets.
 
-/// Ticket format magic prefix (`"SKTK"`).
-pub const TICKET_MAGIC: [u8; 4] = *b"SKTK";
+#[cfg(unix)]
+mod fs_unix;
+mod keypair;
+mod revocation;
+mod ticket;
+
+use core::fmt;
+
+#[cfg(unix)]
+pub use fs_unix::{ensure_secure_dir, load_keypair, save_keypair};
+pub use keypair::{NodeId, NodeKeypair};
+pub use revocation::{RevocationSet, MAX_REVOCATIONS};
+pub use ticket::{
+    decode_hex, encode_hex, UnverifiedTicket, VerifiedTicket, VerifyPolicy, FLAG_ONE_TIME,
+    MAX_PATTERNS, MAX_TICKET_BYTES, TICKET_MAGIC, TICKET_VERSION,
+};
+
+/// Authentication, ticket, and key-storage errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthError {
+    BadFormat,
+    UnsupportedVersion(u8),
+    InvalidPattern,
+    TooManyPatterns,
+    NonCanonicalOrder,
+    BadSignature,
+    WrongIssuer,
+    WrongSubject,
+    Expired,
+    NotYetValid,
+    TtlExceeded,
+    RevokedOrReplayed,
+    RevocationFull,
+    InsecurePermissions,
+    Io(String),
+}
+
+impl fmt::Display for AuthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for AuthError {}
