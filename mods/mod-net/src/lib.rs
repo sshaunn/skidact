@@ -2,6 +2,7 @@
 //! Exposes mechanism & config knobs only; UI, bitrate presets, and routing policy belong in Layer 3.
 
 mod bridge;
+mod handshake;
 pub mod wire_ext;
 
 use core::fmt;
@@ -37,7 +38,6 @@ pub enum DisconnectReason {
     Expired,
     WriteStall,
     ProtocolViolation,
-    Unauthorized,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,22 +93,16 @@ impl From<skidact_bus::BusError> for NetError {
 pub struct NetConfig {
     pub relay_urls: Vec<String>,
     pub relay_auth_token: Option<String>,
-    pub enable_relay_quic: bool,
     pub transport_mode: TransportMode,
-    pub use_env_proxy: bool,
     pub allow_peers: Vec<NodeId>,
     pub bridge_topics: Vec<String>,
     pub bulk_topics: Vec<String>,
     pub ticket_issuer: Option<[u8; 32]>,
     pub verify_policy: VerifyPolicy,
-    pub require_mutual_ticket: bool,
-    pub handshake_timeout: Duration,
-    pub write_stall_timeout: Duration,
-    pub partial_frame_timeout: Duration,
+    pub io_timeout: Duration,
     pub max_egress_msgs: usize,
     pub max_egress_bytes: usize,
     pub max_peers: usize,
-    pub alpn: Vec<u8>,
 }
 
 impl Default for NetConfig {
@@ -116,22 +110,16 @@ impl Default for NetConfig {
         Self {
             relay_urls: Vec::new(),
             relay_auth_token: None,
-            enable_relay_quic: false,
             transport_mode: TransportMode::DirectAndRelay,
-            use_env_proxy: true,
             allow_peers: Vec::new(),
             bridge_topics: Vec::new(),
             bulk_topics: Vec::new(),
             ticket_issuer: None,
             verify_policy: VerifyPolicy::default(),
-            require_mutual_ticket: false,
-            handshake_timeout: Duration::from_secs(5),
-            write_stall_timeout: Duration::from_secs(5),
-            partial_frame_timeout: Duration::from_secs(5),
+            io_timeout: Duration::from_secs(5),
             max_egress_msgs: 64,
             max_egress_bytes: 4 * 1024 * 1024,
             max_peers: 32,
-            alpn: SKIDACT_ALPN.to_vec(),
         }
     }
 }
@@ -145,11 +133,7 @@ impl NetConfig {
         let mut cfgs = Vec::with_capacity(self.relay_urls.len());
         for raw in &self.relay_urls {
             let url: RelayUrl = raw.parse().map_err(|_| NetError::InvalidRelayUrl)?;
-            let mut rc = if self.enable_relay_quic {
-                RelayConfig::from(url)
-            } else {
-                RelayConfig::new(url, None)
-            };
+            let mut rc = RelayConfig::new(url, None);
             if let Some(tok) = &self.relay_auth_token {
                 rc = rc.with_auth_token(tok.clone());
             }
@@ -202,14 +186,12 @@ impl NetNode {
         let seed = Zeroizing::new(keypair.to_bytes());
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(SecretKey::from_bytes(&seed))
-            .alpns(vec![cfg.alpn.clone()])
+            .alpns(vec![SKIDACT_ALPN.to_vec()])
             .relay_mode(relay_mode)
-            .min_relay_protocol_version(RelayProtocolVersion::V3);
+            .min_relay_protocol_version(RelayProtocolVersion::V3)
+            .proxy_from_env();
         if cfg.transport_mode == TransportMode::RelayOnly {
             builder = builder.clear_ip_transports();
-        }
-        if cfg.use_env_proxy {
-            builder = builder.proxy_from_env();
         }
         let tc = QuicTransportConfig::builder()
             .send_window(2 * 1024 * 1024)
@@ -289,8 +271,8 @@ impl NetNode {
             .try_acquire_owned()
             .map_err(|_| NetError::CapacityExceeded)?;
         let conn = tokio::time::timeout(
-            self.cfg.handshake_timeout,
-            self.endpoint.connect(clean, &self.cfg.alpn),
+            self.cfg.io_timeout,
+            self.endpoint.connect(clean, SKIDACT_ALPN),
         )
         .await
         .map_err(|_| NetError::Timeout)?
@@ -304,7 +286,7 @@ impl NetNode {
             .accept()
             .await
             .ok_or_else(|| NetError::Transport("endpoint closed".into()))?;
-        let conn = tokio::time::timeout(self.cfg.handshake_timeout, incoming)
+        let conn = tokio::time::timeout(self.cfg.io_timeout, incoming)
             .await
             .map_err(|_| NetError::Timeout)?
             .map_err(|e| NetError::Transport(e.to_string()))?;
