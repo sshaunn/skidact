@@ -18,10 +18,10 @@ pub struct BridgeHello {
     pub topics: Vec<(TopicId, u8, String)>,
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize, msg: &str) -> Result<&'a [u8], NetError> {
+    pub(crate) fn take(&mut self, n: usize, msg: &str) -> Result<&'a [u8], NetError> {
         let head = self
             .0
             .get(..n)
@@ -29,22 +29,25 @@ impl<'a> Reader<'a> {
         self.0 = self.0.get(n..).unwrap_or_default();
         Ok(head)
     }
-    fn u8(&mut self, msg: &str) -> Result<u8, NetError> {
+    pub(crate) fn u8(&mut self, msg: &str) -> Result<u8, NetError> {
         Ok(*self.take(1, msg)?.first().unwrap_or(&0))
     }
-    fn u16(&mut self, msg: &str) -> Result<u16, NetError> {
+    pub(crate) fn u16(&mut self, msg: &str) -> Result<u16, NetError> {
         let b: [u8; 2] = self
             .take(2, msg)?
             .try_into()
             .map_err(|_| NetError::Protocol(msg.into()))?;
         Ok(u16::from_le_bytes(b))
     }
-    fn u32(&mut self, msg: &str) -> Result<u32, NetError> {
+    pub(crate) fn u32(&mut self, msg: &str) -> Result<u32, NetError> {
         let b: [u8; 4] = self
             .take(4, msg)?
             .try_into()
             .map_err(|_| NetError::Protocol(msg.into()))?;
         Ok(u32::from_le_bytes(b))
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 

@@ -91,3 +91,36 @@ fn p8_rpc_concurrent_cancel_and_overload_shedding() {
         srv.abort();
     });
 }
+
+#[test]
+fn rpc_server_with_ext_forwards_leading_tlv() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let bus = Arc::new(Bus::new(BusConfig::default()).unwrap());
+        let srv = mod_rpc::spawn_rpc_server_with_ext(&bus, "extsvc", 4, |ext, body| async move {
+            let mut out = ext.to_vec();
+            out.extend_from_slice(b":");
+            out.extend_from_slice(&body);
+            Ok(Bytes::from(out))
+        })
+        .unwrap();
+        let (_, req_ring) = bus.lookup_topic("extsvc.req").unwrap();
+        let (_, res_ring) = bus.lookup_topic("extsvc.res").unwrap();
+        let mut sub_res = res_ring.subscribe(skidact_bus::SubMode::Latest);
+        let mut frame = Vec::from(&b"ORIG"[..]);
+        frame.extend_from_slice(&[0x11u8; 16]);
+        frame.push(0); // STATUS_REQ
+        frame.extend_from_slice(b"ping");
+        req_ring.publish(0, 4, Bytes::from(frame)).unwrap();
+        let skidact_bus::RecvEvent::Frame(rf) = sub_res.recv().await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert_eq!(&rf.payload[..16], &[0x11u8; 16]);
+        assert_eq!(rf.payload[16], 1);
+        assert_eq!(&rf.payload[17..], b"ORIG:ping");
+        srv.abort();
+    });
+}

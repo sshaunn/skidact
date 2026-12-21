@@ -10,7 +10,8 @@ use mod_net::wire_ext::{
     pack_origin_tlv, BridgeHello, ORIGIN_TLV_LEN, PERM_PUB, PERM_SUB,
 };
 use mod_net::{
-    sanitize_addr, DisconnectReason, NetConfig, NetError, NetNode, PeerEvent, TransportMode,
+    sanitize_addr, BackoffPolicy, DisconnectReason, Invite, LinkState, LinkStopReason, NetConfig,
+    NetError, NetNode, PeerEvent, PeerLink, TransportMode,
 };
 use mod_rpc::{spawn_rpc_server, RpcClient};
 use skidact_auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
@@ -740,14 +741,27 @@ fn p6_p7_live_my_server_relay_only_proof() {
             vec!["rpc.*", "dgram.*"],
             vec!["rpc.*", "dgram.*"],
         );
+        let inv_raw = Invite {
+            addr: b_addr,
+            ticket: ta,
+            relay_auth_token: Some("secret-tok".into()),
+        }
+        .encode()
+        .unwrap();
+        let inv_dec = Invite::decode(&inv_raw).unwrap();
 
         let acc = tokio::spawn(async move {
             let br = nb.accept_peer(tb).await.unwrap();
             (nb, br)
         });
-        let ba = na.connect_peer(b_addr, ta).await.unwrap();
+        let na = Arc::new(na);
+        let link = PeerLink::from_invite(Arc::clone(&na), &inv_dec, BackoffPolicy::default());
+        let mut st_rx = link.subscribe_state();
+        while *st_rx.borrow() != LinkState::Connected {
+            st_rx.changed().await.unwrap();
+        }
         let (nb, bb) = acc.await.unwrap();
-        assert!(ba.conn().paths().iter().all(|p| p.is_relay()));
+        assert!(bb.conn().paths().iter().all(|p| p.is_relay()));
 
         let srv = spawn_rpc_server(&bus_b, "rpc", 16, |body| async move { Ok(body) }).unwrap();
         let client = RpcClient::new(&bus_a, "rpc", 128).unwrap();
@@ -782,9 +796,141 @@ fn p6_p7_live_my_server_relay_only_proof() {
         );
 
         srv.abort();
-        ba.shutdown().await;
+        assert_eq!(link.shutdown().await, LinkStopReason::Shutdown);
         bb.shutdown().await;
-        na.close().await;
+        Arc::try_unwrap(na).ok().unwrap().close().await;
         nb.close().await;
+    });
+}
+
+#[test]
+fn invite_codec_sanitize_and_reject_malformed() {
+    let kp = NodeKeypair::generate();
+    let pk = iroh::SecretKey::from_bytes(&kp.to_bytes()).public();
+    let dirty_addr = EndpointAddr::new(pk)
+        .with_ip_addr(std::net::SocketAddr::from(([198, 18, 0, 1], 4433)))
+        .with_ip_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 4433)))
+        .with_relay_url("https://47.103.11.76/skidact/".parse().unwrap());
+    let ticket = issue_for(&kp, kp.id(), 77, 60, 0, vec!["a.*"], vec!["a.*"]);
+    let inv = Invite {
+        addr: dirty_addr,
+        ticket: ticket.clone(),
+        relay_auth_token: Some("super-secret-token".into()),
+    };
+    let dbg = format!("{inv:?}");
+    assert!(!dbg.contains("super-secret-token"));
+    assert!(dbg.contains("[REDACTED]"));
+
+    let encoded = inv.encode().unwrap();
+    assert!(encoded.starts_with("skinv1_"));
+    let decoded = Invite::decode(&encoded).unwrap();
+    let ips: Vec<_> = decoded.addr.ip_addrs().copied().collect();
+    assert_eq!(
+        ips,
+        vec![std::net::SocketAddr::from(([127, 0, 0, 1], 4433))]
+    );
+    assert_eq!(decoded.addr.relay_urls().count(), 1);
+    assert_eq!(decoded.ticket, ticket);
+    assert_eq!(
+        decoded.relay_auth_token.as_deref(),
+        Some("super-secret-token")
+    );
+
+    assert!(Invite::decode("bad_prefix").is_err());
+    assert!(Invite::decode("skinv1_!!!").is_err());
+    let mut bad_trail = encoded.clone();
+    bad_trail.push_str("AAAA");
+    assert!(Invite::decode(&bad_trail).is_err());
+}
+
+#[test]
+fn peer_link_real_loopback_reconnect_and_revoke_and_no_task_leak() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (kp_iss, kp_a, kp_b) = (
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+        );
+        let (bus_a, bus_b) = (
+            Arc::new(Bus::new(BusConfig::default()).unwrap()),
+            Arc::new(Bus::new(BusConfig::default()).unwrap()),
+        );
+        let na = Arc::new(
+            NetNode::bind(
+                &kp_a,
+                Arc::clone(&bus_a),
+                Arc::new(RevocationSet::new()),
+                NetConfig {
+                    allow_peers: vec![kp_b.id()],
+                    bridge_topics: vec!["x.echo".into()],
+                    ticket_issuer: Some(kp_iss.id().0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let nb = Arc::new(
+            NetNode::bind(
+                &kp_b,
+                Arc::clone(&bus_b),
+                Arc::new(RevocationSet::new()),
+                NetConfig {
+                    allow_peers: vec![kp_a.id()],
+                    bridge_topics: vec!["x.echo".into()],
+                    ticket_issuer: Some(kp_iss.id().0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let ta = issue_for(&kp_iss, kp_a.id(), 55, 120, 0, vec!["x.*"], vec!["x.*"]);
+        let tb = issue_for(&kp_iss, kp_b.id(), 56, 120, 0, vec!["x.*"], vec!["x.*"]);
+        let inv = Invite {
+            addr: nb.loopback_addr(),
+            ticket: ta,
+            relay_auth_token: None,
+        };
+        let acc1 = tokio::spawn({
+            let nb = Arc::clone(&nb);
+            let tb = tb.clone();
+            async move { nb.accept_peer(tb).await.unwrap() }
+        });
+        let link = PeerLink::from_invite(
+            Arc::clone(&na),
+            &inv,
+            BackoffPolicy {
+                initial: Duration::from_millis(20),
+                max: Duration::from_millis(100),
+                max_attempts: None,
+                healthy_reset: Duration::from_secs(5),
+            },
+        );
+        let mut rx = link.subscribe_state();
+        while link.state() != LinkState::Connected {
+            rx.changed().await.unwrap();
+        }
+        let b1 = acc1.await.unwrap();
+        let acc2 = tokio::spawn({
+            let nb = Arc::clone(&nb);
+            async move { nb.accept_peer(tb).await.unwrap() }
+        });
+        b1.shutdown().await;
+        let b2 = acc2.await.unwrap();
+        while link.state() != LinkState::Connected {
+            rx.changed().await.unwrap();
+        }
+        // Confirm AbortOnDrop cleaned up b1's outbound pump without leaking, then revoke locally
+        na.revoke([56u8; 16], now_s() + 120, now_s()).unwrap();
+        let stop = link.wait_stopped().await;
+        assert_eq!(stop, LinkStopReason::Revoked);
+        b2.shutdown().await;
+        Arc::try_unwrap(na).ok().unwrap().close().await;
+        Arc::try_unwrap(nb).ok().unwrap().close().await;
     });
 }

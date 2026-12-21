@@ -12,6 +12,7 @@ bytes.workspace = true
 zeroize.workspace = true
 tokio.workspace = true
 iroh.workspace = true
+data-encoding = "2"
 
 [dev-dependencies]
 mod-rpc = { path = "../mod-rpc" }

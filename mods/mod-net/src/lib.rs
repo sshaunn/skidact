@@ -3,6 +3,8 @@
 
 mod bridge;
 mod handshake;
+mod invite;
+mod link;
 pub mod wire_ext;
 
 use core::fmt;
@@ -21,6 +23,8 @@ use tokio::sync::{broadcast, watch, Semaphore};
 use zeroize::Zeroizing;
 
 pub use bridge::PeerBridge;
+pub use invite::Invite;
+pub use link::{BackoffPolicy, LinkState, LinkStopReason, PeerLink};
 
 pub const SKIDACT_ALPN: &[u8] = b"skidact/net/1";
 
