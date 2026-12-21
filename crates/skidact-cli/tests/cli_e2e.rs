@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;

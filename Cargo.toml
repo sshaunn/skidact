@@ -43,13 +43,14 @@ correctness = { level = "deny", priority = -1 }
 suspicious = { level = "deny", priority = -1 }
 complexity = { level = "deny", priority = -1 }
 perf = { level = "deny", priority = -1 }
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
-indexing_slicing = "deny"
-todo = "deny"
-unimplemented = "deny"
-dbg_macro = "deny"
+unwrap_used = "forbid"
+expect_used = "forbid"
+panic = "forbid"
+indexing_slicing = "forbid"
+todo = "forbid"
+unimplemented = "forbid"
+dbg_macro = "forbid"
+disallowed_methods = "forbid"
 print_stdout = "deny"
 print_stderr = "deny"
 wildcard_imports = "deny"
