@@ -10,7 +10,7 @@ use core::fmt;
 
 #[cfg(unix)]
 pub use fs_unix::{ensure_secure_dir, load_keypair, save_keypair};
-pub use keypair::{NodeId, NodeKeypair};
+pub use keypair::{random_ticket_id, NodeId, NodeKeypair};
 pub use revocation::{RevocationSet, MAX_REVOCATIONS};
 pub use ticket::{
     decode_hex, encode_hex, UnverifiedTicket, VerifiedTicket, VerifyPolicy, FLAG_ONE_TIME,
@@ -33,6 +33,7 @@ pub enum AuthError {
     TtlExceeded,
     RevokedOrReplayed,
     RevocationFull,
+    PolicyDenied,
     InsecurePermissions,
     Io(String),
 }

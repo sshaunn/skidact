@@ -8,8 +8,9 @@ mod link;
 pub mod wire_ext;
 
 use core::fmt;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh::endpoint::{presets, QuicTransportConfig};
@@ -97,6 +98,7 @@ impl From<skidact_bus::BusError> for NetError {
 pub struct NetConfig {
     pub relay_urls: Vec<String>,
     pub relay_auth_token: Option<String>,
+    pub relay_auth_tokens: BTreeMap<String, String>,
     pub transport_mode: TransportMode,
     pub allow_peers: Vec<NodeId>,
     pub bridge_topics: Vec<String>,
@@ -107,6 +109,7 @@ pub struct NetConfig {
     pub max_egress_msgs: usize,
     pub max_egress_bytes: usize,
     pub max_peers: usize,
+    pub max_conns_per_peer: usize,
 }
 
 impl Default for NetConfig {
@@ -114,6 +117,7 @@ impl Default for NetConfig {
         Self {
             relay_urls: Vec::new(),
             relay_auth_token: None,
+            relay_auth_tokens: BTreeMap::new(),
             transport_mode: TransportMode::DirectAndRelay,
             allow_peers: Vec::new(),
             bridge_topics: Vec::new(),
@@ -124,8 +128,17 @@ impl Default for NetConfig {
             max_egress_msgs: 64,
             max_egress_bytes: 4 * 1024 * 1024,
             max_peers: 32,
+            max_conns_per_peer: 4,
         }
     }
+}
+
+fn relay_origin(url: &RelayUrl) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(p) => format!("{}://{host}:{p}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    })
 }
 
 impl NetConfig {
@@ -134,12 +147,28 @@ impl NetConfig {
         if self.relay_urls.is_empty() {
             return Ok(RelayMode::Disabled);
         }
+        if self.relay_urls.len() > 1 && self.relay_auth_token.is_some() {
+            return Err(NetError::Protocol(
+                "global relay_auth_token forbidden with multiple relay_urls; use relay_auth_tokens"
+                    .into(),
+            ));
+        }
         let mut cfgs = Vec::with_capacity(self.relay_urls.len());
         for raw in &self.relay_urls {
             let url: RelayUrl = raw.parse().map_err(|_| NetError::InvalidRelayUrl)?;
+            let origin = relay_origin(&url).unwrap_or_default();
+            let tok = self
+                .relay_auth_tokens
+                .get(raw)
+                .or_else(|| self.relay_auth_tokens.get(&origin))
+                .or(if self.relay_urls.len() == 1 {
+                    self.relay_auth_token.as_ref()
+                } else {
+                    None
+                });
             let mut rc = RelayConfig::new(url, None);
-            if let Some(tok) = &self.relay_auth_token {
-                rc = rc.with_auth_token(tok.clone());
+            if let Some(t) = tok {
+                rc = rc.with_auth_token(t.clone());
             }
             cfgs.push(rc);
         }
@@ -166,6 +195,24 @@ pub fn sanitize_addr(addr: EndpointAddr) -> EndpointAddr {
     EndpointAddr::new(addr.id).with_addrs(clean)
 }
 
+pub(crate) struct PeerSlotGuard {
+    peer_id: NodeId,
+    counts: Arc<Mutex<HashMap<NodeId, usize>>>,
+}
+
+impl Drop for PeerSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.counts.lock() {
+            if let Some(c) = g.get_mut(&self.peer_id) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    g.remove(&self.peer_id);
+                }
+            }
+        }
+    }
+}
+
 /// Bound `iroh` P2P/Relay endpoint bridging a local `Bus` to authorized remote `skidact` nodes.
 pub struct NetNode {
     local_id: NodeId,
@@ -175,6 +222,7 @@ pub struct NetNode {
     rev_tx: watch::Sender<u64>,
     events_tx: broadcast::Sender<PeerEvent>,
     peer_sem: Arc<Semaphore>,
+    peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
     cfg: NetConfig,
 }
 
@@ -218,6 +266,7 @@ impl NetNode {
             rev_tx,
             events_tx,
             peer_sem,
+            peer_counts: Arc::new(Mutex::new(HashMap::new())),
             cfg,
         })
     }
@@ -261,6 +310,23 @@ impl NetNode {
         Ok(())
     }
 
+    fn try_acquire_peer_slot(&self, peer_id: NodeId) -> Result<PeerSlotGuard, NetError> {
+        let cap = self.cfg.max_conns_per_peer.max(1);
+        let mut g = self
+            .peer_counts
+            .lock()
+            .map_err(|_| NetError::CapacityExceeded)?;
+        let entry = g.entry(peer_id).or_insert(0);
+        if *entry >= cap {
+            return Err(NetError::CapacityExceeded);
+        }
+        *entry += 1;
+        Ok(PeerSlotGuard {
+            peer_id,
+            counts: Arc::clone(&self.peer_counts),
+        })
+    }
+
     pub async fn connect_peer(
         &self,
         addr: EndpointAddr,
@@ -271,6 +337,7 @@ impl NetNode {
         if !self.cfg.allow_peers.contains(&peer_id) {
             return Err(NetError::UnauthorizedPeer);
         }
+        let slot = self.try_acquire_peer_slot(peer_id)?;
         let permit = Arc::clone(&self.peer_sem)
             .try_acquire_owned()
             .map_err(|_| NetError::CapacityExceeded)?;
@@ -281,7 +348,7 @@ impl NetNode {
         .await
         .map_err(|_| NetError::Timeout)?
         .map_err(|e| NetError::Transport(e.to_string()))?;
-        PeerBridge::start(self.ctx(), peer_id, conn, local_ticket, true, permit).await
+        PeerBridge::start(self.ctx(), peer_id, conn, local_ticket, true, permit, slot).await
     }
 
     pub async fn accept_peer(&self, local_ticket: Vec<u8>) -> Result<PeerBridge, NetError> {
@@ -299,10 +366,11 @@ impl NetNode {
             conn.close(403u32.into(), b"unauthorized");
             return Err(NetError::UnauthorizedPeer);
         }
+        let slot = self.try_acquire_peer_slot(peer_id)?;
         let permit = Arc::clone(&self.peer_sem)
             .try_acquire_owned()
             .map_err(|_| NetError::CapacityExceeded)?;
-        PeerBridge::start(self.ctx(), peer_id, conn, local_ticket, false, permit).await
+        PeerBridge::start(self.ctx(), peer_id, conn, local_ticket, false, permit, slot).await
     }
 
     fn ctx(&self) -> bridge::BridgeCtx {

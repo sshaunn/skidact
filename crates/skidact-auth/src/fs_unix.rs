@@ -89,3 +89,36 @@ pub fn load_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
     f.read_exact(&mut *seed)?;
     Ok(NodeKeypair::from_bytes(&seed))
 }
+
+/// Opens or creates a `0600` append-only WAL file with `O_NOFOLLOW` inside a `0700` directory.
+pub(crate) fn open_wal_file(path: &Path) -> Result<std::fs::File, AuthError> {
+    let parent = path.parent().ok_or(AuthError::BadFormat)?;
+    let dir_uid = ensure_secure_dir(parent)?;
+    let f = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file()
+        || (meta.mode() & 0o7777) != 0o600
+        || meta.nlink() != 1
+        || meta.uid() != dir_uid
+    {
+        return Err(AuthError::InsecurePermissions);
+    }
+    Ok(f)
+}
+
+/// Fsyncs the parent directory of `path` using `O_NOFOLLOW` (zero unsafe).
+pub(crate) fn sync_parent_dir(path: &Path) -> Result<(), AuthError> {
+    let parent = path.parent().ok_or(AuthError::BadFormat)?;
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(parent)?;
+    dir.sync_all()?;
+    Ok(())
+}

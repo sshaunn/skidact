@@ -1,11 +1,12 @@
 use bytes::{BufMut, Bytes, BytesMut};
 use skidact_auth::NodeId;
-use skidact_wire::{validate_topic_name, FrameHeader, TopicId, HEADER_LEN, MAX_PAYLOAD_LEN};
+use skidact_wire::{
+    parse_origin_tlv, validate_topic_name, FrameHeader, TopicId, HEADER_LEN, MAX_PAYLOAD_LEN,
+};
 
 use crate::NetError;
 
-pub const TLV_ORIGIN_NODE_ID: u8 = 0x01;
-pub const ORIGIN_TLV_LEN: u16 = 34;
+pub use skidact_wire::{ORIGIN_TLV_LEN, TLV_ORIGIN_NODE_ID};
 pub const PERM_PUB: u8 = 0x01;
 pub const PERM_SUB: u8 = 0x02;
 pub const PERM_BULK: u8 = 0x04;
@@ -77,25 +78,8 @@ pub fn extract_origin_tlv(
     ext_len: u16,
     payload: &Bytes,
 ) -> Result<(Option<NodeId>, Bytes), NetError> {
-    let ext = usize::from(ext_len);
-    let mut r = Reader(
-        payload
-            .get(..ext)
-            .ok_or_else(|| NetError::Protocol("ext_len exceeds payload".into()))?,
-    );
-    let mut origin = None;
-    while !r.0.is_empty() {
-        let ty = r.u8("truncated tlv")?;
-        let len = usize::from(r.u8("truncated tlv len")?);
-        let val = r.take(len, "truncated tlv val")?;
-        if ty == TLV_ORIGIN_NODE_ID && origin.is_none() {
-            let arr: [u8; 32] = val
-                .try_into()
-                .map_err(|_| NetError::Protocol("bad origin len".into()))?;
-            origin = Some(NodeId(arr));
-        }
-    }
-    Ok((origin, payload.slice(ext..)))
+    let (origin, _) = parse_origin_tlv(ext_len, payload)?;
+    Ok((origin.map(NodeId), payload.slice(usize::from(ext_len)..)))
 }
 
 /// Encodes `BridgeHello`: `[tlen: u16 LE][ticket][count: u16 LE] + [tid: u32 LE, perms: u8, len: u8, utf8]...`.

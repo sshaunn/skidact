@@ -110,7 +110,7 @@ fn rpc_server_with_ext_forwards_leading_tlv() {
         let (_, req_ring) = bus.lookup_topic("extsvc.req").unwrap();
         let (_, res_ring) = bus.lookup_topic("extsvc.res").unwrap();
         let mut sub_res = res_ring.subscribe(skidact_bus::SubMode::Latest);
-        let mut frame = Vec::from(&b"ORIG"[..]);
+        let mut frame = vec![0x02u8, 0x02, b'O', b'K'];
         frame.extend_from_slice(&[0x11u8; 16]);
         frame.push(0); // STATUS_REQ
         frame.extend_from_slice(b"ping");
@@ -120,7 +120,91 @@ fn rpc_server_with_ext_forwards_leading_tlv() {
         };
         assert_eq!(&rf.payload[..16], &[0x11u8; 16]);
         assert_eq!(rf.payload[16], 1);
-        assert_eq!(&rf.payload[17..], b"ORIG:ping");
+        assert_eq!(
+            &rf.payload[17..],
+            &[0x02, 0x02, b'O', b'K', b':', b'p', b'i', b'n', b'g']
+        );
+        srv.abort();
+    });
+}
+
+#[test]
+fn v031_rpc_peer_scoped_reply_isolation_and_lagged_error() {
+    use mod_rpc::peer_reply_topic;
+    use skidact_wire::{encode_origin_tlv, ORIGIN_TLV_LEN};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let bus = Arc::new(Bus::new(BusConfig::default()).unwrap());
+        let srv =
+            mod_rpc::spawn_rpc_server_with_ext(
+                &bus,
+                "iso",
+                4,
+                |_ext, body| async move { Ok(body) },
+            )
+            .unwrap();
+
+        let peer_a = [0xAAu8; 32];
+        let peer_b = [0xBBu8; 32];
+        let (_, req_ring) = bus.lookup_topic("iso.req").unwrap();
+        let (_, res_a_ring) = bus
+            .get_or_create_topic(&peer_reply_topic("iso", &peer_a))
+            .unwrap();
+        let (_, res_b_ring) = bus
+            .get_or_create_topic(&peer_reply_topic("iso", &peer_b))
+            .unwrap();
+        let mut sub_a = res_a_ring.subscribe(skidact_bus::SubMode::Latest);
+        let mut sub_b = res_b_ring.subscribe(skidact_bus::SubMode::Latest);
+
+        let mut tlv_a = [0u8; 34];
+        encode_origin_tlv(&peer_a, &mut tlv_a);
+        let mut frame_a = tlv_a.to_vec();
+        frame_a.extend_from_slice(&[0x11u8; 16]);
+        frame_a.push(0);
+        frame_a.extend_from_slice(b"secret-for-a");
+        req_ring
+            .publish(0, ORIGIN_TLV_LEN, Bytes::from(frame_a))
+            .unwrap();
+
+        let skidact_bus::RecvEvent::Frame(rf) = sub_a.recv().await.unwrap() else {
+            panic!("expected reply on peer_a topic");
+        };
+        assert_eq!(&rf.payload[17..], b"secret-for-a");
+        assert!(
+            sub_b.try_recv().is_none(),
+            "peer_b must NOT receive peer_a reply"
+        );
+
+        // Lagged propagation on RpcClient::new_for_peer
+        let client_b = Arc::new(RpcClient::new_for_peer(&bus, "iso", peer_b, 8).unwrap());
+        let lag_task = tokio::spawn({
+            let c = Arc::clone(&client_b);
+            let res_b = Arc::clone(&res_b_ring);
+            async move {
+                let fut = c.call(b"ping", Duration::from_secs(5));
+                tokio::pin!(fut);
+                tokio::select! {
+                    r = &mut fut => r,
+                    _ = async {
+                        tokio::task::yield_now().await;
+                        for _ in 0..2048 {
+                            let _ = res_b.publish(0, 0, Bytes::from_static(&[0u8; 20]));
+                        }
+                        std::future::pending::<()>().await
+                    } => unreachable!(),
+                }
+            }
+        });
+        let err = lag_task.await.unwrap().unwrap_err();
+        assert!(
+            matches!(err, RpcError::Lagged(_)),
+            "expected Lagged, got {err:?}"
+        );
+
         srv.abort();
     });
 }

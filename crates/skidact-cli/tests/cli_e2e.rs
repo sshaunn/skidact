@@ -114,6 +114,55 @@ fn real_subprocess_cli_and_python_cross_lang_e2e() {
         "PYTHON_E2E_OK"
     );
 
+    // v0.3.1: --ticket-stdin & --ticket-file (avoid argv exposure) + random ticket_id uniqueness
+    let ticket2_out = Command::new(bin)
+        .args([
+            "ticket", "--dir", &dir_s, "--pub", "bus.*", "--sub", "bus.*",
+        ])
+        .output()
+        .unwrap();
+    assert!(ticket2_out.status.success());
+    let ticket2 = String::from_utf8(ticket2_out.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_ne!(ticket, ticket2);
+
+    let tf_path = tmp.0.join("t.hex");
+    std::fs::write(&tf_path, &ticket).unwrap();
+    let mut pub_child = Command::new(bin)
+        .args([
+            "pub",
+            "--sock",
+            &sock_s,
+            "--ticket-stdin",
+            "bus.stdin",
+            "hi-stdin",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut pub_child.stdin.take().unwrap(), ticket.as_bytes()).unwrap();
+    assert!(pub_child.wait().unwrap().success());
+
+    let sub_tf = Command::new(bin)
+        .args([
+            "sub",
+            "--sock",
+            &sock_s,
+            "--ticket-file",
+            tf_path.to_str().unwrap(),
+            "--since-ms",
+            "5000",
+            "--count",
+            "1",
+            "bus.stdin",
+        ])
+        .output()
+        .unwrap();
+    assert!(sub_tf.status.success());
+    assert_eq!(String::from_utf8(sub_tf.stdout).unwrap().trim(), "hi-stdin");
+
     let _ = daemon.kill();
     let _ = daemon.wait();
 }

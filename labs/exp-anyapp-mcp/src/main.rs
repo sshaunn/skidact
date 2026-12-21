@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use exp_anyapp_mcp::mcp::protocol::serve_mcp_stdio;
-use exp_anyapp_mcp::vault::ScopedVault;
-use exp_anyapp_mcp::{spawn_anyapp_host, RpcMcpBackend, MCP_BRIDGE_TOPICS};
+use exp_anyapp_mcp::{mcp_bridge_topics_for_peer, spawn_anyapp_host, RpcMcpBackend};
 use mod_net::{BackoffPolicy, Invite, NetConfig, NetNode, PeerLink, TransportMode};
 use skidact_auth::{
-    encode_hex, load_keypair, save_keypair, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
+    encode_hex, load_keypair, random_ticket_id, save_keypair, NodeId, NodeKeypair, RevocationSet,
+    UnverifiedTicket,
 };
 use skidact_bus::{Bus, BusConfig};
 use tokio::io::BufReader;
@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some("host") => run_host(&args).await,
             Some("client") => run_client(&args).await,
             _ => Err(
-                "usage: exp-anyapp-mcp [host --allow-peer <hex> [--key <dir>] [--vault-root <path>] | client --invite <skinv1_...> [--key <dir>]]"
+                "usage: exp-anyapp-mcp [host --allow-peer <hex> [--key <dir>] | client --invite <skinv1_...> [--key <dir>]]"
                     .into(),
             ),
         }
@@ -61,7 +61,6 @@ async fn run_host(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let relay = arg_val(args, "--relay");
     let token = arg_val(args, "--token");
     let pid: Option<i32> = arg_val(args, "--pid").and_then(|s| s.parse().ok());
-    let vault = arg_val(args, "--vault-root").map(|p| Arc::new(ScopedVault::new(PathBuf::from(p))));
 
     let kp = load_or_create_key(arg_val(args, "--key"))?;
     let bus = Arc::new(Bus::new(BusConfig::default())?);
@@ -80,7 +79,7 @@ async fn run_host(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 TransportMode::RelayOnly
             },
             allow_peers: vec![peer],
-            bridge_topics: MCP_BRIDGE_TOPICS.into_iter().map(str::to_string).collect(),
+            bridge_topics: mcp_bridge_topics_for_peer(&peer.0),
             ticket_issuer: Some(kp.id().0),
             ..Default::default()
         },
@@ -91,8 +90,7 @@ async fn run_host(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let mut tid = [0u8; 16];
-    tid.copy_from_slice(&now.to_le_bytes().repeat(2));
+    let tid = random_ticket_id();
     let client_ticket = UnverifiedTicket::issue(
         &kp,
         peer.0,
@@ -110,7 +108,7 @@ async fn run_host(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let host_ticket = UnverifiedTicket::issue(
         &kp,
         kp.id().0,
-        [2u8; 16],
+        random_ticket_id(),
         now,
         now + 3600,
         0,
@@ -132,14 +130,7 @@ async fn run_host(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let _ = pid;
         Arc::new(exp_anyapp_mcp::ax::mock::MockAxBackend::default())
     };
-    let _srv = spawn_anyapp_host(
-        &bus,
-        kp.id().0,
-        rev,
-        ax,
-        vault,
-        Some(encode_hex(&client_ticket)),
-    )?;
+    let _srv = spawn_anyapp_host(&bus, kp.id().0, rev, ax, Some(encode_hex(&client_ticket)))?;
     loop {
         let _bridge = node.accept_peer(host_ticket.clone()).await?;
     }
@@ -166,7 +157,7 @@ async fn run_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     TransportMode::RelayOnly
                 },
                 allow_peers: vec![NodeId(*inv.addr.id.as_bytes())],
-                bridge_topics: MCP_BRIDGE_TOPICS.into_iter().map(str::to_string).collect(),
+                bridge_topics: mcp_bridge_topics_for_peer(&kp.id().0),
                 ticket_issuer: Some(*inv.addr.id.as_bytes()),
                 ..Default::default()
             },
@@ -174,7 +165,11 @@ async fn run_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .await?,
     );
     let link = PeerLink::from_invite(Arc::clone(&node), &inv, BackoffPolicy::default());
-    let backend = Arc::new(RpcMcpBackend::new(&bus, Duration::from_secs(5))?);
+    let backend = Arc::new(RpcMcpBackend::new_for_peer(
+        &bus,
+        kp.id().0,
+        Duration::from_secs(5),
+    )?);
     serve_mcp_stdio(
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),

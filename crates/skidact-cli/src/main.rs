@@ -1,13 +1,13 @@
 //! `skidact` Layer-0 microkernel CLI (`init`, `ticket`, `up`, `pub`, `sub`).
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use skidact_auth::{
-    decode_hex, encode_hex, load_keypair, save_keypair, NodeKeypair, RevocationSet,
-    UnverifiedTicket, FLAG_ONE_TIME,
+    decode_hex, encode_hex, load_keypair, random_ticket_id, save_keypair, NodeKeypair,
+    RevocationSet, UnverifiedTicket, FLAG_ONE_TIME,
 };
 use skidact_bus::{Bus, BusConfig};
 use skidact_ipc::transport_unix::serve_unix;
@@ -20,6 +20,21 @@ type CliRes = Result<(), Box<dyn std::error::Error>>;
 
 fn default_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into())).join(".skidact")
+}
+
+fn load_ticket_arg(args: &[String]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if args.iter().any(|a| a == "--ticket-stdin") {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        return Ok(decode_hex(s.trim())?);
+    }
+    if let Some(p) = arg_val(args, "--ticket-file") {
+        let raw = std::fs::read_to_string(p)?;
+        return Ok(decode_hex(raw.trim())?);
+    }
+    let hex =
+        arg_val(args, "--ticket").ok_or("missing --ticket-stdin, --ticket-file, or --ticket")?;
+    Ok(decode_hex(&hex)?)
 }
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
@@ -45,10 +60,7 @@ fn cmd_ticket(dir: &Path, args: &[String]) -> CliRes {
     } else {
         0
     };
-    let mut tid = [0u8; 16];
-    let (a, b) = tid.split_at_mut(8);
-    a.copy_from_slice(&now.to_le_bytes());
-    b.copy_from_slice(&u64::from(std::process::id()).to_le_bytes());
+    let tid = random_ticket_id();
     let raw = UnverifiedTicket::issue(&kp, [0u8; 32], tid, now, now + ttl, flags, pubs, subs)?;
     writeln!(std::io::stdout().lock(), "{}", encode_hex(&raw))?;
     Ok(())
@@ -83,7 +95,7 @@ fn cmd_up(rt: &Runtime, dir: &Path, sock: &Path) -> CliRes {
 }
 
 fn cmd_pub(rt: &Runtime, sock: &Path, args: &[String]) -> CliRes {
-    let ticket = decode_hex(&arg_val(args, "--ticket").ok_or("missing --ticket")?)?;
+    let ticket = load_ticket_arg(args)?;
     let topic = args
         .get(args.len().saturating_sub(2))
         .ok_or("missing topic")?
@@ -99,7 +111,7 @@ fn cmd_pub(rt: &Runtime, sock: &Path, args: &[String]) -> CliRes {
 }
 
 fn cmd_sub(rt: &Runtime, sock: &Path, args: &[String]) -> CliRes {
-    let ticket = decode_hex(&arg_val(args, "--ticket").ok_or("missing --ticket")?)?;
+    let ticket = load_ticket_arg(args)?;
     let since_ms: u64 = arg_val(args, "--since-ms")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);

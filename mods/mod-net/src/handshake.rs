@@ -170,7 +170,7 @@ async fn negotiate_acceptor(
     let mut granted = Vec::new();
     for (rtid, req_perms, name) in req.topics {
         if let Some(&(ltid, ring)) = local_by_name.get(name.as_str()) {
-            let is_bulk = (req_perms & PERM_BULK) != 0 || ctx.cfg.bulk_topics.contains(&name);
+            let is_bulk = ctx.cfg.bulk_topics.contains(&name) && (req_perms & PERM_BULK) != 0;
             let mut perms = 0u8;
             if vt.can_pub(&name) {
                 perms |= PERM_PUB;

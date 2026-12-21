@@ -215,3 +215,164 @@ fn t7_posix_0700_0600_symlink_hardlink_fifo_and_t12_zeroize() {
     );
     let _ = UnixStream::pair();
 }
+
+#[test]
+fn v031_approver_attenuation_wal_rollback_and_min_iat() {
+    use skidact_auth::{random_ticket_id, UnverifiedTicket, VerifyPolicy, FLAG_ONE_TIME};
+
+    let tmp = TempDir::new();
+    let wal_path = tmp.0.join("revocations.wal");
+    let kp = NodeKeypair::generate();
+    let sub = [7u8; 32];
+    assert_ne!(random_ticket_id(), random_ticket_id());
+
+    // Exact 54-char a.<52-b32> topic match without wildcard
+    let exact_topic = format!("a.{}", "a".repeat(52));
+    let other_topic = format!("a.{}", "b".repeat(52));
+    let tid = random_ticket_id();
+    let raw = UnverifiedTicket::issue(
+        &kp,
+        sub,
+        tid,
+        1000,
+        1100,
+        FLAG_ONE_TIME,
+        vec![exact_topic.clone()],
+        vec![],
+    )
+    .unwrap();
+    let uv = UnverifiedTicket::decode(&raw).unwrap();
+
+    // Persistent WAL: burn once, drop, reload -> replay MUST fail
+    {
+        let rev = RevocationSet::with_wal(&wal_path).unwrap();
+        let vt = uv
+            .verify(
+                &kp.id().0,
+                &sub,
+                1010,
+                &VerifyPolicy::approver_default(),
+                &rev,
+            )
+            .unwrap();
+        assert!(vt.has_exact_pub(&exact_topic));
+        assert!(!vt.has_exact_pub(&other_topic));
+    }
+    let rev2 = RevocationSet::with_wal(&wal_path).unwrap();
+    assert_eq!(
+        uv.verify(
+            &kp.id().0,
+            &sub,
+            1020,
+            &VerifyPolicy::approver_default(),
+            &rev2
+        )
+        .unwrap_err(),
+        AuthError::RevokedOrReplayed
+    );
+
+    // Approver attenuation rejects non-one-time, wildcard, non-empty sub, or TTL > 120s
+    let non_ot = UnverifiedTicket::issue(
+        &kp,
+        sub,
+        random_ticket_id(),
+        1000,
+        1100,
+        0,
+        vec![exact_topic.clone()],
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(
+        UnverifiedTicket::decode(&non_ot)
+            .unwrap()
+            .verify(
+                &kp.id().0,
+                &sub,
+                1010,
+                &VerifyPolicy::approver_default(),
+                &rev2
+            )
+            .unwrap_err(),
+        AuthError::PolicyDenied
+    );
+    let wild = UnverifiedTicket::issue(
+        &kp,
+        sub,
+        random_ticket_id(),
+        1000,
+        1100,
+        FLAG_ONE_TIME,
+        vec!["a.*".into()],
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(
+        UnverifiedTicket::decode(&wild)
+            .unwrap()
+            .verify(
+                &kp.id().0,
+                &sub,
+                1010,
+                &VerifyPolicy::approver_default(),
+                &rev2
+            )
+            .unwrap_err(),
+        AuthError::PolicyDenied
+    );
+    let with_sub = UnverifiedTicket::issue(
+        &kp,
+        sub,
+        random_ticket_id(),
+        1000,
+        1100,
+        FLAG_ONE_TIME,
+        vec![exact_topic.clone()],
+        vec![exact_topic.clone()],
+    )
+    .unwrap();
+    assert_eq!(
+        UnverifiedTicket::decode(&with_sub)
+            .unwrap()
+            .verify(
+                &kp.id().0,
+                &sub,
+                1010,
+                &VerifyPolicy::approver_default(),
+                &rev2
+            )
+            .unwrap_err(),
+        AuthError::PolicyDenied
+    );
+
+    // Clock rollback defense & min_iat emergency revocation
+    let rev_mem = RevocationSet::new();
+    let tid_rb = random_ticket_id();
+    rev_mem
+        .record_or_revoke_with_skew(tid_rb, 2000, 2010, 30)
+        .unwrap();
+    rev_mem
+        .record_or_revoke_with_skew(random_ticket_id(), 3000, 1000, 30)
+        .unwrap();
+    assert!(rev_mem.is_revoked(&tid_rb));
+
+    let older = UnverifiedTicket::issue(
+        &kp,
+        sub,
+        random_ticket_id(),
+        1000,
+        1100,
+        0,
+        vec![exact_topic],
+        vec![],
+    )
+    .unwrap();
+    rev_mem.bump_min_iat(1001);
+    assert_eq!(
+        UnverifiedTicket::decode(&older)
+            .unwrap()
+            .verify(&kp.id().0, &sub, 1010, &VerifyPolicy::default(), &rev_mem)
+            .unwrap_err(),
+        AuthError::RevokedOrReplayed
+    );
+}

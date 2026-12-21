@@ -126,6 +126,7 @@ impl Invite {
             let s = core::str::from_utf8(r.take(len, "bad relay url")?)
                 .map_err(|_| NetError::InvalidRelayUrl)?;
             let url: RelayUrl = s.parse().map_err(|_| NetError::InvalidRelayUrl)?;
+            validate_relay_url_safe(&url)?;
             addrs.push(TransportAddr::Relay(url));
         }
         let ip_cnt = usize::from(r.u8("bad ip cnt")?);
@@ -176,4 +177,42 @@ impl Invite {
             relay_auth_token,
         })
     }
+}
+
+fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
+    if url.scheme() != "https" {
+        return Err(NetError::InvalidRelayUrl);
+    }
+    let host = url.host_str().ok_or(NetError::InvalidRelayUrl)?;
+    let unbracketed = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        let forbidden = match ip {
+            IpAddr::V4(v4) => {
+                let [a, b, ..] = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || (a == 198 && (b == 18 || b == 19))
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+            }
+        };
+        if forbidden {
+            return Err(NetError::InvalidRelayUrl);
+        }
+        return Ok(());
+    }
+    let lower = unbracketed.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".localhost") {
+        return Err(NetError::InvalidRelayUrl);
+    }
+    Ok(())
 }

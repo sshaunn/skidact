@@ -1,10 +1,17 @@
 use core::fmt;
 
 use ed25519_dalek::{Signer, SigningKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use zeroize::ZeroizeOnDrop;
 
 use crate::{ticket::decode_hex, ticket::encode_hex, AuthError};
+
+/// Generates a 128-bit cryptographically random ticket ID from `OsRng`.
+pub fn random_ticket_id() -> [u8; 16] {
+    let mut id = [0u8; 16];
+    OsRng.fill_bytes(&mut id);
+    id
+}
 
 /// 32-byte Ed25519 public node identifier.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

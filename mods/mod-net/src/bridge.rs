@@ -18,7 +18,7 @@ use crate::handshake::run_handshake;
 use crate::wire_ext::{
     decode_datagram_frame, encode_datagram_frame, extract_origin_tlv, pack_origin_tlv,
 };
-use crate::{DisconnectReason, NetConfig, NetError, PeerEvent};
+use crate::{DisconnectReason, NetConfig, NetError, PeerEvent, PeerSlotGuard};
 
 const PRIO_BULK: i32 = 0;
 const CLOSE_NORMAL: u8 = 0;
@@ -82,6 +82,7 @@ impl PeerBridge {
         local_ticket: Vec<u8>,
         initiator: bool,
         peer_permit: OwnedSemaphorePermit,
+        peer_slot: PeerSlotGuard,
     ) -> Result<Self, NetError> {
         let mut local_entries = Vec::with_capacity(ctx.cfg.bridge_topics.len());
         for name in &ctx.cfg.bridge_topics {
@@ -100,7 +101,8 @@ impl PeerBridge {
         .await?;
 
         let (lane0_tx, lane0_rx) = mpsc::channel::<LaneMsg>(ctx.cfg.max_egress_msgs);
-        let egress_sem = Arc::new(Semaphore::new(ctx.cfg.max_egress_bytes));
+        let lane0_sem = Arc::new(Semaphore::new(ctx.cfg.max_egress_bytes));
+        let lane1_sem = Arc::new(Semaphore::new(ctx.cfg.max_egress_bytes));
         let dropped_datagrams = Arc::new(AtomicU64::new(0));
         let close_reason = Arc::new(AtomicU8::new(CLOSE_NORMAL));
         let inbound_arc = Arc::new(hs.inbound);
@@ -115,7 +117,9 @@ impl PeerBridge {
         )));
 
         let lane1_tx = if hs.use_bulk {
-            let (s1, r1) = open_bulk_stream(&conn, initiator).await?;
+            let (s1, r1) = timeout(ctx.cfg.io_timeout, open_bulk_stream(&conn, initiator))
+                .await
+                .map_err(|_| NetError::Timeout)??;
             let (tx1, rx1) = mpsc::channel::<LaneMsg>(ctx.cfg.max_egress_msgs);
             tasks.push(tokio::spawn(run_writer(
                 s1,
@@ -138,10 +142,13 @@ impl PeerBridge {
         };
 
         for (rtid, _name, ring, is_bulk) in hs.outbound {
-            let tx = if is_bulk {
-                lane1_tx.as_ref().unwrap_or(&lane0_tx).clone()
+            let (tx, sem) = if is_bulk {
+                (
+                    lane1_tx.as_ref().unwrap_or(&lane0_tx).clone(),
+                    Arc::clone(&lane1_sem),
+                )
             } else {
-                lane0_tx.clone()
+                (lane0_tx.clone(), Arc::clone(&lane0_sem))
             };
             tasks.push(tokio::spawn(pump_outbound(
                 ctx.local_id,
@@ -149,8 +156,10 @@ impl PeerBridge {
                 ring.subscribe(SubMode::Latest),
                 conn.clone(),
                 tx,
-                Arc::clone(&egress_sem),
+                sem,
                 Arc::clone(&dropped_datagrams),
+                is_bulk,
+                Arc::clone(&close_reason),
             )));
         }
         tasks.push(tokio::spawn(pump_inbound_stream(
@@ -177,6 +186,7 @@ impl PeerBridge {
             tasks,
             close_reason,
             peer_permit,
+            peer_slot,
         ));
         Ok(Self {
             peer_id,
@@ -245,6 +255,10 @@ async fn run_writer(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit lane and close-reason handles"
+)]
 async fn pump_outbound(
     local_id: NodeId,
     remote_tid: TopicId,
@@ -253,9 +267,20 @@ async fn pump_outbound(
     tx: mpsc::Sender<LaneMsg>,
     sem: Arc<Semaphore>,
     dropped_dgrams: Arc<AtomicU64>,
+    is_bulk: bool,
+    close_reason: Arc<AtomicU8>,
 ) {
     while let Some(ev) = sub.recv().await {
-        let RecvEvent::Frame(f) = ev else { continue };
+        let f = match ev {
+            RecvEvent::Frame(f) => f,
+            RecvEvent::Lagged(_) => {
+                if !is_bulk {
+                    close_local(&conn, &close_reason, 503, CLOSE_PROTOCOL, b"control lagged");
+                    break;
+                }
+                continue;
+            }
+        };
         let Ok((origin, _)) = extract_origin_tlv(f.ext_len, &f.payload) else {
             continue;
         };
@@ -392,6 +417,10 @@ async fn pump_inbound_datagrams(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit bridge supervision handles"
+)]
 async fn supervise(
     mut ctx: BridgeCtx,
     peer_id: NodeId,
@@ -400,21 +429,38 @@ async fn supervise(
     tasks: Vec<JoinHandle<()>>,
     close_reason: Arc<AtomicU8>,
     _permit: OwnedSemaphorePermit,
+    _peer_slot: PeerSlotGuard,
 ) -> DisconnectReason {
     let _task_guard = AbortOnDrop(tasks);
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let exp = Instant::now() + Duration::from_secs(vt.expires_at_unix_s().saturating_sub(now_s));
+    let exp_unix_s = vt.expires_at_unix_s();
+    let exp = Instant::now() + Duration::from_secs(exp_unix_s.saturating_sub(now_s));
     let tid = vt.ticket_id();
     let mut paths = conn.paths_stream();
     let rev_watch = async {
-        while ctx.rev_rx.changed().await.is_ok() {
-            if ctx.revocations.is_revoked(&tid) {
-                return DisconnectReason::Revoked;
+        let mut wall_tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                changed = ctx.rev_rx.changed() => {
+                    if changed.is_err() {
+                        return DisconnectReason::Closed;
+                    }
+                    if ctx.revocations.is_revoked(&tid) {
+                        return DisconnectReason::Revoked;
+                    }
+                }
+                _ = wall_tick.tick() => {
+                    let cur_s = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    if cur_s >= exp_unix_s {
+                        return DisconnectReason::Expired;
+                    }
+                }
             }
         }
-        DisconnectReason::Closed
     };
 
     let reason = tokio::select! {

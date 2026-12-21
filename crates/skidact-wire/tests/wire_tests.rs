@@ -2,9 +2,10 @@
 
 use skidact_wire::{
     decode_bind_pub, decode_err, decode_lagged, decode_sub_req, encode_bind_pub, encode_err,
-    encode_lagged, encode_sub_req, topic_matches, validate_pattern, validate_topic_name,
-    FrameHeader, FrameKind, TopicId, WireError, CRITICAL_FLAGS_MASK, FLAG_UNRELIABLE_OK,
-    HEADER_LEN, MAX_PAYLOAD_LEN,
+    encode_lagged, encode_origin_tlv, encode_sub_req, parse_origin_tlv, topic_matches,
+    validate_pattern, validate_topic_name, FrameHeader, FrameKind, TopicId, WireError,
+    CRITICAL_FLAGS_MASK, FLAG_UNRELIABLE_OK, HEADER_LEN, MAX_PAYLOAD_LEN, MAX_PING_PAYLOAD_LEN,
+    ORIGIN_TLV_LEN, TLV_ORIGIN_NODE_ID,
 };
 
 #[test]
@@ -136,4 +137,44 @@ fn adversarial_12k_malformed_bytes_never_panic() {
         let _ = decode_lagged(slice);
         let _ = decode_err(slice);
     }
+}
+
+#[test]
+fn origin_tlv_roundtrip_and_reject_duplicates_or_malformed() {
+    assert_eq!(MAX_PING_PAYLOAD_LEN, 64);
+    assert_eq!(ORIGIN_TLV_LEN, 34);
+    let node = [0xABu8; 32];
+    let mut tlv = [0u8; 34];
+    encode_origin_tlv(&node, &mut tlv);
+    let mut pl = tlv.to_vec();
+    pl.extend_from_slice(b"hello");
+    let (orig, body) = parse_origin_tlv(ORIGIN_TLV_LEN, &pl).unwrap();
+    assert_eq!(orig, Some(node));
+    assert_eq!(body, b"hello");
+
+    // Duplicate TLV_ORIGIN_NODE_ID must be rejected
+    let mut dup = tlv.to_vec();
+    dup.extend_from_slice(&tlv);
+    assert_eq!(
+        parse_origin_tlv(ORIGIN_TLV_LEN * 2, &dup),
+        Err(WireError::InvalidExtLen)
+    );
+
+    // Wrong length (31 instead of 32)
+    let mut bad_len = vec![TLV_ORIGIN_NODE_ID, 31];
+    bad_len.extend_from_slice(&[1u8; 31]);
+    assert_eq!(
+        parse_origin_tlv(33, &bad_len),
+        Err(WireError::InvalidExtLen)
+    );
+
+    // Truncated / ext_len > payload.len()
+    assert_eq!(
+        parse_origin_tlv(34, &pl[..10]),
+        Err(WireError::InvalidExtLen)
+    );
+    assert_eq!(
+        parse_origin_tlv(2, &[TLV_ORIGIN_NODE_ID, 32]),
+        Err(WireError::InvalidExtLen)
+    );
 }
