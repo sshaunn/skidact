@@ -2,17 +2,11 @@ use core::fmt;
 
 use crate::topic::validate_topic_name;
 
-/// Protocol magic bytes (`"SK"`).
 pub const MAGIC: [u8; 2] = *b"SK";
-/// Frozen v1 wire protocol version.
 pub const WIRE_VERSION: u8 = 1;
-/// Fixed 24-byte header size.
 pub const HEADER_LEN: usize = 24;
-/// Hard per-frame payload limit (1 MiB) enforced before allocation.
 pub const MAX_PAYLOAD_LEN: u32 = 1_048_576;
-/// Advisory flag: frame may be sent over unreliable datagrams in v0.2+.
 pub const FLAG_UNRELIABLE_OK: u16 = 0x0001;
-/// High-byte critical flags must be 0 in v1 (fail-closed).
 pub const CRITICAL_FLAGS_MASK: u16 = 0xFF00;
 
 /// Wire frame kinds. Numeric IDs are frozen in `docs/WIRE_SPEC.md`.
@@ -32,7 +26,6 @@ pub enum FrameKind {
 }
 
 impl FrameKind {
-    /// Parses a raw wire byte into a `FrameKind`.
     pub const fn from_u8(v: u8) -> Result<Self, WireError> {
         match v {
             1 => Ok(Self::Data),
@@ -55,11 +48,9 @@ impl FrameKind {
 pub struct TopicId(pub u32);
 
 impl TopicId {
-    /// Reserved topic ID for non-topic control frames.
     pub const CONTROL: Self = Self(0);
 }
 
-/// Wire framing & control payload errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireError {
     Truncated,
@@ -92,7 +83,6 @@ pub struct FrameHeader {
 }
 
 impl FrameHeader {
-    /// Encodes the header into a 24-byte Little-Endian array after validating invariants.
     pub fn encode(&self, out: &mut [u8; HEADER_LEN]) -> Result<(), WireError> {
         if self.flags & CRITICAL_FLAGS_MASK != 0 {
             return Err(WireError::UnknownCriticalFlags(self.flags));
@@ -115,7 +105,6 @@ impl FrameHeader {
         Ok(())
     }
 
-    /// Decodes a 24-byte Little-Endian header without panicking or allocating.
     pub fn decode(buf: &[u8]) -> Result<Self, WireError> {
         let h: &[u8; HEADER_LEN] = buf
             .get(..HEADER_LEN)
@@ -153,59 +142,27 @@ impl FrameHeader {
     }
 }
 
-/// Encodes a `BindPub` payload: `topic_len: u8 || topic_bytes`.
-pub fn encode_bind_pub(topic: &str, out: &mut [u8]) -> Result<usize, WireError> {
+fn encode_topic_tail(topic: &str, tail: &[u8], out: &mut [u8]) -> Result<usize, WireError> {
     if !validate_topic_name(topic) {
         return Err(WireError::InvalidTopic);
     }
     let b = topic.as_bytes();
-    let total = 1 + b.len();
+    let total = 1 + b.len() + tail.len();
     let dst = out.get_mut(..total).ok_or(WireError::BufferTooSmall)?;
     if let Some((first, rest)) = dst.split_first_mut() {
         *first = b.len() as u8;
-        rest.copy_from_slice(b);
-    }
-    Ok(total)
-}
-
-/// Decodes a `BindPub` payload into a validated topic name.
-pub fn decode_bind_pub(buf: &[u8]) -> Result<&str, WireError> {
-    let &len = buf.first().ok_or(WireError::InvalidControlPayload)?;
-    let total = 1usize + usize::from(len);
-    if buf.len() != total {
-        return Err(WireError::InvalidControlPayload);
-    }
-    let raw = buf.get(1..total).ok_or(WireError::InvalidControlPayload)?;
-    let s = core::str::from_utf8(raw).map_err(|_| WireError::InvalidTopic)?;
-    if !validate_topic_name(s) {
-        return Err(WireError::InvalidTopic);
-    }
-    Ok(s)
-}
-
-/// Encodes a `Sub` payload: `topic_len: u8 || topic_bytes || since_ms: u64`.
-pub fn encode_sub_req(topic: &str, since_ms: u64, out: &mut [u8]) -> Result<usize, WireError> {
-    if !validate_topic_name(topic) {
-        return Err(WireError::InvalidTopic);
-    }
-    let b = topic.as_bytes();
-    let total = 1 + b.len() + 8;
-    let dst = out.get_mut(..total).ok_or(WireError::BufferTooSmall)?;
-    if let Some((first, rest)) = dst.split_first_mut() {
-        *first = b.len() as u8;
-        if let Some((topic_dst, ts_dst)) = rest.split_at_mut_checked(b.len()) {
-            topic_dst.copy_from_slice(b);
-            ts_dst.copy_from_slice(&since_ms.to_le_bytes());
+        if let Some((t_dst, tail_dst)) = rest.split_at_mut_checked(b.len()) {
+            t_dst.copy_from_slice(b);
+            tail_dst.copy_from_slice(tail);
         }
     }
     Ok(total)
 }
 
-/// Decodes a `Sub` payload into `(topic, since_ms)`.
-pub fn decode_sub_req(buf: &[u8]) -> Result<(&str, u64), WireError> {
+fn decode_topic_tail(buf: &[u8], tail_len: usize) -> Result<(&str, &[u8]), WireError> {
     let &len = buf.first().ok_or(WireError::InvalidControlPayload)?;
     let t_end = 1usize + usize::from(len);
-    if buf.len() != t_end + 8 {
+    if buf.len() != t_end + tail_len {
         return Err(WireError::InvalidControlPayload);
     }
     let raw = buf.get(1..t_end).ok_or(WireError::InvalidControlPayload)?;
@@ -213,19 +170,34 @@ pub fn decode_sub_req(buf: &[u8]) -> Result<(&str, u64), WireError> {
     if !validate_topic_name(s) {
         return Err(WireError::InvalidTopic);
     }
-    let ts: [u8; 8] = buf
-        .get(t_end..t_end + 8)
-        .and_then(|x| x.try_into().ok())
-        .ok_or(WireError::InvalidControlPayload)?;
-    Ok((s, u64::from_le_bytes(ts)))
+    let tail = buf.get(t_end..).ok_or(WireError::InvalidControlPayload)?;
+    Ok((s, tail))
 }
 
-/// Encodes a `Lagged` payload (`dropped_count: u64`).
+pub fn encode_bind_pub(topic: &str, out: &mut [u8]) -> Result<usize, WireError> {
+    encode_topic_tail(topic, &[], out)
+}
+
+pub fn decode_bind_pub(buf: &[u8]) -> Result<&str, WireError> {
+    Ok(decode_topic_tail(buf, 0)?.0)
+}
+
+pub fn encode_sub_req(topic: &str, since_ms: u64, out: &mut [u8]) -> Result<usize, WireError> {
+    encode_topic_tail(topic, &since_ms.to_le_bytes(), out)
+}
+
+pub fn decode_sub_req(buf: &[u8]) -> Result<(&str, u64), WireError> {
+    let (s, tail) = decode_topic_tail(buf, 8)?;
+    let arr: [u8; 8] = tail
+        .try_into()
+        .map_err(|_| WireError::InvalidControlPayload)?;
+    Ok((s, u64::from_le_bytes(arr)))
+}
+
 pub const fn encode_lagged(dropped: u64) -> [u8; 8] {
     dropped.to_le_bytes()
 }
 
-/// Decodes a `Lagged` payload (`dropped_count: u64`).
 pub fn decode_lagged(buf: &[u8]) -> Result<u64, WireError> {
     let arr: [u8; 8] = buf
         .try_into()
@@ -233,34 +205,32 @@ pub fn decode_lagged(buf: &[u8]) -> Result<u64, WireError> {
     Ok(u64::from_le_bytes(arr))
 }
 
-/// Encodes an `Err` payload: `code: u16 || msg_len: u16 || msg_utf8`.
 pub fn encode_err(code: u16, msg: &str, out: &mut [u8]) -> Result<usize, WireError> {
     let b = msg.as_bytes();
     let msg_len = u16::try_from(b.len()).map_err(|_| WireError::BufferTooSmall)?;
     let total = 4 + b.len();
     let dst = out.get_mut(..total).ok_or(WireError::BufferTooSmall)?;
     if let Some((hdr_dst, msg_dst)) = dst.split_at_mut_checked(4) {
-        if let Some((code_dst, len_dst)) = hdr_dst.split_at_mut_checked(2) {
-            code_dst.copy_from_slice(&code.to_le_bytes());
-            len_dst.copy_from_slice(&msg_len.to_le_bytes());
+        if let Some((c_dst, l_dst)) = hdr_dst.split_at_mut_checked(2) {
+            c_dst.copy_from_slice(&code.to_le_bytes());
+            l_dst.copy_from_slice(&msg_len.to_le_bytes());
         }
         msg_dst.copy_from_slice(b);
     }
     Ok(total)
 }
 
-/// Decodes an `Err` payload into `(code, msg)`.
 pub fn decode_err(buf: &[u8]) -> Result<(u16, &str), WireError> {
-    let head: [u8; 4] = buf
+    let h: [u8; 4] = buf
         .get(..4)
         .and_then(|s| s.try_into().ok())
         .ok_or(WireError::InvalidControlPayload)?;
-    let code = u16::from_le_bytes([head[0], head[1]]);
-    let msg_len = usize::from(u16::from_le_bytes([head[2], head[3]]));
+    let code = u16::from_le_bytes([h[0], h[1]]);
+    let msg_len = usize::from(u16::from_le_bytes([h[2], h[3]]));
     if buf.len() != 4 + msg_len {
         return Err(WireError::InvalidControlPayload);
     }
-    let raw = buf.get(4..).ok_or(WireError::InvalidControlPayload)?;
-    let msg = core::str::from_utf8(raw).map_err(|_| WireError::InvalidControlPayload)?;
+    let msg = core::str::from_utf8(buf.get(4..).ok_or(WireError::InvalidControlPayload)?)
+        .map_err(|_| WireError::InvalidControlPayload)?;
     Ok((code, msg))
 }
