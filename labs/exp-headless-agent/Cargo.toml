@@ -1,0 +1,16 @@
+# expires: 2027-01-20
+[workspace]
+
+[package]
+name = "exp-headless-agent"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+skidact-wire = { path = "../../crates/skidact-wire" }
+skidact-auth = { path = "../../crates/skidact-auth" }
+skidact-bus = { path = "../../crates/skidact-bus" }
+mod-net = { path = "../../mods/mod-net" }
+bytes = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }

@@ -1,0 +1,17 @@
+[package]
+name = "mod-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skidact-wire.workspace = true
+skidact-auth.workspace = true
+skidact-bus.workspace = true
+bytes.workspace = true
+zeroize.workspace = true
+tokio.workspace = true
+iroh.workspace = true
+
+[lints]
+workspace = true
