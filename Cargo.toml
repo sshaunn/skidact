@@ -7,6 +7,7 @@ members = [
     "crates/skidact-ipc",
     "crates/skidact-cli",
     "mods/mod-net",
+    "mods/mod-rpc",
 ]
 exclude = ["labs"]
 

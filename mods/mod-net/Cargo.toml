@@ -4,14 +4,28 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["cli"]
+cli = ["dep:skidact-ipc"]
+
+[[bin]]
+name = "skidact-bridge"
+path = "src/bin/skidact_bridge.rs"
+required-features = ["cli"]
+
 [dependencies]
 skidact-wire.workspace = true
 skidact-auth.workspace = true
 skidact-bus.workspace = true
+skidact-ipc = { workspace = true, optional = true }
 bytes.workspace = true
 zeroize.workspace = true
 tokio.workspace = true
 iroh.workspace = true
+
+[dev-dependencies]
+mod-rpc = { path = "../mod-rpc" }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
