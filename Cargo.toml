@@ -1,11 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/skidact-wire",
     "crates/skidact-auth",
-    "crates/skidact-bus",
     "mods/mod-net",
-    "mods/mod-rpc",
     "mods/mod-mcp",
     "bins/skidact-gate",
 ]
@@ -17,11 +14,8 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-skidact-wire = { path = "crates/skidact-wire" }
 skidact-auth = { path = "crates/skidact-auth" }
-skidact-bus = { path = "crates/skidact-bus" }
 mod-net = { path = "mods/mod-net" }
-mod-rpc = { path = "mods/mod-rpc" }
 mod-mcp = { path = "mods/mod-mcp" }
 
 ed25519-dalek = { version = "2", default-features = false, features = ["rand_core", "zeroize", "fast"] }

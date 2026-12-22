@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-skidact-wire.workspace = true
 skidact-auth.workspace = true
 ed25519-dalek.workspace = true
 serde.workspace = true
@@ -16,8 +15,6 @@ ryu.workspace = true
 tokio = { workspace = true, features = ["io-std", "sync", "time"] }
 
 [dev-dependencies]
-skidact-bus.workspace = true
-mod-rpc.workspace = true
 bytes.workspace = true
 proptest.workspace = true
 tempfile = "3"

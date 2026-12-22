@@ -1,7 +1,6 @@
 use ed25519_dalek::{Signature, VerifyingKey};
-use skidact_wire::{topic_matches, validate_pattern};
 
-use crate::{AuthError, NodeKeypair, RevocationSet};
+use crate::{topic_matches, validate_pattern, AuthError, NodeKeypair, RevocationSet};
 
 pub const TICKET_MAGIC: [u8; 4] = *b"SKTK";
 pub const TICKET_VERSION: u8 = 1;

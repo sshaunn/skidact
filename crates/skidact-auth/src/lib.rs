@@ -5,6 +5,7 @@ mod fs_unix;
 mod keypair;
 mod revocation;
 mod ticket;
+mod topic;
 
 use core::fmt;
 
@@ -19,6 +20,7 @@ pub use ticket::{
     decode_hex, encode_hex, UnverifiedTicket, VerifiedTicket, VerifyPolicy, FLAG_ONE_TIME,
     MAX_PATTERNS, MAX_TICKET_BYTES, TICKET_MAGIC, TICKET_VERSION,
 };
+pub use topic::{topic_matches, validate_pattern, validate_topic_name, MAX_TOPIC_LEN};
 
 /// Authentication, ticket, and key-storage errors.
 #[derive(Debug, Clone, PartialEq, Eq)]

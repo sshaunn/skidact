@@ -1,24 +1,17 @@
 pub mod ax;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use mod_mcp::{
     ApprovalVerifier, BoxFuture, CapabilityLeaseWal, ExecutionReceiptLog, McpHost, McpHostConfig,
     RemoteMcpBackend, RpcTransport, ToolContext, ToolDef, ToolHandler, ToolRegistry, ToolRisk,
 };
-use mod_rpc::{peer_reply_topic, spawn_rpc_server_with_ext, RpcClient};
+use mod_net::{PeerLink, PeerSession};
 use serde_json::Value;
 use skidact_auth::{NodeKeypair, RevocationSet};
-use skidact_bus::Bus;
-use tokio::task::JoinHandle;
 
 use crate::ax::{ax_tool_defs, execute_ax_tool, AxBackend, AxError};
-
-pub fn mcp_bridge_topics_for_peer(client_pk: &[u8; 32]) -> Vec<String> {
-    vec!["mcp.req".into(), peer_reply_topic("mcp", client_pk)]
-}
 
 struct AxToolHandler<A: AxBackend> {
     def: ToolDef,
@@ -87,37 +80,29 @@ pub fn build_anyapp_host<A: AxBackend>(
     ))
 }
 
-pub fn spawn_anyapp_host_rpc(
-    bus: &Bus,
-    host: Arc<McpHost>,
-) -> Result<(JoinHandle<()>, JoinHandle<()>), mod_rpc::RpcError> {
-    let h1 = Arc::clone(&host);
-    let srv_mcp = spawn_rpc_server_with_ext(bus, "mcp", 16, move |ext, body| {
-        let h = Arc::clone(&h1);
-        async move { h.handle_mcp_rpc_frame(&ext, &body).await.map(Bytes::from) }
-    })?;
-    let srv_app = spawn_rpc_server_with_ext(bus, "skidact.approval", 8, move |ext, body| {
+pub fn serve_anyapp_session(session: &PeerSession, host: Arc<McpHost>) {
+    session.serve(move |origin, _vt, svc, body| {
         let h = Arc::clone(&host);
         async move {
-            h.handle_approval_rpc_frame(&ext, &body)
-                .await
-                .map(Bytes::from)
+            match svc.as_str() {
+                "mcp" => h.handle_mcp_rpc(origin, &body).await.map(Bytes::from),
+                "skidact.approval" => h.handle_approval_rpc(origin, &body).await.map(Bytes::from),
+                _ => Err("unknown service".into()),
+            }
         }
-    })?;
-    Ok((srv_mcp, srv_app))
+    });
 }
 
-pub struct RpcClientTransport {
-    client: RpcClient,
-    timeout: Duration,
+pub struct LinkRpcTransport {
+    link: Arc<PeerLink>,
 }
 
-impl RpcTransport for RpcClientTransport {
+impl RpcTransport for LinkRpcTransport {
     fn roundtrip(&self, payload: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, String>> {
-        let req = payload.to_vec();
+        let req = Bytes::copy_from_slice(payload);
         Box::pin(async move {
-            self.client
-                .call(&req, self.timeout)
+            self.link
+                .call("mcp", req)
                 .await
                 .map(|b| b.to_vec())
                 .map_err(|e| e.to_string())
@@ -125,14 +110,6 @@ impl RpcTransport for RpcClientTransport {
     }
 }
 
-pub fn new_remote_mcp_backend(
-    bus: &Bus,
-    local_pk: [u8; 32],
-    timeout: Duration,
-) -> Result<RemoteMcpBackend<RpcClientTransport>, mod_rpc::RpcError> {
-    let client = RpcClient::new_for_peer(bus, "mcp", local_pk, 32)?;
-    Ok(RemoteMcpBackend::new(RpcClientTransport {
-        client,
-        timeout,
-    }))
+pub fn new_remote_mcp_backend(link: Arc<PeerLink>) -> RemoteMcpBackend<LinkRpcTransport> {
+    RemoteMcpBackend::new(LinkRpcTransport { link })
 }

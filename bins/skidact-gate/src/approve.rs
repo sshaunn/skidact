@@ -1,13 +1,15 @@
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use mod_mcp::{
     action_digest, action_topic, canonicalize_jcs, lease_digest, lease_topic,
     parse_strict_jcs_json, schema_hash, ApprovalDecision, ApprovalInspect, ApprovalRpcReq,
     ApprovalRpcRes,
 };
-use mod_rpc::RpcClient;
+use mod_net::PeerLink;
 use serde_json::json;
 use skidact_auth::{
     decode_hex, encode_hex, random_ticket_id, NodeId, NodeKeypair, UnverifiedTicket, FLAG_ONE_TIME,
@@ -18,20 +20,19 @@ use tokio::process::Command;
 const AUTH_HOOK_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ApprovalClient {
-    rpc: RpcClient,
-    timeout: Duration,
+    link: Arc<PeerLink>,
 }
 
 impl ApprovalClient {
-    pub fn new(rpc: RpcClient, timeout: Duration) -> Self {
-        Self { rpc, timeout }
+    pub fn new(link: Arc<PeerLink>) -> Self {
+        Self { link }
     }
 
     async fn roundtrip(&self, req: &ApprovalRpcReq) -> Result<ApprovalRpcRes, String> {
         let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
         let raw = self
-            .rpc
-            .call(&payload, self.timeout)
+            .link
+            .call("skidact.approval", Bytes::from(payload))
             .await
             .map_err(|e| e.to_string())?;
         serde_json::from_slice(&raw).map_err(|e| e.to_string())

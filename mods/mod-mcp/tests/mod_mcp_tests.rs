@@ -21,11 +21,11 @@ use mod_mcp::{
     PendingApproval, PendingApprovalStore, RESERVED_EXECUTE_TOOL,
 };
 use serde_json::{json, Value};
+use skidact_auth::validate_topic_name;
 use skidact_auth::{
     encode_hex, random_ticket_id, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
     FLAG_ONE_TIME,
 };
-use skidact_wire::{encode_origin_tlv, validate_topic_name, ORIGIN_TLV_LEN};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -299,15 +299,6 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
             Some(Arc::clone(&notifier) as Arc<dyn ApprovalNotifier>),
         ));
 
-        // Reject missing/duplicate origin TLV on remote RPC
-        assert!(host.handle_mcp_rpc_frame(&[], b"{}").await.is_err());
-        let mut dup_ext = [0u8; 68];
-        let mut one = [0u8; 34];
-        encode_origin_tlv(&client_kp.id().0, &mut one);
-        dup_ext[..34].copy_from_slice(&one);
-        dup_ext[34..].copy_from_slice(&one);
-        assert!(host.handle_mcp_rpc_frame(&dup_ext, b"{}").await.is_err());
-
         // LocalMcpBackend through stdio server!
         let local_backend = Arc::new(LocalMcpBackend::new(Arc::clone(&host), client_kp.id()));
         let (c_in, s_in) = tokio::io::duplex(512 * 1024);
@@ -367,12 +358,10 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
         let aid = ptxt["approval_id"].as_str().unwrap().to_string();
         let topic = ptxt["action_topic"].as_str().unwrap().to_string();
 
-        // Non-approver rejected on handle_approval_rpc_frame
-        let mut bad_ext = [0u8; 34];
-        encode_origin_tlv(&client_kp.id().0, &mut bad_ext);
+        // Non-approver rejected on handle_approval_rpc
         let unauth_app: ApprovalRpcRes = serde_json::from_slice(
             &host
-                .handle_approval_rpc_frame(&bad_ext, br#"{"op":"list_pending"}"#)
+                .handle_approval_rpc(client_kp.id(), br#"{"op":"list_pending"}"#)
                 .await
                 .unwrap(),
         )
@@ -380,15 +369,13 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
         assert!(matches!(unauth_app, ApprovalRpcRes::Err { .. }));
 
         // Approver inspects & signs FLAG_ONE_TIME ticket
-        let mut app_ext = [0u8; 34];
-        encode_origin_tlv(&approver_kp.id().0, &mut app_ext);
         let ins_req = serde_json::to_vec(&ApprovalRpcReq::Inspect {
             approval_id: aid.clone(),
         })
         .unwrap();
         let ApprovalRpcRes::Inspect { item } = serde_json::from_slice(
             &host
-                .handle_approval_rpc_frame(&app_ext, &ins_req)
+                .handle_approval_rpc(approver_kp.id(), &ins_req)
                 .await
                 .unwrap(),
         )
@@ -419,7 +406,7 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
         assert!(matches!(
             serde_json::from_slice::<ApprovalRpcRes>(
                 &host
-                    .handle_approval_rpc_frame(&app_ext, &dec_req)
+                    .handle_approval_rpc(approver_kp.id(), &dec_req)
                     .await
                     .unwrap()
             )
@@ -497,7 +484,7 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
         // Check PendingApprovalStore & verify_receipt_chain
         let _ = PendingApprovalStore::new(4);
         let _ = BTreeMap::<String, PendingApproval>::new();
-        let _ = ORIGIN_TLV_LEN;
+        let _ = 0usize;
         let rec_raw = std::fs::read_to_string(tmp.path().join("rec.jsonl")).unwrap();
         assert_eq!(verify_receipt_chain(&rec_raw, &host_kp.id().0).unwrap(), 2);
     });
@@ -638,14 +625,8 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
             None,
         ));
 
-        // Missing origin TLV rejected
-        let list_frame = serde_json::to_vec(&McpRpcReq::ListTools).unwrap();
-        assert!(host.handle_mcp_rpc_frame(&[], &list_frame).await.is_err());
-
-        let mut cli_ext = [0u8; ORIGIN_TLV_LEN as usize];
-        encode_origin_tlv(&client_kp.id().0, &mut cli_ext);
-        let mut app_ext = [0u8; ORIGIN_TLV_LEN as usize];
-        encode_origin_tlv(&approver_kp.id().0, &mut app_ext);
+        let cli_id = client_kp.id();
+        let app_id = approver_kp.id();
 
         // Unknown tool rejected
         let unk_frame = serde_json::to_vec(&McpRpcReq::Call {
@@ -656,7 +637,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         })
         .unwrap();
         let unk_res: McpRpcRes =
-            serde_json::from_slice(&host.handle_mcp_rpc_frame(&cli_ext, &unk_frame).await.unwrap()).unwrap();
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &unk_frame).await.unwrap()).unwrap();
         assert!(matches!(unk_res, McpRpcRes::Err { .. }));
 
         // Poll -> Deny -> Poll(Denied)
@@ -668,7 +649,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         })
         .unwrap();
         let McpRpcRes::PendingApproval { challenge } =
-            serde_json::from_slice(&host.handle_mcp_rpc_frame(&cli_ext, &mut_frame).await.unwrap()).unwrap()
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &mut_frame).await.unwrap()).unwrap()
         else {
             panic!("expected pending");
         };
@@ -677,12 +658,12 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         })
         .unwrap();
         let p1: McpRpcRes =
-            serde_json::from_slice(&host.handle_mcp_rpc_frame(&cli_ext, &poll_raw).await.unwrap()).unwrap();
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &poll_raw).await.unwrap()).unwrap();
         assert!(matches!(p1, McpRpcRes::Poll { state: mod_mcp::ApprovalPollState::Pending }));
 
         let list_app = serde_json::to_vec(&ApprovalRpcReq::ListPending).unwrap();
         let ApprovalRpcRes::PendingList { items } =
-            serde_json::from_slice(&host.handle_approval_rpc_frame(&app_ext, &list_app).await.unwrap()).unwrap()
+            serde_json::from_slice(&host.handle_approval_rpc(app_id, &list_app).await.unwrap()).unwrap()
         else {
             panic!("expected list");
         };
@@ -694,14 +675,14 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         })
         .unwrap();
         let _: ApprovalRpcRes =
-            serde_json::from_slice(&host.handle_approval_rpc_frame(&app_ext, &deny_raw).await.unwrap()).unwrap();
+            serde_json::from_slice(&host.handle_approval_rpc(app_id, &deny_raw).await.unwrap()).unwrap();
         let p2: McpRpcRes =
-            serde_json::from_slice(&host.handle_mcp_rpc_frame(&cli_ext, &poll_raw).await.unwrap()).unwrap();
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &poll_raw).await.unwrap()).unwrap();
         assert!(matches!(p2, McpRpcRes::Poll { state: mod_mcp::ApprovalPollState::Denied }));
 
         // Unapproved ExecuteApproved -> Err
         let McpRpcRes::PendingApproval { challenge: ch2 } =
-            serde_json::from_slice(&host.handle_mcp_rpc_frame(&cli_ext, &mut_frame).await.unwrap()).unwrap()
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &mut_frame).await.unwrap()).unwrap()
         else {
             panic!("expected pending 2");
         };
@@ -713,7 +694,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         .unwrap();
         let exec_unapp_res: McpRpcRes = serde_json::from_slice(
             &host
-                .handle_mcp_rpc_frame(&cli_ext, &exec_unapproved)
+                .handle_mcp_rpc(cli_id, &exec_unapproved)
                 .await
                 .unwrap(),
         )
@@ -727,7 +708,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         .unwrap();
         let bad_insp_res: ApprovalRpcRes = serde_json::from_slice(
             &host
-                .handle_approval_rpc_frame(&app_ext, &bad_insp)
+                .handle_approval_rpc(app_id, &bad_insp)
                 .await
                 .unwrap(),
         )
@@ -744,7 +725,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         .unwrap();
         let McpRpcRes::PendingApproval { challenge: ch3 } = serde_json::from_slice(
             &host
-                .handle_mcp_rpc_frame(&cli_ext, &lease_call)
+                .handle_mcp_rpc(cli_id, &lease_call)
                 .await
                 .unwrap(),
         )
@@ -757,7 +738,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         .unwrap();
         let ApprovalRpcRes::Inspect { item: item3 } = serde_json::from_slice(
             &host
-                .handle_approval_rpc_frame(&app_ext, &insp3_raw)
+                .handle_approval_rpc(app_id, &insp3_raw)
                 .await
                 .unwrap(),
         )
@@ -798,7 +779,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         .unwrap();
         let ApprovalRpcRes::DecisionAccepted = serde_json::from_slice(
             &host
-                .handle_approval_rpc_frame(&app_ext, &sub3_raw)
+                .handle_approval_rpc(app_id, &sub3_raw)
                 .await
                 .unwrap(),
         )
@@ -814,7 +795,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
             ..
         } = serde_json::from_slice(
             &host
-                .handle_mcp_rpc_frame(&cli_ext, &exec3_raw)
+                .handle_mcp_rpc(cli_id, &exec3_raw)
                 .await
                 .unwrap(),
         )
@@ -828,7 +809,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         .unwrap();
         let p3: McpRpcRes = serde_json::from_slice(
             &host
-                .handle_mcp_rpc_frame(&cli_ext, &poll3_raw)
+                .handle_mcp_rpc(cli_id, &poll3_raw)
                 .await
                 .unwrap(),
         )
@@ -844,7 +825,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         .unwrap();
         let use2_res: McpRpcRes = serde_json::from_slice(
             &host
-                .handle_mcp_rpc_frame(&cli_ext, &use2_raw)
+                .handle_mcp_rpc(cli_id, &use2_raw)
                 .await
                 .unwrap(),
         )
@@ -860,7 +841,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         .unwrap();
         let use3_res: McpRpcRes = serde_json::from_slice(
             &host
-                .handle_mcp_rpc_frame(&cli_ext, &use3_raw)
+                .handle_mcp_rpc(cli_id, &use3_raw)
                 .await
                 .unwrap(),
         )
@@ -929,10 +910,8 @@ fn regression_70_sequential_mutating_calls_no_deadlock() {
         receipts,
         None,
     );
-    let mut cli_ext = [0u8; 34];
-    encode_origin_tlv(&client_kp.id().0, &mut cli_ext);
-    let mut app_ext = [0u8; 34];
-    encode_origin_tlv(&approver_kp.id().0, &mut app_ext);
+    let cli_id = client_kp.id();
+    let app_id = approver_kp.id();
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -948,13 +927,10 @@ fn regression_70_sequential_mutating_calls_no_deadlock() {
                 requested_lease_uses: None,
             })
             .unwrap();
-            let mod_mcp::McpRpcRes::PendingApproval { challenge } = serde_json::from_slice(
-                &host
-                    .handle_mcp_rpc_frame(&cli_ext, &call_raw)
-                    .await
-                    .unwrap(),
-            )
-            .unwrap() else {
+            let mod_mcp::McpRpcRes::PendingApproval { challenge } =
+                serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &call_raw).await.unwrap())
+                    .unwrap()
+            else {
                 panic!("expected pending at {i}");
             };
             let tik = UnverifiedTicket::issue(
@@ -975,26 +951,20 @@ fn regression_70_sequential_mutating_calls_no_deadlock() {
                 },
             })
             .unwrap();
-            let mod_mcp::ApprovalRpcRes::DecisionAccepted = serde_json::from_slice(
-                &host
-                    .handle_approval_rpc_frame(&app_ext, &sub_raw)
-                    .await
-                    .unwrap(),
-            )
-            .unwrap() else {
+            let mod_mcp::ApprovalRpcRes::DecisionAccepted =
+                serde_json::from_slice(&host.handle_approval_rpc(app_id, &sub_raw).await.unwrap())
+                    .unwrap()
+            else {
                 panic!("expected decision accepted at {i}");
             };
             let exec_raw = serde_json::to_vec(&mod_mcp::McpRpcReq::ExecuteApproved {
                 approval_id: challenge.approval_id,
             })
             .unwrap();
-            let mod_mcp::McpRpcRes::Ok { .. } = serde_json::from_slice(
-                &host
-                    .handle_mcp_rpc_frame(&cli_ext, &exec_raw)
-                    .await
-                    .unwrap(),
-            )
-            .unwrap() else {
+            let mod_mcp::McpRpcRes::Ok { .. } =
+                serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &exec_raw).await.unwrap())
+                    .unwrap()
+            else {
                 panic!("expected ok at {i}");
             };
         }
@@ -1173,10 +1143,8 @@ fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_
         receipts,
         None,
     ));
-    let mut cli_ext = [0u8; 34];
-    encode_origin_tlv(&client_kp.id().0, &mut cli_ext);
-    let mut app_ext = [0u8; 34];
-    encode_origin_tlv(&approver_kp.id().0, &mut app_ext);
+    let cli_id = client_kp.id();
+    let app_id = approver_kp.id();
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1191,13 +1159,9 @@ fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_
             requested_lease_uses: None,
         })
         .unwrap();
-        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_exp } = serde_json::from_slice(
-            &host
-                .handle_mcp_rpc_frame(&cli_ext, &call_raw)
-                .await
-                .unwrap(),
-        )
-        .unwrap() else {
+        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_exp } =
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &call_raw).await.unwrap()).unwrap()
+        else {
             panic!("expected pending");
         };
         let (tx, mut rx) = tokio::sync::watch::channel(false);
@@ -1207,13 +1171,8 @@ fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_
             approval_id: ch_exp.approval_id,
         })
         .unwrap();
-        let poll_res: mod_mcp::McpRpcRes = serde_json::from_slice(
-            &host
-                .handle_mcp_rpc_frame(&cli_ext, &poll_raw)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let poll_res: mod_mcp::McpRpcRes =
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &poll_raw).await.unwrap()).unwrap();
         assert!(
             matches!(
                 poll_res,
@@ -1225,13 +1184,9 @@ fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_
         );
 
         // 4. Post-burn execute failure MUST free the Executing slot
-        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_fail } = serde_json::from_slice(
-            &host
-                .handle_mcp_rpc_frame(&cli_ext, &call_raw)
-                .await
-                .unwrap(),
-        )
-        .unwrap() else {
+        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_fail } =
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &call_raw).await.unwrap()).unwrap()
+        else {
             panic!("expected pending 2");
         };
         let now = now_s();
@@ -1253,31 +1208,23 @@ fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_
             },
         })
         .unwrap();
-        let ApprovalRpcRes::DecisionAccepted = serde_json::from_slice(
-            &host
-                .handle_approval_rpc_frame(&app_ext, &sub_raw)
-                .await
-                .unwrap(),
-        )
-        .unwrap() else {
+        let ApprovalRpcRes::DecisionAccepted =
+            serde_json::from_slice(&host.handle_approval_rpc(app_id, &sub_raw).await.unwrap())
+                .unwrap()
+        else {
             panic!("expected accepted");
         };
         let exec_raw = serde_json::to_vec(&mod_mcp::McpRpcReq::ExecuteApproved {
             approval_id: ch_fail.approval_id.clone(),
         })
         .unwrap();
-        let exec_res: mod_mcp::McpRpcRes = serde_json::from_slice(
-            &host
-                .handle_mcp_rpc_frame(&cli_ext, &exec_raw)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let exec_res: mod_mcp::McpRpcRes =
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &exec_raw).await.unwrap()).unwrap();
         assert!(matches!(exec_res, mod_mcp::McpRpcRes::Err { .. }));
         let poll_after: mod_mcp::McpRpcRes = serde_json::from_slice(
             &host
-                .handle_mcp_rpc_frame(
-                    &cli_ext,
+                .handle_mcp_rpc(
+                    cli_id,
                     &serde_json::to_vec(&mod_mcp::McpRpcReq::PollApproval {
                         approval_id: ch_fail.approval_id,
                     })
@@ -1300,13 +1247,10 @@ fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_
             requested_lease_uses: Some(2),
         })
         .unwrap();
-        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_l } = serde_json::from_slice(
-            &host
-                .handle_mcp_rpc_frame(&cli_ext, &lease_call)
-                .await
-                .unwrap(),
-        )
-        .unwrap() else {
+        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_l } =
+            serde_json::from_slice(&host.handle_mcp_rpc(cli_id, &lease_call).await.unwrap())
+                .unwrap()
+        else {
             panic!("expected pending lease");
         };
         let ltopic = ch_l.lease_topic.unwrap();
@@ -1330,13 +1274,10 @@ fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_
             },
         })
         .unwrap();
-        let ApprovalRpcRes::DecisionAccepted = serde_json::from_slice(
-            &host
-                .handle_approval_rpc_frame(&app_ext, &sub_l)
-                .await
-                .unwrap(),
-        )
-        .unwrap() else {
+        let ApprovalRpcRes::DecisionAccepted =
+            serde_json::from_slice(&host.handle_approval_rpc(app_id, &sub_l).await.unwrap())
+                .unwrap()
+        else {
             panic!("expected lease decision");
         };
         let mod_mcp::McpRpcRes::Ok {
@@ -1344,8 +1285,8 @@ fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_
             ..
         } = serde_json::from_slice(
             &host
-                .handle_mcp_rpc_frame(
-                    &cli_ext,
+                .handle_mcp_rpc(
+                    cli_id,
                     &serde_json::to_vec(&mod_mcp::McpRpcReq::ExecuteApproved {
                         approval_id: ch_l.approval_id,
                     })

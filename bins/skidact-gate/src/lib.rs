@@ -1,5 +1,5 @@
 //! Foreground composition CLI (`expose`, `approve`, `verify-receipts`, `keygen`)
-//! wiring `mod-net`, `mod-rpc`, and `mod-mcp` with zero lateral module coupling.
+//! wiring `mod-net` and `mod-mcp` with zero lateral module coupling.
 
 pub mod approve;
 pub mod expose;

@@ -2,12 +2,13 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use iroh::EndpointAddr;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::{DisconnectReason, Invite, NetError, NetNode, PeerBridge};
+use crate::{DisconnectReason, Invite, NetError, NetNode, PeerSession, RpcCallError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackoffPolicy {
@@ -48,6 +49,7 @@ pub enum LinkState {
 /// Supervised auto-reconnecting peer link with fail-closed termination on auth/revocation errors.
 pub struct PeerLink {
     state_rx: watch::Receiver<LinkState>,
+    session_rx: watch::Receiver<Option<Arc<PeerSession>>>,
     shutdown_tx: watch::Sender<bool>,
     task: JoinHandle<LinkStopReason>,
 }
@@ -61,7 +63,7 @@ async fn wait_backoff_or_cancel(delay: Duration, rx: &mut watch::Receiver<bool>)
 
 #[doc(hidden)]
 pub enum SessionOutcome {
-    Bridge(PeerBridge),
+    Session(PeerSession),
     Failed(NetError),
 }
 
@@ -76,7 +78,7 @@ impl PeerLink {
             let (n, a, t) = (Arc::clone(&node), addr.clone(), local_ticket.clone());
             async move {
                 match n.connect_peer(a, t).await {
-                    Ok(b) => SessionOutcome::Bridge(b),
+                    Ok(s) => SessionOutcome::Session(s),
                     Err(e) => SessionOutcome::Failed(e),
                 }
             }
@@ -94,6 +96,7 @@ impl PeerLink {
         Fut: Future<Output = SessionOutcome> + Send,
     {
         let (state_tx, state_rx) = watch::channel(LinkState::Connecting { attempt: 1 });
+        let (session_tx, session_rx) = watch::channel(None);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let task = tokio::spawn(async move {
@@ -112,22 +115,26 @@ impl PeerLink {
                 };
 
                 let retry_err = match outcome {
-                    SessionOutcome::Bridge(mut bridge) => {
+                    SessionOutcome::Session(session) => {
+                        let session = Arc::new(session);
                         let connected_at = Instant::now();
+                        let _ = session_tx.send(Some(Arc::clone(&session)));
                         let _ = state_tx.send(LinkState::Connected);
                         let reason = tokio::select! {
                             biased;
                             _ = shutdown_rx.changed() => {
-                                bridge.shutdown().await;
+                                let _ = session_tx.send(None);
+                                session.conn().close(0u32.into(), b"shutdown");
                                 break LinkStopReason::Shutdown;
                             }
-                            why = bridge.wait_closed() => why,
+                            why = session.wait_closed() => why,
                         };
+                        let _ = session_tx.send(None);
                         if connected_at.elapsed() >= policy.healthy_reset {
                             attempt = 0;
                         }
                         match reason {
-                            DisconnectReason::Closed | DisconnectReason::WriteStall => true,
+                            DisconnectReason::Closed => true,
                             DisconnectReason::Revoked => break LinkStopReason::Revoked,
                             DisconnectReason::Expired => break LinkStopReason::Expired,
                             DisconnectReason::ProtocolViolation => break LinkStopReason::Terminal,
@@ -152,12 +159,14 @@ impl PeerLink {
                     break LinkStopReason::Shutdown;
                 }
             };
+            let _ = session_tx.send(None);
             let _ = state_tx.send(LinkState::Stopped(stop));
             stop
         });
 
         Self {
             state_rx,
+            session_rx,
             shutdown_tx,
             task,
         }
@@ -171,7 +180,19 @@ impl PeerLink {
         self.state_rx.clone()
     }
 
-    pub async fn connect_invite(
+    pub fn session(&self) -> Option<Arc<PeerSession>> {
+        self.session_rx.borrow().clone()
+    }
+
+    /// Sends one RPC over the active session; NEVER auto-retries after write starts.
+    pub async fn call(&self, service: &str, payload: Bytes) -> Result<Bytes, RpcCallError> {
+        let Some(sess) = self.session() else {
+            return Err(RpcCallError::NotSent("link not connected".into()));
+        };
+        sess.call(service, payload).await
+    }
+
+    pub async fn dial_invite(
         node: Arc<NetNode>,
         invite: &Invite,
         policy: BackoffPolicy,

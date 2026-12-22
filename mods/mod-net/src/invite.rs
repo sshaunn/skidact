@@ -5,8 +5,35 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::{EndpointAddr, PublicKey, RelayUrl, TransportAddr};
 use skidact_auth::UnverifiedTicket;
 
-use crate::wire_ext::Reader;
 use crate::{sanitize_addr, NetError};
+
+struct Reader<'a>(&'a [u8]);
+impl<'a> Reader<'a> {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    fn take(&mut self, n: usize, msg: &'static str) -> Result<&'a [u8], NetError> {
+        let (h, t) = self
+            .0
+            .split_at_checked(n)
+            .ok_or_else(|| NetError::Protocol(msg.into()))?;
+        self.0 = t;
+        Ok(h)
+    }
+    fn u8(&mut self, msg: &'static str) -> Result<u8, NetError> {
+        self.take(1, msg)?
+            .first()
+            .copied()
+            .ok_or_else(|| NetError::Protocol(msg.into()))
+    }
+    fn u16(&mut self, msg: &'static str) -> Result<u16, NetError> {
+        let b: [u8; 2] = self
+            .take(2, msg)?
+            .try_into()
+            .map_err(|_| NetError::Protocol(msg.into()))?;
+        Ok(u16::from_le_bytes(b))
+    }
+}
 
 const INVITE_PREFIX: &str = "skinv1_";
 const INVITE_MAGIC: &[u8; 4] = b"SKIN";

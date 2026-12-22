@@ -6,9 +6,7 @@ license.workspace = true
 
 [dependencies]
 skidact-auth.workspace = true
-skidact-bus.workspace = true
 mod-net.workspace = true
-mod-rpc.workspace = true
 mod-mcp.workspace = true
 bytes.workspace = true
 zeroize.workspace = true
