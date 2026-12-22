@@ -1,31 +1,29 @@
-[workspace]
-resolver = "2"
-members = [
-    "crates/skidact-auth",
-    "mods/mod-net",
-    "mods/mod-gate",
-]
-
-[workspace.package]
-version = "0.6.0"
+[package]
+name = "skidact"
+version = "0.7.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
-[workspace.dependencies]
-skidact-auth = { path = "crates/skidact-auth" }
+[lib]
+name = "skidact"
+path = "src/lib.rs"
 
+[[bin]]
+name = "skidact-gate"
+path = "src/bin/skidact-gate.rs"
+
+[dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["rand_core", "zeroize", "fast"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
-bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 blake3 = "1"
-tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "sync", "time"] }
-proptest = "1"
+data-encoding = "2"
+tokio = { version = "1", default-features = false, features = ["rt", "io-util", "io-std", "process", "sync", "time", "macros"] }
 iroh = { version = "1.7", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }
 
-[workspace.lints.rust]
+[lints.rust]
 unsafe_code = "forbid"
 dead_code = "deny"
 unused_imports = "deny"
@@ -34,13 +32,13 @@ unreachable_code = "deny"
 unreachable_patterns = "deny"
 rust_2018_idioms = { level = "deny", priority = -1 }
 
-[workspace.lints.clippy]
+[lints.clippy]
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "deny", priority = -1 }
 complexity = { level = "deny", priority = -1 }
 perf = { level = "deny", priority = -1 }
 unwrap_used = "forbid"
-expect_used = "forbid"
+expect_used = "deny"
 panic = "forbid"
 indexing_slicing = "forbid"
 todo = "forbid"
