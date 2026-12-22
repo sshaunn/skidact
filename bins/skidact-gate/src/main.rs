@@ -12,12 +12,10 @@ use mod_mcp::{
     CapabilityLeaseWal, ExecutionReceiptLog, McpHost, McpHostConfig, RemoteMcpBackend,
     RpcTransport, ToolRegistry,
 };
-use mod_net::{BackoffPolicy, Invite, LinkState, NetConfig, NetNode, PeerLink, TransportMode};
-use mod_rpc::{peer_reply_topic, spawn_rpc_server_with_ext, RpcClient};
+use mod_net::{BackoffPolicy, Invite, NetConfig, NetNode, PeerLink, TransportMode};
 use skidact_auth::{
     load_or_create_keypair, read_secret_file, write_secret_file, NodeId, NodeKeypair, RevocationSet,
 };
-use skidact_bus::{Bus, BusConfig};
 use skidact_gate::approve::{
     run_auth_hook, sign_approval_decision, validate_and_render_inspect, ApprovalClient,
 };
@@ -134,22 +132,14 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         notifier,
     ));
 
-    let bus = Arc::new(Bus::new(BusConfig::default())?);
     let relay = arg_val(args, "--relay");
     let token = match arg_val(args, "--token-file") {
         Some(p) => Some(read_secret_file(Path::new(&p))?.trim().to_string()),
         None => None,
     };
     let relay_urls: Vec<String> = relay.into_iter().collect();
-    let bridge_topics = vec![
-        "mcp.req".into(),
-        peer_reply_topic("mcp", &peer.0),
-        "skidact.approval.req".into(),
-        peer_reply_topic("skidact.approval", &approver.0),
-    ];
     let node = NetNode::bind(
         &kp,
-        Arc::clone(&bus),
         rev,
         NetConfig {
             relay_urls: relay_urls.clone(),
@@ -160,7 +150,7 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 TransportMode::RelayOnly
             },
             allow_peers: vec![peer, approver],
-            bridge_topics,
+            max_per_peer: 4,
             ticket_issuer: Some(kp.id().0),
             ..Default::default()
         },
@@ -170,20 +160,14 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         node.wait_online(Duration::from_secs(5)).await?;
     }
 
-    let client_inv = node.mint_invite(
-        &kp,
-        peer,
-        3600,
-        vec!["mcp.req".into()],
-        vec![peer_reply_topic("mcp", &peer.0)],
-        token.clone(),
-    )?;
+    let client_inv =
+        node.mint_invite(&kp, peer, 3600, vec!["mcp".into()], vec![], token.clone())?;
     let approver_inv = node.mint_invite(
         &kp,
         approver,
         3600,
-        vec!["skidact.approval.req".into()],
-        vec![peer_reply_topic("skidact.approval", &approver.0)],
+        vec!["skidact.approval".into()],
+        vec![],
         token,
     )?;
 
@@ -195,29 +179,29 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     writeln!(std::io::stderr().lock(), "HOST_PK {}", kp.id().to_hex())?;
 
-    let h1 = Arc::clone(&host);
-    let _s1 = spawn_rpc_server_with_ext(&bus, "mcp", 16, move |ext, body| {
-        let h = Arc::clone(&h1);
-        async move { h.handle_mcp_rpc_frame(&ext, &body).await.map(Bytes::from) }
-    })?;
-    let h2 = Arc::clone(&host);
-    let _s2 = spawn_rpc_server_with_ext(&bus, "skidact.approval", 8, move |ext, body| {
-        let h = Arc::clone(&h2);
-        async move {
-            h.handle_approval_rpc_frame(&ext, &body)
-                .await
-                .map(Bytes::from)
-        }
-    })?;
     loop {
-        if let Ok(_br) = node
-            .accept_peer_fresh(
-                &kp,
-                vec!["mcp.*".into(), "skidact.*".into()],
-                vec!["mcp.*".into(), "skidact.*".into()],
-            )
+        if let Ok(mut sess) = node
+            .accept_peer_fresh(&kp, vec!["mcp".into(), "skidact.approval".into()], vec![])
             .await
-        {}
+        {
+            let h = Arc::clone(&host);
+            tokio::spawn(async move {
+                sess.serve(move |origin, _vt, svc, body| {
+                    let h = Arc::clone(&h);
+                    async move {
+                        match svc.as_str() {
+                            "mcp" => h.handle_mcp_rpc(origin, &body).await.map(Bytes::from),
+                            "skidact.approval" => {
+                                h.handle_approval_rpc(origin, &body).await.map(Bytes::from)
+                            }
+                            _ => Err("unknown service".into()),
+                        }
+                    }
+                });
+                let _ = sess.wait_closed().await;
+                sess.shutdown().await;
+            });
+        }
     }
 }
 
@@ -232,12 +216,10 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         return Err("--require-auth-hook set without --auth-hook".into());
     }
 
-    let bus = Arc::new(Bus::new(BusConfig::default())?);
     let relay_urls: Vec<String> = inv.addr.relay_urls().map(ToString::to_string).collect();
     let node = Arc::new(
         NetNode::bind(
             &kp,
-            Arc::clone(&bus),
             Arc::new(RevocationSet::new()),
             NetConfig {
                 relay_urls: relay_urls.clone(),
@@ -248,25 +230,15 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
                     TransportMode::RelayOnly
                 },
                 allow_peers: vec![NodeId(*inv.addr.id.as_bytes())],
-                bridge_topics: vec![
-                    "skidact.approval.req".into(),
-                    peer_reply_topic("skidact.approval", &kp.id().0),
-                ],
                 ticket_issuer: Some(*inv.addr.id.as_bytes()),
                 ..Default::default()
             },
         )
         .await?,
     );
-    let link = PeerLink::connect_invite(Arc::clone(&node), &inv, BackoffPolicy::default()).await?;
-    let mut rx = link.subscribe_state();
-    while *rx.borrow() != LinkState::Connected {
-        rx.changed().await?;
-    }
-    let client = ApprovalClient::new(
-        RpcClient::new_for_peer(&bus, "skidact.approval", kp.id().0, 8)?,
-        Duration::from_secs(5),
-    );
+    let link =
+        Arc::new(PeerLink::dial_invite(Arc::clone(&node), &inv, BackoffPolicy::default()).await?);
+    let client = ApprovalClient::new(Arc::clone(&link));
     let aid = match arg_val(args, "--req-id") {
         Some(id) => id,
         None => {
@@ -295,27 +267,43 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         stdin.read_line(&mut line).await?;
         matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
     };
-    let decision = if approved {
+    let hook_res = if approved {
         if let Some(h) = hook {
-            run_auth_hook(&h, &item.approval_id, &item.tool_name, &topic).await?;
+            run_auth_hook(&h, &item.approval_id, &item.tool_name, &topic).await
+        } else {
+            Ok(())
         }
+    } else {
+        Ok(())
+    };
+    if let Err(e) = hook_res {
+        drop(client);
+        if let Ok(l) = Arc::try_unwrap(link) {
+            let _ = l.shutdown().await;
+        }
+        return Err(e.into());
+    }
+    let decision = if approved {
         sign_approval_decision(&kp, &item, &topic, lease_uses)?
     } else {
         ApprovalDecision::Deny
     };
     client.submit_decision(&aid, decision).await?;
     writeln!(std::io::stdout().lock(), "DECISION_SUBMITTED {}", aid)?;
-    let _ = link.shutdown().await;
+    drop(client);
+    if let Ok(l) = Arc::try_unwrap(link) {
+        let _ = l.shutdown().await;
+    }
     Ok(())
 }
 
-struct GateRpcTransport(RpcClient);
+struct GateRpcTransport(Arc<PeerLink>);
 impl RpcTransport for GateRpcTransport {
     fn roundtrip(&self, payload: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, String>> {
-        let p = payload.to_vec();
+        let p = Bytes::copy_from_slice(payload);
         Box::pin(async move {
             self.0
-                .call(&p, Duration::from_secs(30))
+                .call("mcp", p)
                 .await
                 .map(|b| b.to_vec())
                 .map_err(|e| e.to_string())
@@ -329,12 +317,10 @@ async fn cmd_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let inv = Invite::decode(inv_raw.trim())?;
     let kp = load_or_create_key(&arg_val(args, "--key").ok_or("missing --key")?)?;
 
-    let bus = Arc::new(Bus::new(BusConfig::default())?);
     let relay_urls: Vec<String> = inv.addr.relay_urls().map(ToString::to_string).collect();
     let node = Arc::new(
         NetNode::bind(
             &kp,
-            Arc::clone(&bus),
             Arc::new(RevocationSet::new()),
             NetConfig {
                 relay_urls: relay_urls.clone(),
@@ -345,26 +331,23 @@ async fn cmd_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     TransportMode::RelayOnly
                 },
                 allow_peers: vec![NodeId(*inv.addr.id.as_bytes())],
-                bridge_topics: vec!["mcp.req".into(), peer_reply_topic("mcp", &kp.id().0)],
                 ticket_issuer: Some(*inv.addr.id.as_bytes()),
                 ..Default::default()
             },
         )
         .await?,
     );
-    let link = PeerLink::connect_invite(Arc::clone(&node), &inv, BackoffPolicy::default()).await?;
-    let mut rx = link.subscribe_state();
-    while *rx.borrow() != LinkState::Connected {
-        rx.changed().await?;
-    }
-    let client = RpcClient::new_for_peer(&bus, "mcp", kp.id().0, 8)?;
-    let backend = Arc::new(RemoteMcpBackend::new(GateRpcTransport(client)));
+    let link =
+        Arc::new(PeerLink::dial_invite(Arc::clone(&node), &inv, BackoffPolicy::default()).await?);
+    let backend = Arc::new(RemoteMcpBackend::new(GateRpcTransport(Arc::clone(&link))));
     serve_mcp_stdio(
         tokio::io::BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
         backend,
     )
     .await?;
-    let _ = link.shutdown().await;
+    if let Ok(l) = Arc::try_unwrap(link) {
+        let _ = l.shutdown().await;
+    }
     Ok(())
 }

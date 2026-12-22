@@ -3,7 +3,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use skidact_auth::{encode_hex, NodeId};
-use skidact_wire::parse_origin_tlv;
 
 use crate::approval::{
     ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore, MAX_APPROVAL_TTL_S,
@@ -71,14 +70,7 @@ impl McpHost {
             .map_or(0, |d| d.as_secs())
     }
 
-    fn resolve_origin(ext: &[u8]) -> Result<NodeId, String> {
-        let ext_len = u16::try_from(ext.len()).map_err(|_| "ext too large".to_string())?;
-        let (origin, _) = parse_origin_tlv(ext_len, ext).map_err(|e| format!("{e:?}"))?;
-        origin.map(NodeId).ok_or_else(|| "MissingOrigin".into())
-    }
-
-    pub async fn handle_mcp_rpc_frame(&self, ext: &[u8], body: &[u8]) -> Result<Vec<u8>, String> {
-        let origin = Self::resolve_origin(ext)?;
+    pub async fn handle_mcp_rpc(&self, origin: NodeId, body: &[u8]) -> Result<Vec<u8>, String> {
         let body_str = core::str::from_utf8(body).map_err(|_| "non-utf8 rpc body".to_string())?;
         let val = parse_strict_jcs_json(body_str).map_err(|e| format!("strict json: {e}"))?;
         let req: McpRpcReq =
@@ -87,12 +79,11 @@ impl McpHost {
         serde_json::to_vec(&res).map_err(|e| e.to_string())
     }
 
-    pub async fn handle_approval_rpc_frame(
+    pub async fn handle_approval_rpc(
         &self,
-        ext: &[u8],
+        origin: NodeId,
         body: &[u8],
     ) -> Result<Vec<u8>, String> {
-        let origin = Self::resolve_origin(ext)?;
         if !self.verifier.is_approver(&origin.0) {
             let res = ApprovalRpcRes::Err {
                 message: "AuthDenied: origin is not a registered approver_pk".into(),

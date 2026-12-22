@@ -10,11 +10,9 @@ use mod_mcp::{
     BoxFuture, CapabilityLeaseWal, ExecutionReceiptLog, McpHost, McpHostConfig, RemoteMcpBackend,
     RpcTransport, ToolRegistry, RESERVED_EXECUTE_TOOL,
 };
-use mod_net::{BackoffPolicy, Invite, LinkState, NetConfig, NetNode, PeerLink};
-use mod_rpc::{peer_reply_topic, spawn_rpc_server_with_ext, RpcClient};
+use mod_net::{BackoffPolicy, Invite, NetConfig, NetNode, PeerLink};
 use serde_json::{json, Value};
 use skidact_auth::{random_ticket_id, NodeKeypair, RevocationSet, UnverifiedTicket};
-use skidact_bus::{Bus, BusConfig};
 use skidact_gate::approve::{
     run_auth_hook, sign_approval_decision, validate_and_render_inspect, ApprovalClient,
 };
@@ -23,13 +21,13 @@ use skidact_gate::notify::{format_opaque_payload, HookNotifier};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-struct RpcBridge(RpcClient);
+struct RpcBridge(Arc<PeerLink>);
 impl RpcTransport for RpcBridge {
     fn roundtrip(&self, payload: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, String>> {
-        let p = payload.to_vec();
+        let p = Bytes::copy_from_slice(payload);
         Box::pin(async move {
             self.0
-                .call(&p, Duration::from_secs(5))
+                .call("mcp", p)
                 .await
                 .map(|b| b.to_vec())
                 .map_err(|e| e.to_string())
@@ -208,11 +206,6 @@ for line in sys.stdin:
             NodeKeypair::generate(),
             NodeKeypair::generate(),
         );
-        let (bus_host, bus_cli, bus_app) = (
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-        );
         let rev = Arc::new(RevocationSet::with_wal(tmp.path().join("rev.wal")).unwrap());
         let leases = Arc::new(CapabilityLeaseWal::open(tmp.path().join("lease.wal")).unwrap());
         let rec_path = tmp.path().join("rec.jsonl");
@@ -228,31 +221,12 @@ for line in sys.stdin:
             receipts,
             None,
         ));
-        let h1 = Arc::clone(&host);
-        let srv_mcp = spawn_rpc_server_with_ext(&bus_host, "mcp", 8, move |ext, body| {
-            let h = Arc::clone(&h1);
-            async move { h.handle_mcp_rpc_frame(&ext, &body).await.map(Bytes::from) }
-        })
-        .unwrap();
-        let h2 = Arc::clone(&host);
-        let srv_app = spawn_rpc_server_with_ext(&bus_host, "skidact.approval", 8, move |ext, body| {
-            let h = Arc::clone(&h2);
-            async move { h.handle_approval_rpc_frame(&ext, &body).await.map(Bytes::from) }
-        })
-        .unwrap();
 
         let nh = NetNode::bind(
             &kp_host,
-            Arc::clone(&bus_host),
             rev,
             NetConfig {
                 allow_peers: vec![kp_client.id(), kp_app.id()],
-                bridge_topics: vec![
-                    "mcp.req".into(),
-                    peer_reply_topic("mcp", &kp_client.id().0),
-                    "skidact.approval.req".into(),
-                    peer_reply_topic("skidact.approval", &kp_app.id().0),
-                ],
                 ticket_issuer: Some(kp_host.id().0),
                 ..Default::default()
             },
@@ -262,11 +236,9 @@ for line in sys.stdin:
         let nc = Arc::new(
             NetNode::bind(
                 &kp_client,
-                Arc::clone(&bus_cli),
                 Arc::new(RevocationSet::new()),
                 NetConfig {
                     allow_peers: vec![kp_host.id()],
-                    bridge_topics: vec!["mcp.req".into(), peer_reply_topic("mcp", &kp_client.id().0)],
                     ticket_issuer: Some(kp_host.id().0),
                     ..Default::default()
                 },
@@ -277,14 +249,9 @@ for line in sys.stdin:
         let na = Arc::new(
             NetNode::bind(
                 &kp_app,
-                Arc::clone(&bus_app),
                 Arc::new(RevocationSet::new()),
                 NetConfig {
                     allow_peers: vec![kp_host.id()],
-                    bridge_topics: vec![
-                        "skidact.approval.req".into(),
-                        peer_reply_topic("skidact.approval", &kp_app.id().0),
-                    ],
                     ticket_issuer: Some(kp_host.id().0),
                     ..Default::default()
                 },
@@ -294,67 +261,72 @@ for line in sys.stdin:
         );
 
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let mk_tik = |sub: [u8; 32], pubs: Vec<String>, subs: Vec<String>| {
-            UnverifiedTicket::issue(&kp_host, sub, random_ticket_id(), now, now + 120, 0, pubs, subs).unwrap()
+        let mk_tik = |sub: [u8; 32], pubs: Vec<String>| {
+            UnverifiedTicket::issue(&kp_host, sub, random_ticket_id(), now, now + 120, 0, pubs, vec![]).unwrap()
         };
-        let host_tik = mk_tik(kp_host.id().0, vec!["mcp.*".into(), "skidact.*".into()], vec!["mcp.*".into(), "skidact.*".into()]);
         let cli_inv = Invite {
             addr: nh.loopback_addr(),
-            ticket: mk_tik(kp_client.id().0, vec!["mcp.req".into()], vec![peer_reply_topic("mcp", &kp_client.id().0)]),
+            ticket: mk_tik(kp_client.id().0, vec!["mcp".into()]),
             relay_auth_token: None,
         };
         let app_inv = Invite {
             addr: nh.loopback_addr(),
-            ticket: mk_tik(kp_app.id().0, vec!["skidact.approval.req".into()], vec![peer_reply_topic("skidact.approval", &kp_app.id().0)]),
+            ticket: mk_tik(kp_app.id().0, vec!["skidact.approval".into()]),
             relay_auth_token: None,
         };
 
         let acc_cli = tokio::spawn({
             let kp_h = NodeKeypair::from_bytes(&kp_host.to_bytes());
-            let _ = host_tik;
+            let host_c = Arc::clone(&host);
             async move {
                 let b1 = nh
-                    .accept_peer_fresh(
-                        &kp_h,
-                        vec!["mcp.*".into(), "skidact.*".into()],
-                        vec!["mcp.*".into(), "skidact.*".into()],
-                    )
+                    .accept_peer_fresh(&kp_h, vec!["mcp".into(), "skidact.approval".into()], vec![])
                     .await
                     .unwrap();
+                let h1 = Arc::clone(&host_c);
+                b1.serve(move |origin, _vt, svc, body| {
+                    let h = Arc::clone(&h1);
+                    async move {
+                        match svc.as_str() {
+                            "mcp" => h.handle_mcp_rpc(origin, &body).await.map(Bytes::from),
+                            "skidact.approval" => h.handle_approval_rpc(origin, &body).await.map(Bytes::from),
+                            _ => Err("unknown service".into()),
+                        }
+                    }
+                });
                 let b2 = nh
-                    .accept_peer_fresh(
-                        &kp_h,
-                        vec!["mcp.*".into(), "skidact.*".into()],
-                        vec!["mcp.*".into(), "skidact.*".into()],
-                    )
+                    .accept_peer_fresh(&kp_h, vec!["mcp".into(), "skidact.approval".into()], vec![])
                     .await
                     .unwrap();
+                let h2 = Arc::clone(&host_c);
+                b2.serve(move |origin, _vt, svc, body| {
+                    let h = Arc::clone(&h2);
+                    async move {
+                        match svc.as_str() {
+                            "mcp" => h.handle_mcp_rpc(origin, &body).await.map(Bytes::from),
+                            "skidact.approval" => h.handle_approval_rpc(origin, &body).await.map(Bytes::from),
+                            _ => Err("unknown service".into()),
+                        }
+                    }
+                });
                 (nh, b1, b2)
             }
         });
-        let link_cli =
-            PeerLink::connect_invite(Arc::clone(&nc), &cli_inv, BackoffPolicy::default())
+        let link_cli = Arc::new(
+            PeerLink::dial_invite(Arc::clone(&nc), &cli_inv, BackoffPolicy::default())
                 .await
-                .unwrap();
-        let link_app =
-            PeerLink::connect_invite(Arc::clone(&na), &app_inv, BackoffPolicy::default())
+                .unwrap(),
+        );
+        let link_app = Arc::new(
+            PeerLink::dial_invite(Arc::clone(&na), &app_inv, BackoffPolicy::default())
                 .await
-                .unwrap();
-        let mut rxc = link_cli.subscribe_state();
-        while *rxc.borrow() != LinkState::Connected {
-            rxc.changed().await.unwrap();
-        }
-        let mut rxa = link_app.subscribe_state();
-        while *rxa.borrow() != LinkState::Connected {
-            rxa.changed().await.unwrap();
-        }
-        let (nh, b1, b2) = acc_cli.await.unwrap();
+                .unwrap(),
+        );
+        let (nh, mut b1, mut b2) = acc_cli.await.unwrap();
 
         let (c_in, s_in) = tokio::io::duplex(256 * 1024);
         let (s_out, c_out) = tokio::io::duplex(256 * 1024);
-        let backend = Arc::new(RemoteMcpBackend::new(RpcBridge(
-            RpcClient::new_for_peer(&bus_cli, "mcp", kp_client.id().0, 16).unwrap(),
-        )));
+        let backend = Arc::new(RemoteMcpBackend::new(RpcBridge(Arc::clone(&link_cli))));
         let mcp_task = tokio::spawn(async move {
             let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
         });
@@ -380,10 +352,7 @@ for line in sys.stdin:
         let pj: Value = serde_json::from_str(pend["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         let aid = pj["approval_id"].as_str().unwrap().to_string();
 
-        let app_cli = ApprovalClient::new(
-            RpcClient::new_for_peer(&bus_app, "skidact.approval", kp_app.id().0, 8).unwrap(),
-            Duration::from_secs(5),
-        );
+        let app_cli = ApprovalClient::new(Arc::clone(&link_app));
         let list = app_cli.list_pending().await.unwrap();
         assert_eq!(list.len(), 1);
         let item = app_cli.inspect(&aid).await.unwrap();
@@ -415,11 +384,10 @@ for line in sys.stdin:
         assert_eq!(verify_receipt_chain(&rec_raw, &kp_host.id().0).unwrap(), 2);
 
         drop(w);
+        drop(app_cli);
         let _ = mcp_task.await;
-        srv_mcp.abort();
-        srv_app.abort();
-        let _ = link_cli.shutdown().await;
-        let _ = link_app.shutdown().await;
+        let _ = Arc::try_unwrap(link_cli).ok().unwrap().shutdown().await;
+        let _ = Arc::try_unwrap(link_app).ok().unwrap().shutdown().await;
         b1.shutdown().await;
         b2.shutdown().await;
         nh.close().await;
@@ -648,15 +616,12 @@ for line in sys.stdin:
         let inv_raw = std::fs::read_to_string(&cli_inv_path).unwrap();
         let inv = Invite::decode(inv_raw.trim()).unwrap();
         let kp_cli = skidact_auth::load_keypair(&client_dir).unwrap();
-        let bus = Arc::new(Bus::new(BusConfig::default()).unwrap());
         let node = Arc::new(
             NetNode::bind(
                 &kp_cli,
-                Arc::clone(&bus),
                 Arc::new(RevocationSet::new()),
                 NetConfig {
                     allow_peers: vec![skidact_auth::NodeId(*inv.addr.id.as_bytes())],
-                    bridge_topics: vec!["mcp.req".into(), peer_reply_topic("mcp", &kp_cli.id().0)],
                     ticket_issuer: Some(*inv.addr.id.as_bytes()),
                     ..Default::default()
                 },
@@ -664,15 +629,10 @@ for line in sys.stdin:
             .await
             .unwrap(),
         );
-        let link = PeerLink::connect_invite(Arc::clone(&node), &inv, BackoffPolicy::default())
+        let link = PeerLink::dial_invite(Arc::clone(&node), &inv, BackoffPolicy::default())
             .await
             .unwrap();
-        let mut rx = link.subscribe_state();
-        while *rx.borrow() != LinkState::Connected {
-            rx.changed().await.unwrap();
-        }
 
-        let rpc = RpcClient::new_for_peer(&bus, "mcp", kp_cli.id().0, 8).unwrap();
         let call_bytes = serde_json::to_vec(&McpRpcReq::Call {
             name: "danger_op".into(),
             arguments: json!({ "x": "hello" }),
@@ -681,7 +641,7 @@ for line in sys.stdin:
         })
         .unwrap();
         let res: McpRpcRes =
-            serde_json::from_slice(&rpc.call(&call_bytes, Duration::from_secs(5)).await.unwrap())
+            serde_json::from_slice(&link.call("mcp", Bytes::from(call_bytes)).await.unwrap())
                 .unwrap();
         let McpRpcRes::PendingApproval { challenge } = res else {
             panic!("expected pending approval");
@@ -768,7 +728,7 @@ for line in sys.stdin:
         })
         .unwrap();
         let exec_res: McpRpcRes =
-            serde_json::from_slice(&rpc.call(&exec_bytes, Duration::from_secs(5)).await.unwrap())
+            serde_json::from_slice(&link.call("mcp", Bytes::from(exec_bytes)).await.unwrap())
                 .unwrap();
         assert!(matches!(exec_res, McpRpcRes::Ok { .. }));
 
@@ -780,12 +740,10 @@ for line in sys.stdin:
             requested_lease_uses: None,
         })
         .unwrap();
-        let McpRpcRes::PendingApproval { challenge: ch2 } = serde_json::from_slice(
-            &rpc.call(&call2_bytes, Duration::from_secs(5))
-                .await
-                .unwrap(),
-        )
-        .unwrap() else {
+        let McpRpcRes::PendingApproval { challenge: ch2 } =
+            serde_json::from_slice(&link.call("mcp", Bytes::from(call2_bytes)).await.unwrap())
+                .unwrap()
+        else {
             panic!("expected pending 2");
         };
         let app_inv_s2 = app_inv_path.to_str().unwrap().to_string();
@@ -810,12 +768,9 @@ for line in sys.stdin:
             approval_id: ch2.approval_id,
         })
         .unwrap();
-        let exec2_res: McpRpcRes = serde_json::from_slice(
-            &rpc.call(&exec2_bytes, Duration::from_secs(5))
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let exec2_res: McpRpcRes =
+            serde_json::from_slice(&link.call("mcp", Bytes::from(exec2_bytes)).await.unwrap())
+                .unwrap();
         assert!(matches!(exec2_res, McpRpcRes::Err { .. }));
 
         let _ = link.shutdown().await;

@@ -1637,14 +1637,11 @@ dependencies = [
  "bytes",
  "data-encoding",
  "ed25519-dalek 2.2.0",
- "mod-rpc",
  "proptest",
  "ryu",
  "serde",
  "serde_json",
  "skidact-auth",
- "skidact-bus",
- "skidact-wire",
  "tempfile",
  "tokio",
 ]
@@ -1656,24 +1653,10 @@ dependencies = [
  "bytes",
  "data-encoding",
  "iroh",
- "mod-rpc",
  "proptest",
  "skidact-auth",
- "skidact-bus",
- "skidact-wire",
  "tokio",
  "zeroize",
-]
-
-[[package]]
-name = "mod-rpc"
-version = "0.5.0"
-dependencies = [
- "bytes",
- "rand_core 0.6.4",
- "skidact-bus",
- "skidact-wire",
- "tokio",
 ]
 
 [[package]]
@@ -2733,18 +2716,7 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "proptest",
  "rand_core 0.6.4",
- "skidact-wire",
  "zeroize",
-]
-
-[[package]]
-name = "skidact-bus"
-version = "0.5.0"
-dependencies = [
- "bytes",
- "proptest",
- "skidact-wire",
- "tokio",
 ]
 
 [[package]]
@@ -2754,19 +2726,13 @@ dependencies = [
  "bytes",
  "mod-mcp",
  "mod-net",
- "mod-rpc",
  "proptest",
  "serde_json",
  "skidact-auth",
- "skidact-bus",
  "tempfile",
  "tokio",
  "zeroize",
 ]
-
-[[package]]
-name = "skidact-wire"
-version = "0.5.0"
 
 [[package]]
 name = "slab"

@@ -7,23 +7,19 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use exp_anyapp_mcp::ax::{sanitize_text, AxAction, AxBackend, AxBounds};
-use exp_anyapp_mcp::{
-    build_anyapp_host, mcp_bridge_topics_for_peer, new_remote_mcp_backend, spawn_anyapp_host_rpc,
-};
+use exp_anyapp_mcp::{build_anyapp_host, new_remote_mcp_backend, serve_anyapp_session};
 use mock_ax::MockAxBackend;
 use mod_mcp::jcs::canonicalize_jcs;
 use mod_mcp::{
     serve_mcp_stdio, ApprovalDecision, ApprovalRpcReq, ApprovalRpcRes, LocalMcpBackend,
     RESERVED_EXECUTE_TOOL,
 };
-use mod_net::{BackoffPolicy, Invite, LinkState, NetConfig, NetNode, PeerLink};
+use mod_net::{BackoffPolicy, Invite, NetConfig, NetNode, PeerLink};
 use serde_json::{json, Value};
 use skidact_auth::{
     encode_hex, random_ticket_id, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
     FLAG_ONE_TIME,
 };
-use skidact_bus::{Bus, BusConfig};
-use skidact_wire::encode_origin_tlv;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn now_s() -> u64 {
@@ -98,20 +94,13 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
             NodeKeypair::generate(),
             NodeKeypair::generate(),
         );
-        let (bus_host, bus_cli) = (
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-        );
         let rev_host = Arc::new(RevocationSet::new());
-        let topics = mcp_bridge_topics_for_peer(&kp_client.id().0);
 
         let nh = NetNode::bind(
             &kp_host,
-            Arc::clone(&bus_host),
             Arc::clone(&rev_host),
             NetConfig {
                 allow_peers: vec![kp_client.id()],
-                bridge_topics: topics.clone(),
                 ticket_issuer: Some(kp_host.id().0),
                 ..Default::default()
             },
@@ -121,11 +110,9 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
         let nc = Arc::new(
             NetNode::bind(
                 &kp_client,
-                Arc::clone(&bus_cli),
                 Arc::new(RevocationSet::new()),
                 NetConfig {
                     allow_peers: vec![kp_host.id()],
-                    bridge_topics: topics,
                     ticket_issuer: Some(kp_host.id().0),
                     ..Default::default()
                 },
@@ -134,8 +121,8 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
             .unwrap(),
         );
 
-        let host_ticket = issue(&kp_host, kp_host.id(), 0, vec!["mcp.*"], vec!["mcp.*"]);
-        let sess_ticket = issue(&kp_host, kp_client.id(), 0, vec!["mcp.*"], vec!["mcp.*"]);
+        let host_ticket = issue(&kp_host, kp_host.id(), 0, vec!["mcp"], vec![]);
+        let sess_ticket = issue(&kp_host, kp_client.id(), 0, vec!["mcp"], vec![]);
         let inv = Invite {
             addr: nh.loopback_addr(),
             ticket: sess_ticket,
@@ -147,14 +134,12 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
             let br = nh.accept_peer(host_ticket).await.unwrap();
             (nh, br)
         });
-        let link = PeerLink::connect_invite(Arc::clone(&nc), &inv_dec, BackoffPolicy::default())
-            .await
-            .unwrap();
-        let mut st_rx = link.subscribe_state();
-        while *st_rx.borrow() != LinkState::Connected {
-            st_rx.changed().await.unwrap();
-        }
-        let (nh, bh) = acc.await.unwrap();
+        let link = Arc::new(
+            PeerLink::dial_invite(Arc::clone(&nc), &inv_dec, BackoffPolicy::default())
+                .await
+                .unwrap(),
+        );
+        let (nh, mut bh) = acc.await.unwrap();
 
         let mock_ax = Arc::new(MockAxBackend::new(true, 10));
         let host = build_anyapp_host(
@@ -163,13 +148,11 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
             Arc::clone(&rev_host),
             Arc::clone(&mock_ax),
         );
-        let (srv_mcp, srv_app) = spawn_anyapp_host_rpc(&bus_host, Arc::clone(&host)).unwrap();
+        serve_anyapp_session(&bh, Arc::clone(&host));
 
         let (c_in, s_in) = tokio::io::duplex(512 * 1024);
         let (s_out, c_out) = tokio::io::duplex(512 * 1024);
-        let backend = Arc::new(
-            new_remote_mcp_backend(&bus_cli, kp_client.id().0, Duration::from_secs(3)).unwrap(),
-        );
+        let backend = Arc::new(new_remote_mcp_backend(Arc::clone(&link)));
         let mcp_task = tokio::spawn(async move {
             let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
         });
@@ -253,8 +236,6 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
         let topic = pjson["action_topic"].as_str().unwrap().to_string();
 
         // Approver inspects & signs FLAG_ONE_TIME SKTK
-        let mut app_ext = [0u8; 34];
-        encode_origin_tlv(&kp_app.id().0, &mut app_ext);
         let tik = issue(&kp_app, kp_client.id(), FLAG_ONE_TIME, vec![&topic], vec![]);
         let dec = serde_json::to_vec(&ApprovalRpcReq::SubmitDecision {
             approval_id: aid.clone(),
@@ -265,7 +246,7 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
         .unwrap();
         assert!(matches!(
             serde_json::from_slice::<ApprovalRpcRes>(
-                &host.handle_approval_rpc_frame(&app_ext, &dec).await.unwrap()
+                &host.handle_approval_rpc(kp_app.id(), &dec).await.unwrap()
             )
             .unwrap(),
             ApprovalRpcRes::DecisionAccepted
@@ -317,7 +298,7 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
             },
         })
         .unwrap();
-        let _ = host.handle_approval_rpc_frame(&app_ext, &dec2).await.unwrap();
+        let _ = host.handle_approval_rpc(kp_app.id(), &dec2).await.unwrap();
 
         // Trigger a new snapshot -> wipes old handles -> execute fails PreconditionFailed, ticket NOT burned
         let _ = mock_ax.snapshot(4242, 0, AxBounds::default()).await.unwrap();
@@ -342,9 +323,10 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
 
         drop(w);
         let _ = mcp_task.await;
-        srv_mcp.abort();
-        srv_app.abort();
-        assert_eq!(link.shutdown().await, mod_net::LinkStopReason::Shutdown);
+        assert_eq!(
+            Arc::try_unwrap(link).ok().unwrap().shutdown().await,
+            mod_net::LinkStopReason::Shutdown
+        );
         bh.shutdown().await;
         nh.close().await;
         Arc::try_unwrap(nc).ok().unwrap().close().await;
@@ -492,8 +474,6 @@ fn macos_live_textedit_background_e2e() {
         let aid = pjson["approval_id"].as_str().unwrap().to_string();
         let topic = pjson["action_topic"].as_str().unwrap().to_string();
 
-        let mut app_ext = [0u8; 34];
-        encode_origin_tlv(&kp_app.id().0, &mut app_ext);
         let tik = issue(&kp_app, kp_cli.id(), FLAG_ONE_TIME, vec![&topic], vec![]);
         let dec = serde_json::to_vec(&ApprovalRpcReq::SubmitDecision {
             approval_id: aid.clone(),
@@ -504,7 +484,7 @@ fn macos_live_textedit_background_e2e() {
         .unwrap();
         assert!(matches!(
             serde_json::from_slice::<ApprovalRpcRes>(
-                &host.handle_approval_rpc_frame(&app_ext, &dec).await.unwrap()
+                &host.handle_approval_rpc(kp_app.id(), &dec).await.unwrap()
             )
             .unwrap(),
             ApprovalRpcRes::DecisionAccepted
