@@ -1107,3 +1107,113 @@ fn peer_link_virtual_time_backoff_healthy_reset_and_stop_reasons() {
         assert_eq!(link3.shutdown().await, LinkStopReason::Shutdown);
     });
 }
+
+#[test]
+fn adversarial_ssrf_ipv4_mapped_base64_dup_hello_and_live_min_iat() {
+    let kp_h = NodeKeypair::generate();
+    let kp_c = NodeKeypair::generate();
+    let tik = issue_for(&kp_h, kp_c.id(), 1, 300, 0, vec!["rpc.*"], vec![]);
+
+    // 1. IPv4-mapped IPv6 SSRF bypass MUST be rejected
+    for bad_url in [
+        "https://[::ffff:127.0.0.1]/",
+        "https://[::ffff:169.254.169.254]/",
+    ] {
+        let ep = iroh::EndpointAddr::new(iroh::PublicKey::from_bytes(&kp_h.id().0).unwrap())
+            .with_relay_url(bad_url.parse().unwrap());
+        let inv = Invite {
+            addr: ep,
+            ticket: tik.clone(),
+            relay_auth_token: None,
+        }
+        .encode()
+        .unwrap();
+        assert!(
+            Invite::decode(&inv).is_err(),
+            "SSRF URL accepted: {bad_url}"
+        );
+    }
+
+    // 2. Oversized base64 string rejected
+    let huge = format!("skinv1_{}", "A".repeat(20_000));
+    assert!(Invite::decode(&huge).is_err());
+
+    // 3. Duplicate topic in BridgeHello MUST be rejected
+    let dup_hello = mod_net::wire_ext::BridgeHello {
+        ticket: tik.clone(),
+        topics: vec![
+            (skidact_wire::TopicId(1), 1, "rpc.req".into()),
+            (skidact_wire::TopicId(2), 1, "rpc.req".into()),
+        ],
+    };
+    let raw_hello = mod_net::wire_ext::encode_hello(&dup_hello).unwrap();
+    assert!(mod_net::wire_ext::decode_hello(&raw_hello).is_err());
+
+    // 4. Live bump_min_iat MUST disconnect active peer within 2s
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let bus_a = Arc::new(Bus::new(BusConfig::default()).unwrap());
+        let bus_b = Arc::new(Bus::new(BusConfig::default()).unwrap());
+        let rev_b = Arc::new(RevocationSet::new());
+        let topics = vec!["rpc.req".into()];
+        let na = NetNode::bind(
+            &kp_c,
+            Arc::clone(&bus_a),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![kp_h.id()],
+                bridge_topics: topics.clone(),
+                ticket_issuer: Some(kp_h.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let nb = NetNode::bind(
+            &kp_h,
+            Arc::clone(&bus_b),
+            Arc::clone(&rev_b),
+            NetConfig {
+                allow_peers: vec![kp_c.id()],
+                bridge_topics: topics,
+                ticket_issuer: Some(kp_h.id().0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let tb = issue_for(&kp_h, kp_h.id(), 2, 300, 0, vec!["rpc.*"], vec!["rpc.*"]);
+        let addr_b = nb.loopback_addr();
+        let acc = tokio::spawn(async move {
+            let br = nb.accept_peer(tb).await.unwrap();
+            (nb, br)
+        });
+        let ba = na.connect_peer(addr_b, tik).await.unwrap();
+        let (nb, mut bb) = acc.await.unwrap();
+
+        let future_min_iat = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 1000;
+        rev_b.bump_min_iat(future_min_iat).unwrap();
+        let why = tokio::time::timeout(Duration::from_secs(2), bb.wait_closed())
+            .await
+            .expect("live bump_min_iat did not disconnect peer within 2s");
+        assert_eq!(why, DisconnectReason::Revoked);
+
+        ba.shutdown().await;
+        na.close().await;
+        nb.close().await;
+    });
+}
+
+proptest::proptest! {
+    #[test]
+    fn prop_invite_decode_never_panics(s in ".*") {
+        let _ = Invite::decode(&s);
+    }
+}

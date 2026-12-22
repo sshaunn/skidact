@@ -93,11 +93,23 @@ impl McpHost {
             };
         }
 
+        let burn_now = Self::now_s();
+        if let ApprovalKind::LeaseGrant {
+            lease_exp_unix_s, ..
+        } = kind
+        {
+            if let Err(e) = self.leases.can_mint(lease_exp_unix_s, burn_now) {
+                self.pending
+                    .revert_to_approved(approval_id, ticket_bytes, approver_pk, kind);
+                return McpRpcRes::Err { message: e };
+            }
+        }
+
         let (_pk, vt) = match self.verifier.verify_and_burn(
             &ticket_bytes,
             &item.peer_id,
             &expected_topic,
-            now_s,
+            burn_now,
         ) {
             Ok(v) => v,
             Err(e) => {
@@ -122,16 +134,8 @@ impl McpHost {
                     remaining_uses: max_uses,
                     expires_at_unix_s: lease_exp_unix_s,
                 };
-                if let Err(e) = self.leases.mint(lease, now_s) {
-                    return McpRpcRes::Err { message: e };
-                }
-                if let Err(e) = self.leases.consume(
-                    &lid,
-                    &item.peer_id,
-                    &item.tool_name,
-                    &item.schema_hash,
-                    now_s,
-                ) {
+                if let Err(e) = self.leases.mint_and_consume_first(lease, burn_now) {
+                    self.pending.remove_completed(approval_id);
                     return McpRpcRes::Err { message: e };
                 }
                 Some(lid)
@@ -146,13 +150,11 @@ impl McpHost {
                 Some(vt.ticket_id()),
                 item.args_value,
                 &item.jcs_args,
-                now_s,
+                burn_now,
                 minted_lease_id,
             )
             .await;
-        if matches!(res, McpRpcRes::Ok { .. }) {
-            self.pending.remove_completed(approval_id);
-        }
+        self.pending.remove_completed(approval_id);
         res
     }
 

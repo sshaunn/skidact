@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CHILD_LINE_BYTES: usize = 256 * 1024;
+const MAX_CHILD_DRAIN_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct ChildSandboxConfig {
     pub cmd: Vec<String>,
@@ -202,7 +203,25 @@ async fn read_bounded_child_line(
         }
         let adv = slice.len();
         if buf.len().saturating_add(adv) > MAX_CHILD_LINE_BYTES {
-            return Err("child stdout line exceeded 256 KiB limit".to_string());
+            let mut drained = buf.len().saturating_add(adv);
+            buf.clear();
+            stdout.consume(adv);
+            loop {
+                let s = stdout.fill_buf().await.map_err(|e| e.to_string())?;
+                if s.is_empty() {
+                    return Err("child stdout line exceeded 256 KiB limit".to_string());
+                }
+                if let Some(p) = s.iter().position(|b| *b == b'\n') {
+                    stdout.consume(p + 1);
+                    return Err("child stdout line exceeded 256 KiB limit".to_string());
+                }
+                let a = s.len();
+                drained = drained.saturating_add(a);
+                stdout.consume(a);
+                if drained > MAX_CHILD_DRAIN_BYTES {
+                    return Err("child stdout drain limit exceeded".to_string());
+                }
+            }
         }
         buf.extend_from_slice(slice);
         stdout.consume(adv);
@@ -264,8 +283,10 @@ impl DlpRedactor {
                 }
             }
             Value::Object(map) => {
-                for v in map.values_mut() {
-                    Self::redact_value(v);
+                let orig = std::mem::take(map);
+                for (k, mut v) in orig {
+                    Self::redact_value(&mut v);
+                    map.insert(Self::redact_str(&k), v);
                 }
             }
             _ => {}
@@ -284,6 +305,22 @@ impl DlpRedactor {
                     out.push_str(prefix);
                 }
                 let tail = rest.get(pos..).unwrap_or("");
+                if let Some(after_bearer) = tail.strip_prefix("Bearer ") {
+                    let tok_end = after_bearer
+                        .find(|c: char| {
+                            !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                        })
+                        .unwrap_or(after_bearer.len());
+                    let tok = after_bearer.get(..tok_end).unwrap_or("");
+                    if tok.len() >= 8 {
+                        out.push_str("Bearer [REDACTED_TOKEN]");
+                        rest = after_bearer.get(tok_end..).unwrap_or("");
+                    } else {
+                        out.push_str("Bearer ");
+                        rest = after_bearer;
+                    }
+                    continue;
+                }
                 let tok_end = tail
                     .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
                     .unwrap_or(tail.len());
@@ -294,10 +331,14 @@ impl DlpRedactor {
                     } else {
                         "[REDACTED_TOKEN]"
                     });
+                    rest = tail.get(tok_end..).unwrap_or("");
                 } else {
-                    out.push_str(tok);
+                    let skip = token_prefix_len(tail).max(1).min(tail.len());
+                    if let Some(head) = tail.get(..skip) {
+                        out.push_str(head);
+                    }
+                    rest = tail.get(skip..).unwrap_or("");
                 }
-                rest = tail.get(tok_end..).unwrap_or("");
             } else {
                 out.push_str(rest);
                 break;
@@ -305,6 +346,15 @@ impl DlpRedactor {
         }
         out
     }
+}
+
+fn token_prefix_len(s: &str) -> usize {
+    for p in ["sk-", "ghp_", "AKIA", "eyJ"] {
+        if s.starts_with(p) {
+            return p.len();
+        }
+    }
+    1
 }
 
 fn find_secret_start(s: &str) -> Option<usize> {

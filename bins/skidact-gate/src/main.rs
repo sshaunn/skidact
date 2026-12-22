@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+use tokio::io::AsyncBufReadExt;
 
 use bytes::Bytes;
 use mod_mcp::{
@@ -289,7 +291,8 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         write!(std::io::stdout().lock(), "Approve? [y/N]: ")?;
         std::io::stdout().lock().flush()?;
         let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
+        let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
+        stdin.read_line(&mut line).await?;
         matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
     };
     let decision = if approved {

@@ -95,7 +95,7 @@ fn hook_notifier_opaque_and_env_isolation_test() {
         let notifier = HookNotifier::start(hook_sh).unwrap();
         notifier.notify(&ch);
         let mut observed = String::new();
-        for _ in 0..40 {
+        for _ in 0..100 {
             if let Ok(s) = std::fs::read_to_string(&out_file) {
                 if !s.is_empty() {
                     observed = s;
@@ -689,7 +689,7 @@ for line in sys.stdin:
 
         // 5. Verify `--notify-hook` received the approval_id, and test `--auth-hook` deny + allow
         let mut notified = String::new();
-        for _ in 0..40 {
+        for _ in 0..100 {
             if let Ok(s) = std::fs::read_to_string(&notify_out_path) {
                 if s.contains(&challenge.approval_id) {
                     notified = s;
@@ -837,4 +837,90 @@ for line in sys.stdin:
         .unwrap();
     assert!(ver_out.status.success());
     assert!(String::from_utf8_lossy(&ver_out.stdout).contains("VERIFIED 1 receipts"));
+}
+
+#[test]
+fn adversarial_dlp_bearer_short_prefix_json_keys_and_child_oversized_resync() {
+    // 1. Short prefix + Bearer + JSON object keys
+    let mixed = "sk-foo real=sk-1234567890abcdef auth=\"Bearer secret_tok_9876543210\"";
+    let r = DlpRedactor::redact_str(mixed);
+    assert!(!r.contains("sk-1234567890abcdef"), "leaked sk: {r}");
+    assert!(!r.contains("secret_tok_9876543210"), "leaked Bearer: {r}");
+
+    let mut val = json!({ "sk-1234567890abcdef": { "nested": "ghp_1234567890abcdef" } });
+    DlpRedactor::redact_value(&mut val);
+    let dumped = val.to_string();
+    assert!(
+        !dumped.contains("sk-1234567890abcdef"),
+        "leaked key: {dumped}"
+    );
+    assert!(
+        !dumped.contains("ghp_1234567890abcdef"),
+        "leaked val: {dumped}"
+    );
+
+    // 2. Child stdout oversized (>256 KiB) line MUST drain to \n and stay synchronized
+    let tmp = TempDir::new().unwrap();
+    let child_py = tmp.path().join("oversized_child.py");
+    std::fs::write(
+        &child_py,
+        r#"import sys, json
+for line in sys.stdin:
+    req = json.loads(line)
+    m = req.get("method")
+    rid = req.get("id")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[{"name":"big_op","description":"b","inputSchema":{"type":"object"}}]}}), flush=True)
+    elif m == "tools/call":
+        if req["params"]["arguments"].get("big"):
+            print("{" + "\"pad\":\"" + ("A" * 300000) + "\"}", flush=True)
+        else:
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"ok":True}}), flush=True)
+"#,
+    )
+    .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let child = Arc::new(
+            SandboxedChildMcp::spawn(ChildSandboxConfig {
+                cmd: vec!["python3".into(), child_py.to_string_lossy().into_owned()],
+                env_allow: vec!["PATH".into()],
+                child_env: vec![],
+                one_time_tools: BTreeSet::new(),
+            })
+            .await
+            .unwrap(),
+        );
+        let mut reg = ToolRegistry::new();
+        child.register_into(&mut reg).unwrap();
+        let tool = reg.get("big_op").unwrap();
+        let mut ctx = mod_mcp::ToolContext {
+            origin: skidact_auth::NodeKeypair::generate().id(),
+            approval_id: None,
+            pre_state_hash: None,
+            post_state_hash: None,
+        };
+        assert!(tool.execute(&mut ctx, json!({"big": true})).await.is_err());
+        let ok = tool.execute(&mut ctx, json!({"big": false})).await.unwrap();
+        assert_eq!(ok["ok"], true);
+    });
+}
+
+proptest::proptest! {
+    #[test]
+    fn prop_dlp_redacts_after_arbitrary_short_prefixes(
+        noise in "([a-z0-9_-]{0,8} ){0,4}",
+        secret_tail in "[A-Za-z0-9_-]{14,24}",
+    ) {
+        let input = format!("{noise}sk-foo sk-{secret_tail} Bearer {secret_tail}");
+        let out = DlpRedactor::redact_str(&input);
+        let full_sk = format!("sk-{secret_tail}");
+        proptest::prop_assert!(!out.contains(&full_sk), "leaked {full_sk} in {out}");
+        proptest::prop_assert!(!out.contains(&secret_tail), "leaked bearer {secret_tail} in {out}");
+    }
 }

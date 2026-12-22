@@ -124,6 +124,9 @@ pub fn decode_hello(buf: &[u8]) -> Result<BridgeHello, NetError> {
         if !validate_topic_name(name) {
             return Err(NetError::Protocol("invalid topic".into()));
         }
+        if topics.iter().any(|(_, _, n)| n == name) {
+            return Err(NetError::Protocol("duplicate topic".into()));
+        }
         topics.push((tid, perms, name.to_string()));
     }
     if !r.0.is_empty() {

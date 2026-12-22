@@ -96,6 +96,9 @@ impl Invite {
             .trim()
             .strip_prefix(INVITE_PREFIX)
             .ok_or_else(|| NetError::Protocol("bad invite prefix".into()))?;
+        if b64.len() > MAX_INVITE_BYTES * 4 / 3 + 4 {
+            return Err(NetError::Protocol("invite too large".into()));
+        }
         let bytes = BASE64URL_NOPAD
             .decode(b64.as_bytes())
             .map_err(|_| NetError::Protocol("bad invite base64".into()))?;
@@ -190,19 +193,13 @@ fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
         .unwrap_or(host);
     if let Ok(ip) = unbracketed.parse::<IpAddr>() {
         let forbidden = match ip {
-            IpAddr::V4(v4) => {
-                let [a, b, ..] = v4.octets();
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || (a == 198 && (b == 18 || b == 19))
-            }
+            IpAddr::V4(v4) => is_forbidden_v4(v4),
             IpAddr::V6(v6) => {
                 v6.is_loopback()
                     || v6.is_unspecified()
                     || v6.is_unique_local()
                     || v6.is_unicast_link_local()
+                    || v6.to_ipv4_mapped().is_some_and(is_forbidden_v4)
             }
         };
         if forbidden {
@@ -215,4 +212,14 @@ fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
         return Err(NetError::InvalidRelayUrl);
     }
     Ok(())
+}
+
+fn is_forbidden_v4(v4: Ipv4Addr) -> bool {
+    let [a, b, ..] = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 100 && (64..=127).contains(&b))
 }

@@ -165,7 +165,7 @@ async fn handle_tools_call<B: McpBackend>(backend: &B, id: Value, params: Value)
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return err_val(id, -32602, "missing tool name");
     };
-    let args = params
+    let mut args = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
@@ -194,9 +194,9 @@ async fn handle_tools_call<B: McpBackend>(backend: &B, id: Value, params: Value)
     }
 
     let lease_id = args
-        .get("_skidact_lease_id")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+        .as_object_mut()
+        .and_then(|map| map.remove("_skidact_lease_id"))
+        .and_then(|v| v.as_str().map(str::to_string));
     let req_uses = params
         .get("_meta")
         .and_then(|m| m.get("requested_lease_uses"))

@@ -106,6 +106,16 @@ fn approve_lease(
     lease_exp_unix_s: u64,
     now_s: u64,
 ) -> ApprovalRpcRes {
+    if max_uses == 0 || max_uses > crate::lease::MAX_LEASE_USES {
+        return ApprovalRpcRes::Err {
+            message: "invalid max_uses".into(),
+        };
+    }
+    if lease_exp_unix_s <= now_s {
+        return ApprovalRpcRes::Err {
+            message: "lease_exp_unix_s already expired".into(),
+        };
+    }
     let Ok(raw) = decode_hex(ticket_hex) else {
         return ApprovalRpcRes::Err {
             message: "bad ticket_hex".into(),

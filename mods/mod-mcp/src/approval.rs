@@ -251,21 +251,25 @@ impl ApprovalVerifier {
     ) -> Result<([u8; 32], VerifiedTicket), String> {
         let uv =
             UnverifiedTicket::decode(ticket_bytes).map_err(|e| format!("bad ticket: {e:?}"))?;
-        let dry_rev = RevocationSet::new();
-        dry_rev.bump_min_iat(self.revocations.min_iat_unix_s());
-        let policy = approver_verify_policy();
-        for pk in &self.approver_pks {
-            if let Ok(vt) = uv.verify(pk, &subject.0, now_unix_s, &policy, &dry_rev) {
-                if self.revocations.is_revoked(&vt.ticket_id()) {
-                    return Err("AuthDenied: ticket already burned/revoked".into());
-                }
-                if !vt.has_exact_pub(exact_topic) {
-                    return Err(format!("AuthDenied: missing exact topic {exact_topic}"));
-                }
-                return Ok((*pk, vt));
-            }
+        let pk = uv.issuer_pk();
+        if !self.approver_pks.contains(&pk) {
+            return Err("AuthDenied: no matching approver_pk verified ticket".into());
         }
-        Err("AuthDenied: no matching approver_pk verified ticket".into())
+        let dry_rev = RevocationSet::new();
+        dry_rev
+            .bump_min_iat(self.revocations.min_iat_unix_s())
+            .map_err(|e| format!("AuthDenied: {e:?}"))?;
+        let policy = approver_verify_policy();
+        let vt = uv
+            .verify(&pk, &subject.0, now_unix_s, &policy, &dry_rev)
+            .map_err(|e| format!("AuthDenied: {e:?}"))?;
+        if self.revocations.is_revoked(&vt.ticket_id()) {
+            return Err("AuthDenied: ticket already burned/revoked".into());
+        }
+        if !vt.has_exact_pub(exact_topic) {
+            return Err(format!("AuthDenied: missing exact topic {exact_topic}"));
+        }
+        Ok((pk, vt))
     }
 
     /// Burns `FLAG_ONE_TIME` in the real `RevocationSet` WAL (`fsync`-before-execute).

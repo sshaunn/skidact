@@ -55,6 +55,7 @@ pub struct UnverifiedTicket {
 #[derive(Debug, Clone)]
 pub struct VerifiedTicket {
     ticket_id: [u8; 16],
+    iat_unix_s: u64,
     exp_unix_s: u64,
     allow_pub: Vec<String>,
     allow_sub: Vec<String>,
@@ -70,11 +71,20 @@ impl VerifiedTicket {
     pub fn can_sub(&self, topic: &str) -> bool {
         self.allow_sub.iter().any(|p| topic_matches(p, topic))
     }
+    pub fn iat_unix_s(&self) -> u64 {
+        self.iat_unix_s
+    }
     pub fn expires_at_unix_s(&self) -> u64 {
         self.exp_unix_s
     }
     pub fn ticket_id(&self) -> [u8; 16] {
         self.ticket_id
+    }
+}
+
+impl UnverifiedTicket {
+    pub fn issuer_pk(&self) -> [u8; 32] {
+        self.issuer_pk
     }
 }
 
@@ -99,7 +109,7 @@ impl UnverifiedTicket {
         mut allow_sub: Vec<String>,
     ) -> Result<Vec<u8>, AuthError> {
         req!(
-            (flags & !FLAG_ONE_TIME) == 0 && exp_unix_s > iat_unix_s,
+            (flags & !FLAG_ONE_TIME) == 0 && exp_unix_s > iat_unix_s && ticket_id != [0xFF; 16],
             AuthError::BadFormat
         );
         allow_pub.sort();
@@ -164,6 +174,8 @@ impl UnverifiedTicket {
         let allow_pub = parse_patterns(body, &mut off, pub_n)?;
         let allow_sub = parse_patterns(body, &mut off, sub_n)?;
         req!(off == body.len(), AuthError::BadFormat);
+        let ticket_id = take_arr(body, 72)?;
+        req!(ticket_id != [0xFF; 16], AuthError::BadFormat);
         Ok(Self {
             body: body.to_vec(),
             flags,
@@ -172,7 +184,7 @@ impl UnverifiedTicket {
             allow_sub,
             issuer_pk: take_arr(body, 8)?,
             subject_pk: take_arr(body, 40)?,
-            ticket_id: take_arr(body, 72)?,
+            ticket_id,
             iat_unix_s: u64::from_le_bytes(take_arr(body, 88)?),
             exp_unix_s: u64::from_le_bytes(take_arr(body, 96)?),
         })
@@ -221,7 +233,8 @@ impl UnverifiedTicket {
             self.iat_unix_s <= now_unix_s.saturating_add(policy.max_clock_skew_s),
             AuthError::NotYetValid
         );
-        req!(now_unix_s < self.exp_unix_s, AuthError::Expired);
+        let eff_now = now_unix_s.max(revocations.high_water_unix_s());
+        req!(eff_now < self.exp_unix_s, AuthError::Expired);
         let vk = VerifyingKey::from_bytes(&self.issuer_pk).map_err(|_| AuthError::BadSignature)?;
         vk.verify_strict(
             &[DOMAIN_PREFIX, &self.body].concat(),
@@ -232,12 +245,13 @@ impl UnverifiedTicket {
             revocations.record_or_revoke_with_skew(
                 self.ticket_id,
                 self.exp_unix_s,
-                now_unix_s,
+                eff_now,
                 policy.max_clock_skew_s,
             )?;
         }
         Ok(VerifiedTicket {
             ticket_id: self.ticket_id,
+            iat_unix_s: self.iat_unix_s,
             exp_unix_s: self.exp_unix_s,
             allow_pub: self.allow_pub.clone(),
             allow_sub: self.allow_sub.clone(),

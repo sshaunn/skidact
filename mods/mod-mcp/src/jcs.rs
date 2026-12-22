@@ -63,6 +63,9 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<Value, E> {
+        if !v.is_finite() || v.abs() > MAX_SAFE_INT as f64 {
+            return Err(E::custom("unsafe float"));
+        }
         let num = Number::from_f64(v).ok_or_else(|| E::custom("non-finite float"))?;
         Ok(Value::Number(num))
     }
@@ -260,23 +263,9 @@ fn format_ecma_ryu(raw: &str, abs: f64) -> String {
 }
 
 fn write_jcs_string(s: &str, out: &mut String) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\x0C' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
+    if let Ok(encoded) = serde_json::to_string(s) {
+        out.push_str(&encoded);
     }
-    out.push('"');
 }
 
 pub fn schema_hash(input_schema: &Value) -> Result<[u8; 32], JcsError> {
