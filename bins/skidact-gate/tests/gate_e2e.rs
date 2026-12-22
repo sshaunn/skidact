@@ -19,12 +19,9 @@ use skidact_gate::approve::{
     run_auth_hook, sign_approval_decision, validate_and_render_inspect, ApprovalClient,
 };
 use skidact_gate::expose::{parse_env_file, ChildSandboxConfig, SandboxedChildMcp};
-use skidact_gate::notify::{
-    format_opaque_payload, init_tls_provider, validate_feishu_url, FeishuWebhookNotifier,
-};
+use skidact_gate::notify::{format_opaque_payload, HookNotifier};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 struct RpcBridge(RpcClient);
 impl RpcTransport for RpcBridge {
@@ -55,12 +52,7 @@ async fn rpc_send(
 }
 
 #[test]
-fn feishu_ssrf_and_opaque_mock_http_test() {
-    init_tls_provider();
-    assert!(validate_feishu_url("http://open.feishu.cn/hook", false).is_err());
-    assert!(validate_feishu_url("https://evil.com/hook", false).is_err());
-    assert!(validate_feishu_url("https://open.feishu.cn/open-apis/bot/v2/hook/abc", false).is_ok());
-
+fn hook_notifier_opaque_and_env_isolation_test() {
     let ch = ApprovalChallenge {
         approval_id: "appr_123".into(),
         tool_name: "write_file".into(),
@@ -72,40 +64,60 @@ fn feishu_ssrf_and_opaque_mock_http_test() {
     let payload_str = String::from_utf8(format_opaque_payload(&ch)).unwrap();
     assert!(payload_str.contains("appr_123"));
     assert!(payload_str.contains("write_file"));
+    assert!(payload_str.contains(&"aa".repeat(32)));
     assert!(!payload_str.contains("http"));
 
+    let tmp = TempDir::new().unwrap();
+    assert!(HookNotifier::start(tmp.path().join("missing.sh")).is_err());
+
+    let out_file = tmp.path().join("hook_out.txt");
+    let hook_sh = tmp.path().join("notify.sh");
+    std::fs::write(
+        &hook_sh,
+        format!(
+            "#!/bin/sh\nBODY=$(cat)\nprintf '%s|%s\\n' \"$BODY\" \"${{PARENT_SECRET:-UNSET}}\" > \"{}\"\n",
+            out_file.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook_sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    std::env::set_var("PARENT_SECRET", "must-not-leak");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     rt.block_on(async {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let srv = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 2048];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-                .await;
-            req
-        });
-        let notifier =
-            FeishuWebhookNotifier::start_with_local_mock(&format!("http://{addr}/hook")).unwrap();
+        let notifier = HookNotifier::start(hook_sh).unwrap();
         notifier.notify(&ch);
-        let raw_req = tokio::time::timeout(Duration::from_secs(3), srv)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(raw_req.contains("POST /hook"));
-        assert!(raw_req.contains("appr_123"));
+        let mut observed = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&out_file) {
+                if !s.is_empty() {
+                    observed = s;
+                    break;
+                }
+            }
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            let _ = tokio::time::timeout(Duration::from_millis(50), rx.changed()).await;
+            drop(tx);
+        }
+        assert!(observed.contains("appr_123"), "observed={observed}");
+        assert!(observed.contains("write_file"), "observed={observed}");
+        assert!(observed.contains("UNSET"), "secret leaked: {observed}");
+        assert!(
+            !observed.contains("must-not-leak"),
+            "secret leaked: {observed}"
+        );
     });
 }
 
 #[test]
 fn sandbox_env_clear_rugpull_block_auth_hook_and_full_quic_gate_e2e() {
-    init_tls_provider();
     let parsed_env = parse_env_file("# comment\nAPI_KEY=secret123\n").unwrap();
     assert_eq!(parsed_env.len(), 1);
     assert!(parse_env_file("BAD_LINE").is_err());
@@ -457,9 +469,27 @@ for line in sys.stdin:
     let rec_path = host_dir.join("receipts.jsonl");
     let cli_inv_path = tmp.path().join("client.inv");
     let app_inv_path = tmp.path().join("approver.inv");
+    let notify_out_path = tmp.path().join("notify_events.jsonl");
+    let notify_sh = tmp.path().join("cli_notify.sh");
+    std::fs::write(
+        &notify_sh,
+        format!(
+            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\n",
+            notify_out_path.display(),
+            notify_out_path.display()
+        ),
+    )
+    .unwrap();
+    let ok_hook = tmp.path().join("cli_auth_ok.sh");
+    let deny_hook = tmp.path().join("cli_auth_deny.sh");
+    std::fs::write(&ok_hook, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
+    std::fs::write(&deny_hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&notify_sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&ok_hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&deny_hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cmd_str = format!("python3 {}", child_py.display());
 
-    // 4. Spawn `skidact-gate expose`
+    // 4. Spawn `skidact-gate expose` with `--notify-hook`
     let mut expose = Command::new(gate_bin)
         .args([
             "expose",
@@ -475,6 +505,8 @@ for line in sys.stdin:
             host_dir.to_str().unwrap(),
             "--receipts",
             rec_path.to_str().unwrap(),
+            "--notify-hook",
+            notify_sh.to_str().unwrap(),
             "--write-client-invite",
             cli_inv_path.to_str().unwrap(),
             "--write-approver-invite",
@@ -546,10 +578,54 @@ for line in sys.stdin:
             panic!("expected pending approval");
         };
 
-        // 5. Run `skidact-gate approve` CLI binary
+        // 5. Verify `--notify-hook` received the approval_id, and test `--auth-hook` deny + allow
+        let mut notified = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&notify_out_path) {
+                if s.contains(&challenge.approval_id) {
+                    notified = s;
+                    break;
+                }
+            }
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            let _ = tokio::time::timeout(Duration::from_millis(50), rx.changed()).await;
+            drop(tx);
+        }
+        assert!(
+            notified.contains(&challenge.approval_id),
+            "notified={notified}"
+        );
+
+        let app_inv_deny = app_inv_path.to_str().unwrap().to_string();
+        let app_dir_deny = approver_dir.to_str().unwrap().to_string();
+        let aid_deny = challenge.approval_id.clone();
+        let deny_hook_s = deny_hook.to_str().unwrap().to_string();
+        let hook_deny_out = tokio::task::spawn_blocking(move || {
+            Command::new(gate_bin)
+                .args([
+                    "approve",
+                    "--invite-file",
+                    &app_inv_deny,
+                    "--key",
+                    &app_dir_deny,
+                    "--req-id",
+                    &aid_deny,
+                    "--auth-hook",
+                    &deny_hook_s,
+                    "--require-auth-hook",
+                    "--yes",
+                ])
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(!hook_deny_out.status.success());
+
         let app_inv_s = app_inv_path.to_str().unwrap().to_string();
         let app_dir_s = approver_dir.to_str().unwrap().to_string();
         let aid = challenge.approval_id.clone();
+        let ok_hook_s = ok_hook.to_str().unwrap().to_string();
         let approve_out = tokio::task::spawn_blocking(move || {
             Command::new(gate_bin)
                 .args([
@@ -560,6 +636,9 @@ for line in sys.stdin:
                     &app_dir_s,
                     "--req-id",
                     &aid,
+                    "--auth-hook",
+                    &ok_hook_s,
+                    "--require-auth-hook",
                     "--yes",
                 ])
                 .output()

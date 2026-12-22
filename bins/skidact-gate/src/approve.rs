@@ -145,8 +145,9 @@ pub async fn run_auth_hook(
     tool_name: &str,
     topic: &str,
 ) -> Result<(), String> {
-    let mut child = Command::new(hook_exe)
-        .env_clear()
+    let mut child = Command::new(hook_exe);
+    crate::notify::apply_safe_hook_env(&mut child);
+    let mut child = child
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
