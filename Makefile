@@ -1,4 +1,4 @@
-.PHONY: dev verify-fast verify perf
+.PHONY: dev verify-fast verify
 
 ifeq ($(shell uname -s),Darwin)
   ifeq ($(wildcard /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk),/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk)
@@ -10,15 +10,11 @@ CARGO := PATH="$(HOME)/.cargo/bin:$(PATH)" cargo
 
 dev:
 	$(CARGO) fmt --all -- --check
-	$(CARGO) clippy --workspace --all-targets -- -D warnings
-	$(CARGO) test --workspace
+	$(CARGO) clippy --all-targets -- -D warnings
+	$(CARGO) test
 
 verify-fast: dev
-	$(CARGO) test --workspace --doc
-	$(CARGO) bench --workspace --no-run
+	$(CARGO) test --doc
 
 verify: verify-fast
-	$(CARGO) llvm-cov --workspace --fail-under-lines 80
-
-perf:
-	$(CARGO) bench --workspace
+	$(CARGO) llvm-cov --fail-under-lines 80

@@ -1,25 +1,17 @@
-# `skidact` (`v0.6.0` — Linux Kernel Mode)
+# skidact
 
-Minimal, zero-trust Rust microkernel for capability-authenticated P2P QUIC RPC and 2-phase execution gating.
+Minimal zero-trust QUIC + capability-gated MCP proxy (`skidact` library + `skidact-gate` CLI).
 
-## Architecture & Hard Boundaries
+- `auth/`: Ed25519 identity (`NodeKeypair`), 0-unsafe POSIX key/WAL storage (`fs_unix`), Typestate one-time/session `SKTK` tickets, and crash-safe `RevocationSet` WAL.
+- `net/`: `iroh` QUIC P2P/Relay transport with Client→Host capability handshake, `skinv2_` invites with SSRF/TUN guards, asymmetric RPC, and lean auto-reconnecting `PeerLink`.
+- `gate/`: Atomic `PendingApprovalStore` (`Approved -> Executing`) and single-pass `ApprovalVerifier`.
+- `mcp/`: Strict JSON parser, bounded 256 KiB NDJSON framing, `McpHost`, and stdio JSON-RPC bridge.
+- `skidact-gate`: `keygen`, `expose` (`--read-only` allowlist; unlisted tools default to mutating), `approve` (zero-blind-signing + ANSI/BiDi sanitizer), and `client`.
 
-`skidact` contains **only** 3 pure library crates (`0 [[bin]]`, `0 labs/`, `0 MCP`, `0 domain logic`):
-
-| Layer | Crate | Role | Hard Invariants |
-|---|---|---|---|
-| **Layer 0: Auth Kernel** | `crates/skidact-auth` | Ed25519 identity, `SKTK` binary tickets, topic matching, atomic revocation WAL, `0600`/`O_NOFOLLOW` POSIX fs | Zero `mods/*` deps; monotonic clock high-water; `write_secret_file` atomic compaction |
-| **Layer 1: Transport** | `mods/mod-net` | Native QUIC bidirectional stream RPC (`iroh`), asymmetric mTLS + stream-#0 `SKTK` handshake, `Invite`, `PeerLink` (`NotSent` vs `OutcomeUnknown`) | Zero `mod-gate` / MCP deps; `PeerSession::conn()` escape hatch; `JoinSet` live revocation cancel |
-| **Layer 1: Gate Kernel** | `mods/mod-gate` | Protocol-agnostic 2-phase approval state machine, unified `CapabilityGrant`, atomic JSONL Lease WAL, streaming hash-chained `ExecutionReceiptLog` | Zero `mod-net`, `tokio`, `iroh`, or MCP deps; JSONL WALs only |
-
-Ecosystem layers live in separate repositories:
-- **Layer 2 (MCP Ecosystem)**: `skidact-mcp` (`skidact-mcp` crate + `skidact-gate` CLI)
-- **Layer 3 (Domain Apps)**: `skidact-anyapp`, `skidact-memory`, etc.
-
-## Verification Gates
+## Build & Verify
 
 ```sh
-make dev          # fmt + clippy (-D warnings) + workspace tests (incl. arch_invariants)
-make verify       # verify-fast + cargo llvm-cov --workspace --fail-under-lines 80
-make perf         # native QUIC RPC loopback P50/P95/P99/P99.95 tail-latency gate
+make verify
 ```
+
+> On macOS, `Makefile` sets `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk` when present so `ring` builds cleanly without Xcode.
