@@ -6,10 +6,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use mod_mcp::{ToolDef, ToolRisk};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-
-use crate::mcp::wire::McpToolDef;
 
 pub const MAX_SNAPSHOT_JSON_BYTES: usize = 64 * 1024;
 pub const MAX_HANDLES: usize = 512;
@@ -112,6 +111,7 @@ pub type AxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait AxBackend: Send + Sync + 'static {
     fn is_trusted(&self) -> bool;
+    fn is_handle_valid(&self, handle: &str) -> bool;
     fn list_windows(&self) -> AxFuture<'_, Result<Vec<WindowInfo>, AxError>>;
     fn snapshot(
         &self,
@@ -122,17 +122,19 @@ pub trait AxBackend: Send + Sync + 'static {
     fn perform(&self, handle: String, action: AxAction) -> AxFuture<'_, Result<(), AxError>>;
 }
 
-pub fn ax_tool_defs() -> Vec<McpToolDef> {
-    vec![
-        McpToolDef {
-            name: "ax_list_windows".into(),
-            description: "List accessible windows (pid, index, title, app_name)".into(),
-            input_schema: json!({ "type": "object", "properties": {} }),
-        },
-        McpToolDef {
-            name: "ax_snapshot".into(),
-            description: "Snapshot bounded UI accessibility tree with epoch handles".into(),
-            input_schema: json!({
+pub fn ax_tool_defs() -> Vec<ToolDef> {
+    let mut out = Vec::new();
+    let specs = [
+        (
+            "ax_list_windows",
+            "List accessible windows (pid, index, title, app_name)",
+            json!({ "type": "object", "properties": {} }),
+            ToolRisk::ReadOnly,
+        ),
+        (
+            "ax_snapshot",
+            "Snapshot bounded UI accessibility tree with epoch handles",
+            json!({
                 "type": "object",
                 "properties": {
                     "pid": { "type": "integer" },
@@ -142,22 +144,22 @@ pub fn ax_tool_defs() -> Vec<McpToolDef> {
                 },
                 "required": ["pid"]
             }),
-        },
-        McpToolDef {
-            name: "ax_press".into(),
-            description: "Background AXPress on an element handle (requires one-time approval)"
-                .into(),
-            input_schema: json!({
+            ToolRisk::ReadOnly,
+        ),
+        (
+            "ax_press",
+            "Background AXPress on an element handle (requires one-time approval)",
+            json!({
                 "type": "object",
                 "properties": { "handle": { "type": "string" } },
                 "required": ["handle"]
             }),
-        },
-        McpToolDef {
-            name: "ax_set_value".into(),
-            description: "Background AXSetValue on an element handle (requires one-time approval)"
-                .into(),
-            input_schema: json!({
+            ToolRisk::Mutating,
+        ),
+        (
+            "ax_set_value",
+            "Background AXSetValue on an element handle (requires one-time approval)",
+            json!({
                 "type": "object",
                 "properties": {
                     "handle": { "type": "string" },
@@ -165,8 +167,15 @@ pub fn ax_tool_defs() -> Vec<McpToolDef> {
                 },
                 "required": ["handle", "value"]
             }),
-        },
-    ]
+            ToolRisk::Mutating,
+        ),
+    ];
+    for (name, desc, schema, risk) in specs {
+        if let Ok(def) = ToolDef::new(name, desc, schema, risk) {
+            out.push(def);
+        }
+    }
+    out
 }
 
 pub async fn execute_ax_tool<A: AxBackend>(

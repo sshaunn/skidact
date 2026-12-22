@@ -1,150 +1,140 @@
 pub mod ax;
-pub mod mcp;
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use mod_mcp::{
+    ApprovalVerifier, BoxFuture, CapabilityLeaseWal, DlpRedactor, ExecutionReceiptLog, McpHost,
+    McpHostConfig, OriginMode, RemoteMcpBackend, RpcTransport, ToolContext, ToolDef, ToolHandler,
+    ToolRegistry, ToolRisk,
+};
 use mod_rpc::{peer_reply_topic, spawn_rpc_server_with_ext, RpcClient};
 use serde_json::Value;
-use skidact_auth::{NodeId, RevocationSet};
+use skidact_auth::{NodeKeypair, RevocationSet};
 use skidact_bus::Bus;
-use skidact_wire::parse_origin_tlv;
 use tokio::task::JoinHandle;
 
-use crate::ax::{ax_tool_defs, execute_ax_tool, AxBackend};
-use crate::mcp::auth_gate::{ToolAuthGate, ToolPolicy};
-use crate::mcp::protocol::McpBackend;
-use crate::mcp::wire::{McpBusReq, McpBusRes, McpToolDef};
-
-pub const MCP_BRIDGE_TOPICS: [&str; 2] = ["mcp.req", "mcp.res"];
+use crate::ax::{ax_tool_defs, execute_ax_tool, AxBackend, AxError};
 
 pub fn mcp_bridge_topics_for_peer(client_pk: &[u8; 32]) -> Vec<String> {
     vec!["mcp.req".into(), peer_reply_topic("mcp", client_pk)]
 }
 
-fn policy_for_tool(name: &str) -> ToolPolicy {
-    match name {
-        "ax_press" | "ax_set_value" => ToolPolicy::RequireOneTimeApproval,
-        _ => ToolPolicy::RequireSessionCap,
+struct AxToolHandler<A: AxBackend> {
+    def: ToolDef,
+    ax: Arc<A>,
+}
+
+impl<A: AxBackend> ToolHandler for AxToolHandler<A> {
+    fn def(&self) -> &ToolDef {
+        &self.def
+    }
+
+    fn check_preconditions<'a>(
+        &'a self,
+        _ctx: &'a mut ToolContext,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if !self.ax.is_trusted() {
+                return Err(AxError::NotTrusted.to_string());
+            }
+            if self.def.risk == ToolRisk::Mutating {
+                let handle = args
+                    .get("handle")
+                    .and_then(Value::as_str)
+                    .ok_or("missing handle")?;
+                if !self.ax.is_handle_valid(handle) {
+                    return Err(AxError::StaleHandle.to_string());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _ctx: &'a mut ToolContext,
+        args: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { execute_ax_tool(&self.ax, &self.def.name, &args).await })
     }
 }
 
-pub fn spawn_anyapp_host<A: AxBackend>(
-    bus: &Bus,
+pub fn build_anyapp_host<A: AxBackend>(
     issuer_pk: [u8; 32],
+    host_kp: NodeKeypair,
     revocations: Arc<RevocationSet>,
     ax: Arc<A>,
-    session_ticket_hex: Option<String>,
-) -> Result<JoinHandle<()>, mod_rpc::RpcError> {
-    let gate = Arc::new(ToolAuthGate::new(issuer_pk, revocations));
-    spawn_rpc_server_with_ext(bus, "mcp", 16, move |ext, body| {
-        let gate = Arc::clone(&gate);
-        let ax = Arc::clone(&ax);
-        let sess_tok = session_ticket_hex.clone();
-        async move {
-            let ext_len = u16::try_from(ext.len()).map_err(|_| "ext too large".to_string())?;
-            let (origin, _) = parse_origin_tlv(ext_len, &ext).map_err(|e| e.to_string())?;
-            let origin = origin.map(NodeId);
-            let req: McpBusReq =
-                serde_json::from_slice(&body).map_err(|_| "bad mcp bus request".to_string())?;
-            let res = match req {
-                McpBusReq::ListTools => McpBusRes::Tools {
-                    tools: ax_tool_defs(),
-                },
-                McpBusReq::Call {
-                    name,
-                    arguments,
-                    ticket_hex,
-                } => {
-                    let pol = policy_for_tool(&name);
-                    let effective_tok = match pol {
-                        ToolPolicy::RequireOneTimeApproval => ticket_hex,
-                        ToolPolicy::RequireSessionCap => ticket_hex.or(sess_tok),
-                    };
-                    match gate.authorize(pol, origin, &name, &arguments, effective_tok.as_deref()) {
-                        Ok(()) => match execute_ax_tool(&ax, &name, &arguments).await {
-                            Ok(result) => McpBusRes::Ok { result },
-                            Err(message) => McpBusRes::Err { message },
-                        },
-                        Err(message) => McpBusRes::Err { message },
-                    }
-                }
-            };
-            serde_json::to_vec(&res)
-                .map(Bytes::from)
-                .map_err(|e| e.to_string())
-        }
-    })
+) -> Arc<McpHost> {
+    let mut registry = ToolRegistry::new();
+    for def in ax_tool_defs() {
+        let _ = registry.register(Arc::new(AxToolHandler {
+            def,
+            ax: Arc::clone(&ax),
+        }));
+    }
+    let verifier = Arc::new(ApprovalVerifier::new(vec![issuer_pk], revocations));
+    let leases = Arc::new(CapabilityLeaseWal::in_memory());
+    let receipts = Arc::new(ExecutionReceiptLog::in_memory(host_kp));
+    Arc::new(McpHost::new(
+        McpHostConfig {
+            origin_mode: OriginMode::RequireRemoteTlv,
+            ..Default::default()
+        },
+        registry,
+        verifier,
+        leases,
+        receipts,
+        vec![Arc::new(DlpRedactor)],
+        None,
+    ))
 }
 
-pub struct RpcMcpBackend {
+pub fn spawn_anyapp_host_rpc(
+    bus: &Bus,
+    host: Arc<McpHost>,
+) -> Result<(JoinHandle<()>, JoinHandle<()>), mod_rpc::RpcError> {
+    let h1 = Arc::clone(&host);
+    let srv_mcp = spawn_rpc_server_with_ext(bus, "mcp", 16, move |ext, body| {
+        let h = Arc::clone(&h1);
+        async move { h.handle_mcp_rpc_frame(&ext, &body).await.map(Bytes::from) }
+    })?;
+    let srv_app = spawn_rpc_server_with_ext(bus, "skidact.approval", 8, move |ext, body| {
+        let h = Arc::clone(&host);
+        async move {
+            h.handle_approval_rpc_frame(&ext, &body)
+                .await
+                .map(Bytes::from)
+        }
+    })?;
+    Ok((srv_mcp, srv_app))
+}
+
+pub struct RpcClientTransport {
     client: RpcClient,
     timeout: Duration,
 }
 
-impl RpcMcpBackend {
-    pub fn new(bus: &Bus, timeout: Duration) -> Result<Self, mod_rpc::RpcError> {
-        Ok(Self {
-            client: RpcClient::new(bus, "mcp", 32)?,
-            timeout,
+impl RpcTransport for RpcClientTransport {
+    fn roundtrip(&self, payload: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        let req = payload.to_vec();
+        Box::pin(async move {
+            self.client
+                .call(&req, self.timeout)
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| e.to_string())
         })
-    }
-
-    pub fn new_for_peer(
-        bus: &Bus,
-        local_pk: [u8; 32],
-        timeout: Duration,
-    ) -> Result<Self, mod_rpc::RpcError> {
-        Ok(Self {
-            client: RpcClient::new_for_peer(bus, "mcp", local_pk, 32)?,
-            timeout,
-        })
-    }
-
-    async fn roundtrip(&self, req: &McpBusReq) -> Result<McpBusRes, String> {
-        let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-        let raw = self
-            .client
-            .call(&payload, self.timeout)
-            .await
-            .map_err(|e| e.to_string())?;
-        serde_json::from_slice(&raw).map_err(|e| e.to_string())
     }
 }
 
-impl McpBackend for RpcMcpBackend {
-    fn list_tools(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<McpToolDef>, String>> + Send + '_>> {
-        Box::pin(async move {
-            match self.roundtrip(&McpBusReq::ListTools).await? {
-                McpBusRes::Tools { tools } => Ok(tools),
-                McpBusRes::Err { message } => Err(message),
-                McpBusRes::Ok { .. } => Err("unexpected ok for list_tools".into()),
-            }
-        })
-    }
-
-    fn call_tool(
-        &self,
-        name: String,
-        arguments: Value,
-        ticket_hex: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
-        Box::pin(async move {
-            let req = McpBusReq::Call {
-                name,
-                arguments,
-                ticket_hex,
-            };
-            match self.roundtrip(&req).await? {
-                McpBusRes::Ok { result } => Ok(result),
-                McpBusRes::Err { message } => Err(message),
-                McpBusRes::Tools { .. } => Err("unexpected tools for call_tool".into()),
-            }
-        })
-    }
+pub fn new_remote_mcp_backend(
+    bus: &Bus,
+    local_pk: [u8; 32],
+    timeout: Duration,
+) -> Result<RemoteMcpBackend<RpcClientTransport>, mod_rpc::RpcError> {
+    let client = RpcClient::new_for_peer(bus, "mcp", local_pk, 32)?;
+    Ok(RemoteMcpBackend::new(RpcClientTransport { client, timeout }))
 }

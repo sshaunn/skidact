@@ -13,8 +13,8 @@ skidact-auth = { path = "../../crates/skidact-auth" }
 skidact-bus = { path = "../../crates/skidact-bus" }
 mod-net = { path = "../../mods/mod-net" }
 mod-rpc = { path = "../../mods/mod-rpc" }
+mod-mcp = { path = "../../mods/mod-mcp" }
 bytes = "1"
-blake3 = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-util", "io-std", "sync", "time", "process"] }

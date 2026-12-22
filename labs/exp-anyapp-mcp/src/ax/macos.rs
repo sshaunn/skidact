@@ -151,6 +151,12 @@ impl AxBackend for CidreAxBackend {
         ax::is_process_trusted()
     }
 
+    fn is_handle_valid(&self, handle: &str) -> bool {
+        self.handles
+            .lock()
+            .is_ok_and(|g| g.entries.contains_key(handle))
+    }
+
     fn list_windows(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<WindowInfo>, AxError>> + Send + '_>> {
