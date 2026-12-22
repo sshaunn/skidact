@@ -8,11 +8,13 @@ members = [
     "crates/skidact-cli",
     "mods/mod-net",
     "mods/mod-rpc",
+    "mods/mod-mcp",
+    "bins/skidact-gate",
 ]
 exclude = ["labs"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -21,11 +23,19 @@ skidact-wire = { path = "crates/skidact-wire" }
 skidact-auth = { path = "crates/skidact-auth" }
 skidact-bus = { path = "crates/skidact-bus" }
 skidact-ipc = { path = "crates/skidact-ipc" }
+mod-net = { path = "mods/mod-net" }
+mod-rpc = { path = "mods/mod-rpc" }
+mod-mcp = { path = "mods/mod-mcp" }
 
 ed25519-dalek = { version = "2", default-features = false, features = ["rand_core", "zeroize", "fast"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = { version = "1", default-features = false }
 bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+blake3 = "1"
+data-encoding = "2"
+ryu = "1"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "sync", "time"] }
 proptest = "1"
 iroh = { version = "1.7", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }

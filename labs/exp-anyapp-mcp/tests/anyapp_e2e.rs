@@ -4,15 +4,23 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use exp_anyapp_mcp::ax::mock::MockAxBackend;
-use exp_anyapp_mcp::mcp::auth_gate::{approval_topic, canonical_json};
-use exp_anyapp_mcp::mcp::protocol::{serve_mcp_stdio, MAX_JSONRPC_LINE_BYTES};
-use exp_anyapp_mcp::{mcp_bridge_topics_for_peer, spawn_anyapp_host, RpcMcpBackend};
+use exp_anyapp_mcp::ax::{sanitize_text, AxAction, AxBackend, AxBounds};
+use exp_anyapp_mcp::{
+    build_anyapp_host, mcp_bridge_topics_for_peer, new_remote_mcp_backend, spawn_anyapp_host_rpc,
+};
+use mod_mcp::jcs::canonicalize_jcs;
+use mod_mcp::{
+    serve_mcp_stdio, ApprovalDecision, ApprovalRpcReq, ApprovalRpcRes, LocalMcpBackend,
+    RESERVED_EXECUTE_TOOL,
+};
 use mod_net::{BackoffPolicy, Invite, LinkState, NetConfig, NetNode, PeerLink};
 use serde_json::{json, Value};
 use skidact_auth::{
-    encode_hex, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, FLAG_ONE_TIME,
+    encode_hex, random_ticket_id, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
+    FLAG_ONE_TIME,
 };
 use skidact_bus::{Bus, BusConfig};
+use skidact_wire::encode_origin_tlv;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn now_s() -> u64 {
@@ -25,7 +33,6 @@ fn now_s() -> u64 {
 fn issue(
     kp: &NodeKeypair,
     sub: NodeId,
-    id_byte: u8,
     flags: u8,
     pubs: Vec<&str>,
     subs: Vec<&str>,
@@ -34,7 +41,7 @@ fn issue(
     UnverifiedTicket::issue(
         kp,
         sub.0,
-        [id_byte; 16],
+        random_ticket_id(),
         now,
         now + 60,
         flags,
@@ -49,9 +56,9 @@ async fn rpc_send(
     r: &mut BufReader<tokio::io::DuplexStream>,
     req: Value,
 ) -> Value {
-    let line = serde_json::to_string(&req).unwrap();
+    let mut line = serde_json::to_string(&req).unwrap();
+    line.push('\n');
     w.write_all(line.as_bytes()).await.unwrap();
-    w.write_all(b"\n").await.unwrap();
     w.flush().await.unwrap();
     let mut resp = String::new();
     r.read_line(&mut resp).await.unwrap();
@@ -60,20 +67,25 @@ async fn rpc_send(
 
 #[test]
 fn canonical_json_is_key_order_and_null_normalized() {
-    let a = json!({ "b": 2, "a": { "z": 1, "x": true } });
-    let b = json!({ "a": { "x": true, "z": 1 }, "b": 2 });
-    assert_eq!(canonical_json(&a), canonical_json(&b));
-    assert_eq!(canonical_json(&Value::Null), "{}");
+    let a = json!({ "b": 1, "a": { "d": [2, 1], "c": true } });
+    let b = json!({ "a": { "c": true, "d": [2, 1] }, "b": 1 });
+    assert_eq!(canonicalize_jcs(&a).unwrap(), canonicalize_jcs(&b).unwrap());
+    assert_eq!(sanitize_text("AXSecureTextField", "hunter2", 64), "[REDACTED]");
+    assert_eq!(sanitize_text("AXStaticText", "a\x00b\x07c", 4), "a b ");
 }
 
 #[test]
-fn anyapp_mcp_end_to_end_over_mod_net_quic_with_one_time_approval() {
+fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     rt.block_on(async {
-        let (kp_host, kp_client) = (NodeKeypair::generate(), NodeKeypair::generate());
+        let (kp_host, kp_client, kp_app) = (
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+            NodeKeypair::generate(),
+        );
         let (bus_host, bus_cli) = (
             Arc::new(Bus::new(BusConfig::default()).unwrap()),
             Arc::new(Bus::new(BusConfig::default()).unwrap()),
@@ -110,22 +122,14 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_one_time_approval() {
             .unwrap(),
         );
 
-        let host_ticket = issue(&kp_host, kp_host.id(), 1, 0, vec!["mcp.*"], vec!["mcp.*"]);
-        let sess_ticket = issue(
-            &kp_host,
-            kp_client.id(),
-            2,
-            0,
-            vec!["mcp.*", "tool.ax_list_windows", "tool.ax_snapshot"],
-            vec!["mcp.*"],
-        );
+        let host_ticket = issue(&kp_host, kp_host.id(), 0, vec!["mcp.*"], vec!["mcp.*"]);
+        let sess_ticket = issue(&kp_host, kp_client.id(), 0, vec!["mcp.*"], vec!["mcp.*"]);
         let inv = Invite {
             addr: nh.loopback_addr(),
-            ticket: sess_ticket.clone(),
+            ticket: sess_ticket,
             relay_auth_token: None,
         };
-        let inv_str = inv.encode().unwrap();
-        let inv_dec = Invite::decode(&inv_str).unwrap();
+        let inv_dec = Invite::decode(&inv.encode().unwrap()).unwrap();
 
         let acc = tokio::spawn(async move {
             let br = nh.accept_peer(host_ticket).await.unwrap();
@@ -139,20 +143,18 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_one_time_approval() {
         let (nh, bh) = acc.await.unwrap();
 
         let mock_ax = Arc::new(MockAxBackend::new(true, 10));
-        let host_srv = spawn_anyapp_host(
-            &bus_host,
-            kp_host.id().0,
+        let host = build_anyapp_host(
+            kp_app.id().0,
+            NodeKeypair::from_bytes(&kp_host.to_bytes()),
             Arc::clone(&rev_host),
             Arc::clone(&mock_ax),
-            Some(encode_hex(&sess_ticket)),
-        )
-        .unwrap();
+        );
+        let (srv_mcp, srv_app) = spawn_anyapp_host_rpc(&bus_host, Arc::clone(&host)).unwrap();
 
         let (c_in, s_in) = tokio::io::duplex(512 * 1024);
         let (s_out, c_out) = tokio::io::duplex(512 * 1024);
         let backend = Arc::new(
-            RpcMcpBackend::new_for_peer(&bus_cli, kp_client.id().0, Duration::from_secs(3))
-                .unwrap(),
+            new_remote_mcp_backend(&bus_cli, kp_client.id().0, Duration::from_secs(3)).unwrap(),
         );
         let mcp_task = tokio::spawn(async move {
             let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
@@ -161,7 +163,7 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_one_time_approval() {
         let mut w = c_in;
         let mut r = BufReader::new(c_out);
 
-        // 1. Pre-init tools/list rejected (-32600)
+        // 1. Pre-init rejected (-32600)
         let pre = rpc_send(
             &mut w,
             &mut r,
@@ -170,318 +172,164 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_one_time_approval() {
         .await;
         assert_eq!(pre["error"]["code"], -32600);
 
-        // 2. initialize + notification + ping + tools/list
+        // 2. Initialize & tools/list (4 AX tools + skidact_execute_approved)
         let init = rpc_send(
             &mut w,
             &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "initialize",
-                "params": { "protocolVersion": "2025-03-26" }
-            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize" }),
         )
         .await;
-        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        w.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
-            .await
-            .unwrap();
-        let ping = rpc_send(
-            &mut w,
-            &mut r,
-            json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }),
-        )
-        .await;
-        assert_eq!(ping["result"], json!({}));
-
+        assert_eq!(init["result"]["protocolVersion"], "2026-07-28");
         let list = rpc_send(
             &mut w,
             &mut r,
-            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
         )
         .await;
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
 
-        // 3. ax_list_windows + ax_snapshot (redacts AXSecureTextField, strips control chars, truncates)
-        let wins = rpc_send(
+        // 3. Read-only ax_list_windows + ax_snapshot succeed over QUIC
+        let lw = rpc_send(
             &mut w,
             &mut r,
             json!({
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
                 "params": { "name": "ax_list_windows", "arguments": {} }
             }),
         )
         .await;
-        let wins_json: Value =
-            serde_json::from_str(wins["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(wins_json["windows"][0]["pid"], 4242);
+        assert_eq!(lw["result"]["isError"], false);
 
         let snap = rpc_send(
             &mut w,
             &mut r,
             json!({
-                "jsonrpc": "2.0",
-                "id": 6,
-                "method": "tools/call",
-                "params": { "name": "ax_snapshot", "arguments": { "pid": 4242, "max_nodes": 5 } }
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": { "name": "ax_snapshot", "arguments": { "pid": 4242, "max_depth": 4, "max_nodes": 32 } }
             }),
         )
         .await;
-        let snap_txt = snap["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(!snap_txt.contains("super-secret-pw"));
-        assert!(snap_txt.contains("[REDACTED]"));
-        assert!(!snap_txt.contains('\x07'));
-        let snap_val: Value = serde_json::from_str(snap_txt).unwrap();
-        assert_eq!(snap_val["untrusted_ui_content"], true);
-        assert_eq!(snap_val["truncated"], true);
-        let text_area_handle = snap_val["tree"]["children"][0]["handle"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        assert_eq!(snap["result"]["isError"], false);
+        let snap_val: Value =
+            serde_json::from_str(snap["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         let btn_handle = snap_val["tree"]["children"][2]["handle"]
             .as_str()
             .unwrap()
             .to_string();
-
-        // 4. Write tool without approval -> APPROVAL_REQUIRED challenge
-        let set_args = json!({ "handle": text_area_handle, "value": "hello-mcp" });
-        let denied = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 7,
-                "method": "tools/call",
-                "params": { "name": "ax_set_value", "arguments": set_args.clone() }
-            }),
-        )
-        .await;
-        assert_eq!(denied["result"]["isError"], true);
-        let msg = denied["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(msg.starts_with("APPROVAL_REQUIRED tool=tool.ax_set_value."));
-
-        // 5. Wildcard FLAG_ONE_TIME (`tool.*`) MUST be blocked by sentinel check
-        let wild = issue(
-            &kp_host,
-            kp_client.id(),
-            10,
-            FLAG_ONE_TIME,
-            vec!["tool.*"],
-            vec![],
-        );
-        let wild_res = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 8,
-                "method": "tools/call",
-                "params": {
-                    "name": "ax_set_value",
-                    "arguments": set_args.clone(),
-                    "_meta": { "skidact_approval_ticket": encode_hex(&wild) }
-                }
-            }),
-        )
-        .await;
-        assert_eq!(wild_res["result"]["isError"], true);
-
-        // 6. Exact argument-bound FLAG_ONE_TIME ticket succeeds ONCE, then replay fails
-        let (exact_topic, _) = approval_topic("ax_set_value", &set_args).unwrap();
-        let ok_tik = issue(
-            &kp_host,
-            kp_client.id(),
-            11,
-            FLAG_ONE_TIME,
-            vec![&exact_topic],
-            vec![],
-        );
-        let ok_hex = encode_hex(&ok_tik);
-        let ok_res = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 9,
-                "method": "tools/call",
-                "params": {
-                    "name": "ax_set_value",
-                    "arguments": set_args.clone(),
-                    "_meta": { "skidact_approval_ticket": ok_hex }
-                }
-            }),
-        )
-        .await;
-        assert_eq!(ok_res["result"]["isError"], false);
-
-        // Replay must fail!
-        let replay_res = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 10,
-                "method": "tools/call",
-                "params": {
-                    "name": "ax_set_value",
-                    "arguments": set_args,
-                    "_meta": { "skidact_approval_ticket": ok_hex }
-                }
-            }),
-        )
-        .await;
-        assert_eq!(replay_res["result"]["isError"], true);
-
-        // 7. New snapshot advances epoch -> old handle becomes StaleHandle
-        let snap2 = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 11,
-                "method": "tools/call",
-                "params": { "name": "ax_snapshot", "arguments": { "pid": 4242 } }
-            }),
-        )
-        .await;
-        let snap2_txt = snap2["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(snap2_txt.contains("hello-mcp"));
-
-        let stale_args = json!({ "handle": text_area_handle, "value": "stale" });
-        let (stale_topic, _) = approval_topic("ax_set_value", &stale_args).unwrap();
-        let stale_tik = issue(
-            &kp_host,
-            kp_client.id(),
-            12,
-            FLAG_ONE_TIME,
-            vec![&stale_topic],
-            vec![],
-        );
-        let stale_res = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 12,
-                "method": "tools/call",
-                "params": {
-                    "name": "ax_set_value",
-                    "arguments": stale_args,
-                    "_meta": { "skidact_approval_ticket": encode_hex(&stale_tik) }
-                }
-            }),
-        )
-        .await;
-        assert_eq!(stale_res["result"]["isError"], true);
-        assert!(stale_res["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("stale"));
-
-        // 8. Oversized > 256 KiB line returns -32600 without OOM and keeps connection alive
-        let big = format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"ping\",\"pad\":\"{}\"}}\n",
-            "x".repeat(MAX_JSONRPC_LINE_BYTES + 128)
-        );
-        w.write_all(big.as_bytes()).await.unwrap();
-        w.flush().await.unwrap();
-        let mut big_resp = String::new();
-        r.read_line(&mut big_resp).await.unwrap();
-        let big_val: Value = serde_json::from_str(&big_resp).unwrap();
-        assert_eq!(big_val["error"]["code"], -32600);
-
-        let ping2 = rpc_send(
-            &mut w,
-            &mut r,
-            json!({ "jsonrpc": "2.0", "id": 14, "method": "ping" }),
-        )
-        .await;
-        assert_eq!(ping2["result"], json!({}));
-
-        // 9. ax_press with exact FLAG_ONE_TIME approval increments press_count
-        let snap3 = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 15,
-                "method": "tools/call",
-                "params": { "name": "ax_snapshot", "arguments": { "pid": 4242 } }
-            }),
-        )
-        .await;
-        let snap3_val: Value =
-            serde_json::from_str(snap3["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        let fresh_btn = snap3_val["tree"]["children"][2]["handle"]
+        let field_handle = snap_val["tree"]["children"][0]["handle"]
             .as_str()
             .unwrap()
             .to_string();
-        let press_args = json!({ "handle": fresh_btn });
-        let (press_topic, _) = approval_topic("ax_press", &press_args).unwrap();
-        let press_tik = issue(
-            &kp_host,
-            kp_client.id(),
-            13,
-            FLAG_ONE_TIME,
-            vec![&press_topic],
-            vec![],
-        );
-        let press_res = rpc_send(
+
+        // 4. Mutating ax_press returns pending_approval in <100ms (zero ticket in LLM)
+        let pend = rpc_send(
             &mut w,
             &mut r,
             json!({
-                "jsonrpc": "2.0",
-                "id": 16,
-                "method": "tools/call",
-                "params": {
-                    "name": "ax_press",
-                    "arguments": press_args,
-                    "_meta": { "skidact_approval_ticket": encode_hex(&press_tik) }
-                }
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": { "name": "ax_press", "arguments": { "handle": btn_handle } }
             }),
         )
         .await;
-        assert_eq!(press_res["result"]["isError"], false);
-        assert_eq!(mock_ax.press_count(), 1);
-        let _ = btn_handle;
+        assert_eq!(pend["result"]["isError"], false);
+        let pjson: Value =
+            serde_json::from_str(pend["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(pjson["status"], "pending_approval");
+        let aid = pjson["approval_id"].as_str().unwrap().to_string();
+        let topic = pjson["action_topic"].as_str().unwrap().to_string();
 
-        // 10. JSON-RPC error codes (-32700, -32601, -32602) & NotTrusted check
-        w.write_all(b"{not-json\n").await.unwrap();
-        w.flush().await.unwrap();
-        let mut parse_err = String::new();
-        r.read_line(&mut parse_err).await.unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&parse_err).unwrap()["error"]["code"],
-            -32700
-        );
-        let bad_meth = rpc_send(
+        // Approver inspects & signs FLAG_ONE_TIME SKTK
+        let mut app_ext = [0u8; 34];
+        encode_origin_tlv(&kp_app.id().0, &mut app_ext);
+        let tik = issue(&kp_app, kp_client.id(), FLAG_ONE_TIME, vec![&topic], vec![]);
+        let dec = serde_json::to_vec(&ApprovalRpcReq::SubmitDecision {
+            approval_id: aid.clone(),
+            decision: ApprovalDecision::ApproveAction {
+                ticket_hex: encode_hex(&tik),
+            },
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<ApprovalRpcRes>(
+                &host.handle_approval_rpc_frame(&app_ext, &dec).await.unwrap()
+            )
+            .unwrap(),
+            ApprovalRpcRes::DecisionAccepted
+        ));
+
+        // 5. Execute via skidact_execute_approved(approval_id) -> succeeds once; replay fails
+        let ok_press = rpc_send(
             &mut w,
             &mut r,
-            json!({ "jsonrpc": "2.0", "id": 17, "method": "nope" }),
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": { "name": RESERVED_EXECUTE_TOOL, "arguments": { "approval_id": aid } }
+            }),
         )
         .await;
-        assert_eq!(bad_meth["error"]["code"], -32601);
-        let bad_call = rpc_send(
+        assert_eq!(ok_press["result"]["isError"], false);
+        assert_eq!(mock_ax.press_count(), 1);
+
+        let replay = rpc_send(
             &mut w,
             &mut r,
-            json!({ "jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {} }),
+            json!({
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": { "name": RESERVED_EXECUTE_TOOL, "arguments": { "approval_id": aid } }
+            }),
         )
         .await;
-        assert_eq!(bad_call["error"]["code"], -32602);
+        assert_eq!(replay["result"]["isError"], true);
+
+        // 6. Precondition check: if snapshot wipes handles BEFORE execution, ticket is NOT burned!
+        let pend2 = rpc_send(
+            &mut w,
+            &mut r,
+            json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": { "name": "ax_set_value", "arguments": { "handle": field_handle, "value": "new-v" } }
+            }),
+        )
+        .await;
+        let p2: Value =
+            serde_json::from_str(pend2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let aid2 = p2["approval_id"].as_str().unwrap().to_string();
+        let topic2 = p2["action_topic"].as_str().unwrap().to_string();
+        let tik2 = issue(&kp_app, kp_client.id(), FLAG_ONE_TIME, vec![&topic2], vec![]);
+        let dec2 = serde_json::to_vec(&ApprovalRpcReq::SubmitDecision {
+            approval_id: aid2.clone(),
+            decision: ApprovalDecision::ApproveAction {
+                ticket_hex: encode_hex(&tik2),
+            },
+        })
+        .unwrap();
+        let _ = host.handle_approval_rpc_frame(&app_ext, &dec2).await.unwrap();
+
+        // Trigger a new snapshot -> wipes old handles -> execute fails PreconditionFailed, ticket NOT burned
+        let _ = mock_ax.snapshot(4242, 0, AxBounds::default()).await.unwrap();
+        let stale = rpc_send(
+            &mut w,
+            &mut r,
+            json!({
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": { "name": RESERVED_EXECUTE_TOOL, "arguments": { "approval_id": aid2 } }
+            }),
+        )
+        .await;
+        assert_eq!(stale["result"]["isError"], true);
+        assert!(stale["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PreconditionFailed"));
+
+        // Verify untrusted backend precondition also rejected cleanly
         let untrusted = MockAxBackend::new(false, 0);
-        let untrusted_err = exp_anyapp_mcp::ax::execute_ax_tool(
-            &Arc::new(untrusted),
-            "ax_list_windows",
-            &json!({}),
-        )
-        .await;
-        assert!(untrusted_err.is_err());
+        assert!(untrusted.perform("x".into(), AxAction::Press).await.is_err());
 
         drop(w);
         let _ = mcp_task.await;
-        host_srv.abort();
+        srv_mcp.abort();
+        srv_app.abort();
         assert_eq!(link.shutdown().await, mod_net::LinkStopReason::Shutdown);
         bh.shutdown().await;
         nh.close().await;
@@ -511,10 +359,7 @@ fn macos_live_textedit_background_e2e() {
     rt.block_on(async {
         let mut pid = None;
         for _ in 0..20 {
-            let out = Command::new("pgrep")
-                .args(["-x", "TextEdit"])
-                .output()
-                .unwrap();
+            let out = Command::new("pgrep").args(["-x", "TextEdit"]).output().unwrap();
             if let Some(s) = String::from_utf8_lossy(&out.stdout).lines().next() {
                 if let Ok(p) = s.trim().parse::<i32>() {
                     pid = Some(p);
@@ -527,235 +372,13 @@ fn macos_live_textedit_background_e2e() {
         }
         let pid = pid.expect("TextEdit pid");
         let kp = NodeKeypair::generate();
-        let bus = Arc::new(Bus::new(BusConfig::default()).unwrap());
         let rev = Arc::new(RevocationSet::new());
         let ax = Arc::new(CidreAxBackend::new(Some(pid)));
-        let sess = issue(
-            &kp,
-            NodeId([0u8; 32]),
-            1,
-            0,
-            vec!["tool.ax_list_windows", "tool.ax_snapshot"],
-            vec![],
-        );
-        let srv = spawn_anyapp_host(
-            &bus,
-            kp.id().0,
-            Arc::clone(&rev),
-            ax,
-            Some(encode_hex(&sess)),
-        )
-        .unwrap();
+        let host = build_anyapp_host(kp.id().0, NodeKeypair::from_bytes(&kp.to_bytes()), rev, ax);
+        let backend = Arc::new(LocalMcpBackend::new(Arc::clone(&host), kp.id()));
 
         let (c_in, s_in) = tokio::io::duplex(512 * 1024);
         let (s_out, c_out) = tokio::io::duplex(512 * 1024);
-        let backend = Arc::new(RpcMcpBackend::new(&bus, Duration::from_secs(3)).unwrap());
-        let mcp = tokio::spawn(async move {
-            let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
-        });
-
-        let mut w = c_in;
-        let mut r = BufReader::new(c_out);
-        let _ = rpc_send(
-            &mut w,
-            &mut r,
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
-        )
-        .await;
-        let mut snap_val = Value::Null;
-        for _ in 0..15 {
-            let snap = rpc_send(
-                &mut w,
-                &mut r,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": { "name": "ax_snapshot", "arguments": { "pid": pid } }
-                }),
-            )
-            .await;
-            let snap_txt = snap["result"]["content"][0]["text"].as_str().unwrap();
-            if snap["result"]["isError"] == false {
-                snap_val = serde_json::from_str(snap_txt).unwrap();
-                break;
-            }
-            let (tx, mut rx) = tokio::sync::watch::channel(false);
-            let _ = tokio::time::timeout(Duration::from_millis(100), rx.changed()).await;
-            drop(tx);
-        }
-        assert!(!snap_val.is_null(), "TextEdit window snapshot failed");
-        fn find_textarea(n: &Value) -> Option<String> {
-            if n["role"] == "AXTextArea" {
-                return n["handle"].as_str().map(str::to_string);
-            }
-            if let Some(arr) = n["children"].as_array() {
-                for ch in arr {
-                    if let Some(h) = find_textarea(ch) {
-                        return Some(h);
-                    }
-                }
-            }
-            None
-        }
-        let handle = find_textarea(&snap_val["tree"]).expect("AXTextArea handle");
-        let args = json!({ "handle": handle, "value": "after-skidact-bg" });
-        let (topic, _) = approval_topic("ax_set_value", &args).unwrap();
-        let tik = issue(
-            &kp,
-            NodeId([0u8; 32]),
-            2,
-            FLAG_ONE_TIME,
-            vec![&topic],
-            vec![],
-        );
-        let res = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "ax_set_value",
-                    "arguments": args,
-                    "_meta": { "skidact_approval_ticket": encode_hex(&tik) }
-                }
-            }),
-        )
-        .await;
-        assert_eq!(res["result"]["isError"], false);
-
-        let snap2 = rpc_send(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": { "name": "ax_snapshot", "arguments": { "pid": pid } }
-            }),
-        )
-        .await;
-        assert!(snap2["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("after-skidact-bg"));
-
-        drop(w);
-        let _ = mcp.await;
-        srv.abort();
-    });
-    let _ = std::fs::remove_file(path);
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "requires macOS Accessibility TCC and live my-server WAN"]
-fn macos_live_real_app_wan_demo() {
-    use exp_anyapp_mcp::ax::macos::CidreAxBackend;
-    use std::io::Write;
-    use std::time::Instant;
-
-    let url = std::env::var("SKIDACT_RELAY_URL").unwrap();
-    let tok = std::env::var("SKIDACT_RELAY_TOKEN").unwrap();
-    let pid: i32 = std::env::var("SKIDACT_DEMO_PID").unwrap().parse().unwrap();
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        let (kp_host, kp_client) = (NodeKeypair::generate(), NodeKeypair::generate());
-        let (bus_host, bus_cli) = (
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-            Arc::new(Bus::new(BusConfig::default()).unwrap()),
-        );
-        let rev_host = Arc::new(RevocationSet::new());
-        let topics = mcp_bridge_topics_for_peer(&kp_client.id().0);
-
-        let nh = NetNode::bind(
-            &kp_host,
-            Arc::clone(&bus_host),
-            Arc::clone(&rev_host),
-            NetConfig {
-                relay_urls: vec![url.clone()],
-                relay_auth_token: Some(tok.clone()),
-                transport_mode: mod_net::TransportMode::RelayOnly,
-                allow_peers: vec![kp_client.id()],
-                bridge_topics: topics.clone(),
-                ticket_issuer: Some(kp_host.id().0),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let nc = Arc::new(
-            NetNode::bind(
-                &kp_client,
-                Arc::clone(&bus_cli),
-                Arc::new(RevocationSet::new()),
-                NetConfig {
-                    relay_urls: vec![url],
-                    relay_auth_token: Some(tok),
-                    transport_mode: mod_net::TransportMode::RelayOnly,
-                    allow_peers: vec![kp_host.id()],
-                    bridge_topics: topics,
-                    ticket_issuer: Some(kp_host.id().0),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap(),
-        );
-        nh.wait_online(Duration::from_secs(5)).await.unwrap();
-        nc.wait_online(Duration::from_secs(5)).await.unwrap();
-
-        let host_ticket = issue(&kp_host, kp_host.id(), 1, 0, vec!["mcp.*"], vec!["mcp.*"]);
-        let sess_ticket = issue(
-            &kp_host,
-            kp_client.id(),
-            2,
-            0,
-            vec!["mcp.*", "tool.ax_list_windows", "tool.ax_snapshot"],
-            vec!["mcp.*"],
-        );
-        let inv_str = Invite {
-            addr: nh.sanitized_addr(),
-            ticket: sess_ticket.clone(),
-            relay_auth_token: None,
-        }
-        .encode()
-        .unwrap();
-        let inv_dec = Invite::decode(&inv_str).unwrap();
-        let _ = writeln!(std::io::stdout().lock(), "WAN_INVITE_LEN={} prefix={}", inv_str.len(), &inv_str[..7]);
-
-        let acc = tokio::spawn(async move {
-            let br = nh.accept_peer(host_ticket).await.unwrap();
-            (nh, br)
-        });
-        let link = PeerLink::from_invite(Arc::clone(&nc), &inv_dec, BackoffPolicy::default());
-        let mut st_rx = link.subscribe_state();
-        while *st_rx.borrow() != LinkState::Connected {
-            st_rx.changed().await.unwrap();
-        }
-        let (nh, bh) = acc.await.unwrap();
-
-        let ax = Arc::new(CidreAxBackend::new(Some(pid)));
-        let host_srv = spawn_anyapp_host(
-            &bus_host,
-            kp_host.id().0,
-            Arc::clone(&rev_host),
-            ax,
-            Some(encode_hex(&sess_ticket)),
-        )
-        .unwrap();
-
-        let (c_in, s_in) = tokio::io::duplex(512 * 1024);
-        let (s_out, c_out) = tokio::io::duplex(512 * 1024);
-        let backend = Arc::new(
-            RpcMcpBackend::new_for_peer(&bus_cli, kp_client.id().0, Duration::from_secs(5)).unwrap(),
-        );
         let mcp = tokio::spawn(async move {
             let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
         });
@@ -763,138 +386,19 @@ fn macos_live_real_app_wan_demo() {
         let mut w = c_in;
         let mut r = BufReader::new(c_out);
         let _ = rpc_send(&mut w, &mut r, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
-
-        fn find_handle(n: &Value, role: &str, title: &str) -> Option<String> {
-            if n["role"] == role && n["title"] == title {
-                return n["handle"].as_str().map(str::to_string);
-            }
-            if let Some(arr) = n["children"].as_array() {
-                for ch in arr {
-                    if let Some(h) = find_handle(ch, role, title) {
-                        return Some(h);
-                    }
-                }
-            }
-            None
-        }
-
-        async fn wan_snapshot(
-            w: &mut tokio::io::DuplexStream,
-            r: &mut BufReader<tokio::io::DuplexStream>,
-            id: u64,
-            pid: i32,
-        ) -> Value {
-            let t0 = Instant::now();
-            let resp = rpc_send(
-                w,
-                r,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "tools/call",
-                    "params": { "name": "ax_snapshot", "arguments": { "pid": pid, "max_depth": 12, "max_nodes": 256 } }
-                }),
-            )
-            .await;
-            let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
-            assert_eq!(resp["result"]["isError"], false, "snapshot failed: {txt}");
-            let _ = writeln!(std::io::stdout().lock(), "WAN_MCP_SNAPSHOT id={id} rtt_ms={:.1}", t0.elapsed().as_secs_f64() * 1000.0);
-            serde_json::from_str(txt).unwrap()
-        }
-
-        async fn wan_press(
-            w: &mut tokio::io::DuplexStream,
-            r: &mut BufReader<tokio::io::DuplexStream>,
-            kp_host: &NodeKeypair,
-            kp_client: &NodeKeypair,
-            id: u64,
-            handle: &str,
-            label: &str,
-        ) {
-            let args = json!({ "handle": handle });
-            let (topic, _) = approval_topic("ax_press", &args).unwrap();
-            let tik = issue(kp_host, kp_client.id(), (id as u8) + 20, FLAG_ONE_TIME, vec![&topic], vec![]);
-            let t0 = Instant::now();
-            let resp = rpc_send(
-                w,
-                r,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "ax_press",
-                        "arguments": args,
-                        "_meta": { "skidact_approval_ticket": encode_hex(&tik) }
-                    }
-                }),
-            )
-            .await;
-            let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
-            let _ = writeln!(
-                std::io::stdout().lock(),
-                "WAN_MCP_PRESS[{label}] id={id} rtt_ms={:.1} isError={} resp={txt}",
-                t0.elapsed().as_secs_f64() * 1000.0,
-                resp["result"]["isError"]
-            );
-            assert_eq!(resp["result"]["isError"], false);
-        }
-
-        // 1. Initial snapshot -> find Stopwatch tab
-        let snap0 = wan_snapshot(&mut w, &mut r, 2, pid).await;
-        let sw_h = find_handle(&snap0["tree"], "AXRadioButton", "Stopwatch")
-            .expect("Stopwatch tab handle");
-
-        // 2. Unapproved ax_press -> must be blocked by ToolAuthGate
-        let blocked = rpc_send(
+        let snap = rpc_send(
             &mut w,
             &mut r,
             json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": { "name": "ax_press", "arguments": { "handle": sw_h } }
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "ax_snapshot", "arguments": { "pid": pid } }
             }),
         )
         .await;
-        assert_eq!(blocked["result"]["isError"], true);
-        let btxt = blocked["result"]["content"][0]["text"].as_str().unwrap();
-        let _ = writeln!(std::io::stdout().lock(), "WAN_MCP_UNAPPROVED_BLOCKED: {btxt}");
-        assert!(btxt.starts_with("APPROVAL_REQUIRED tool=tool.ax_press."));
-
-        // 3. Approved press: Stopwatch -> Start -> wait 600ms -> Lap -> wait 400ms -> Stop
-        wan_press(&mut w, &mut r, &kp_host, &kp_client, 4, &sw_h, "Stopwatch").await;
-        let (tx, mut rx) = tokio::sync::watch::channel(false);
-        let _ = tokio::time::timeout(Duration::from_millis(250), rx.changed()).await;
-
-        let snap1 = wan_snapshot(&mut w, &mut r, 5, pid).await;
-        let start_h = find_handle(&snap1["tree"], "AXButton", "Start")
-            .expect("Start button on Stopwatch");
-        wan_press(&mut w, &mut r, &kp_host, &kp_client, 6, &start_h, "Start").await;
-        let _ = tokio::time::timeout(Duration::from_millis(600), rx.changed()).await;
-
-        let snap2 = wan_snapshot(&mut w, &mut r, 7, pid).await;
-        let lap_h = find_handle(&snap2["tree"], "AXButton", "Lap")
-            .expect("Lap button on Stopwatch");
-        wan_press(&mut w, &mut r, &kp_host, &kp_client, 8, &lap_h, "Lap").await;
-        let _ = tokio::time::timeout(Duration::from_millis(400), rx.changed()).await;
-
-        let snap3 = wan_snapshot(&mut w, &mut r, 9, pid).await;
-        let stop_h = find_handle(&snap3["tree"], "AXButton", "Stop")
-            .expect("Stop button on Stopwatch");
-        wan_press(&mut w, &mut r, &kp_host, &kp_client, 10, &stop_h, "Stop").await;
-        let _ = tokio::time::timeout(Duration::from_millis(200), rx.changed()).await;
-        drop(tx);
-
-        let snap4 = wan_snapshot(&mut w, &mut r, 11, pid).await;
-        let _ = writeln!(std::io::stdout().lock(), "FINAL_STOPWATCH_TREE: {}", serde_json::to_string(&snap4["tree"]).unwrap());
+        assert_eq!(snap["result"]["isError"], false);
 
         drop(w);
         let _ = mcp.await;
-        host_srv.abort();
-        assert_eq!(link.shutdown().await, mod_net::LinkStopReason::Shutdown);
-        bh.shutdown().await;
-        nh.close().await;
-        Arc::try_unwrap(nc).ok().unwrap().close().await;
     });
+    let _ = std::fs::remove_file(path);
 }

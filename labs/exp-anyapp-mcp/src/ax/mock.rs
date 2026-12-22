@@ -50,6 +50,12 @@ impl AxBackend for MockAxBackend {
         self.trusted
     }
 
+    fn is_handle_valid(&self, handle: &str) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|s| s.handles.contains_key(handle))
+    }
+
     fn list_windows(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<WindowInfo>, AxError>> + Send + '_>> {
