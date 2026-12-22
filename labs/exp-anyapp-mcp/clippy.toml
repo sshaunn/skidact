@@ -1,9 +1,0 @@
-allow-unwrap-in-tests = true
-allow-expect-in-tests = true
-allow-panic-in-tests = true
-allow-indexing-slicing-in-tests = true
-disallowed-methods = [
-    { path = "std::thread::sleep", reason = "Use Tokio virtual time or observable state instead of sleeping" },
-    { path = "tokio::time::sleep", reason = "Use Tokio virtual time or observable state instead of sleeping" },
-    { path = "tokio::time::sleep_until", reason = "Use Tokio virtual time or observable state instead of sleeping" },
-]

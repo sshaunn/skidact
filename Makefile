@@ -1,4 +1,4 @@
-.PHONY: dev verify-fast verify perf lab
+.PHONY: dev verify-fast verify perf
 
 ifeq ($(shell uname -s),Darwin)
   ifeq ($(wildcard /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk),/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk)
@@ -22,7 +22,3 @@ verify: verify-fast
 
 perf:
 	$(CARGO) bench --workspace
-
-lab:
-	@test -n "$(NAME)" || (echo "usage: make lab NAME=exp-foo" && exit 1)
-	$(CARGO) test --manifest-path "labs/$(NAME)/Cargo.toml"
