@@ -12,5 +12,9 @@ tokio = { workspace = true, features = ["sync"] }
 [dev-dependencies]
 proptest.workspace = true
 
+[[bench]]
+name = "perf_gate"
+harness = false
+
 [lints]
 workspace = true

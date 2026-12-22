@@ -151,11 +151,13 @@ fn t5_expiry_skew_min_iat_and_t6_replay_revocation_fail_closed() {
     for i in 0..MAX_REVOCATIONS {
         let mut id = [0u8; 16];
         id[..8].copy_from_slice(&(i as u64).to_le_bytes());
-        rev_full.record_or_revoke(id, 9999, 1000).unwrap();
+        rev_full
+            .record_or_revoke_with_skew(id, 9999, 1000, 0)
+            .unwrap();
     }
     assert_eq!(
         rev_full
-            .record_or_revoke([0xee; 16], 9999, 1000)
+            .record_or_revoke_with_skew([0xee; 16], 9999, 1000, 0)
             .unwrap_err(),
         AuthError::RevocationFull
     );
@@ -241,33 +243,46 @@ fn v031_approver_attenuation_wal_rollback_and_min_iat() {
         vec![],
     )
     .unwrap();
-    let uv = UnverifiedTicket::decode(&raw).unwrap();
+    let _ = raw;
+
+    let strict_policy = VerifyPolicy {
+        max_ttl_s: 120,
+        max_clock_skew_s: 30,
+        min_iat_unix_s: 0,
+        require_one_time_only: true,
+        forbid_wildcards: true,
+        forbid_sub: true,
+    };
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let live_raw = UnverifiedTicket::issue(
+        &kp,
+        sub,
+        random_ticket_id(),
+        now_s,
+        now_s + 100,
+        FLAG_ONE_TIME,
+        vec![exact_topic.clone()],
+        vec![],
+    )
+    .unwrap();
+    let uv = UnverifiedTicket::decode(&live_raw).unwrap();
 
     // Persistent WAL: burn once, drop, reload -> replay MUST fail
     {
         let rev = RevocationSet::with_wal(&wal_path).unwrap();
         let vt = uv
-            .verify(
-                &kp.id().0,
-                &sub,
-                1010,
-                &VerifyPolicy::approver_default(),
-                &rev,
-            )
+            .verify(&kp.id().0, &sub, now_s + 10, &strict_policy, &rev)
             .unwrap();
         assert!(vt.has_exact_pub(&exact_topic));
         assert!(!vt.has_exact_pub(&other_topic));
     }
     let rev2 = RevocationSet::with_wal(&wal_path).unwrap();
     assert_eq!(
-        uv.verify(
-            &kp.id().0,
-            &sub,
-            1020,
-            &VerifyPolicy::approver_default(),
-            &rev2
-        )
-        .unwrap_err(),
+        uv.verify(&kp.id().0, &sub, now_s + 20, &strict_policy, &rev2)
+            .unwrap_err(),
         AuthError::RevokedOrReplayed
     );
 
@@ -286,13 +301,7 @@ fn v031_approver_attenuation_wal_rollback_and_min_iat() {
     assert_eq!(
         UnverifiedTicket::decode(&non_ot)
             .unwrap()
-            .verify(
-                &kp.id().0,
-                &sub,
-                1010,
-                &VerifyPolicy::approver_default(),
-                &rev2
-            )
+            .verify(&kp.id().0, &sub, 1010, &strict_policy, &rev2)
             .unwrap_err(),
         AuthError::PolicyDenied
     );
@@ -307,16 +316,18 @@ fn v031_approver_attenuation_wal_rollback_and_min_iat() {
         vec![],
     )
     .unwrap();
+    let strict_policy = VerifyPolicy {
+        max_ttl_s: 120,
+        max_clock_skew_s: 30,
+        min_iat_unix_s: 0,
+        require_one_time_only: true,
+        forbid_wildcards: true,
+        forbid_sub: true,
+    };
     assert_eq!(
         UnverifiedTicket::decode(&wild)
             .unwrap()
-            .verify(
-                &kp.id().0,
-                &sub,
-                1010,
-                &VerifyPolicy::approver_default(),
-                &rev2
-            )
+            .verify(&kp.id().0, &sub, 1010, &strict_policy, &rev2)
             .unwrap_err(),
         AuthError::PolicyDenied
     );
@@ -334,13 +345,7 @@ fn v031_approver_attenuation_wal_rollback_and_min_iat() {
     assert_eq!(
         UnverifiedTicket::decode(&with_sub)
             .unwrap()
-            .verify(
-                &kp.id().0,
-                &sub,
-                1010,
-                &VerifyPolicy::approver_default(),
-                &rev2
-            )
+            .verify(&kp.id().0, &sub, 1010, &strict_policy, &rev2)
             .unwrap_err(),
         AuthError::PolicyDenied
     );
@@ -375,4 +380,41 @@ fn v031_approver_attenuation_wal_rollback_and_min_iat() {
             .unwrap_err(),
         AuthError::RevokedOrReplayed
     );
+}
+
+#[test]
+fn revocation_wal_sweeps_expired_burns_over_4096_and_persists_min_iat() {
+    let dir = TempDir::new();
+    let wal_dir = dir.0.join("wal_state");
+    std::fs::create_dir_all(&wal_dir).unwrap();
+    std::fs::set_permissions(&wal_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Test load_or_create_keypair + write_secret_file + read_secret_file
+    let k1 = skidact_auth::load_or_create_keypair(&wal_dir).unwrap();
+    let k2 = skidact_auth::load_or_create_keypair(&wal_dir).unwrap();
+    assert_eq!(k1.id(), k2.id());
+    let sec_path = wal_dir.join("secret.env");
+    skidact_auth::write_secret_file(&sec_path, b"TOKEN=abc\n").unwrap();
+    let got = skidact_auth::read_secret_file(&sec_path).unwrap();
+    assert_eq!(got.trim(), "TOKEN=abc");
+
+    // Pre-populate WAL with 4,100 expired records + 1 active record + bump_min_iat
+    let wal_path = wal_dir.join("rev.wal");
+    {
+        let mut raw = Vec::with_capacity(4100 * 24);
+        for i in 0..4100u32 {
+            let mut id = [0u8; 16];
+            id[..4].copy_from_slice(&i.to_le_bytes());
+            raw.extend_from_slice(&id);
+            raw.extend_from_slice(&100u64.to_le_bytes()); // expired in 1970
+        }
+        skidact_auth::write_secret_file(&wal_path, &raw).unwrap();
+    }
+    let rev = RevocationSet::with_wal(&wal_path).unwrap();
+    rev.bump_min_iat(5555);
+    drop(rev);
+
+    // Reload: expired records swept, min_iat persisted!
+    let rev2 = RevocationSet::with_wal(&wal_path).unwrap();
+    assert_eq!(rev2.min_iat_unix_s(), 5555);
 }

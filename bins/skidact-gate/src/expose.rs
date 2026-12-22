@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mod_mcp::{schema_hash, BoxFuture, ToolContext, ToolDef, ToolHandler, ToolRegistry, ToolRisk};
+use mod_mcp::{BoxFuture, ToolContext, ToolDef, ToolHandler, ToolRegistry, ToolRisk};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CHILD_LINE_BYTES: usize = 256 * 1024;
 
 pub struct ChildSandboxConfig {
     pub cmd: Vec<String>,
@@ -25,14 +26,13 @@ struct ChildIo {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: AtomicU64,
-    rug_pulled: AtomicBool,
 }
 
 /// Sandboxed child stdio MCP proxy with `env_clear()`, startup `tools/list` pinning,
 /// and fail-closed rejection on `notifications/tools/list_changed`.
 pub struct SandboxedChildMcp {
     io: Arc<Mutex<ChildIo>>,
-    pinned_hashes: BTreeMap<String, [u8; 32]>,
+    rug_pulled: Arc<AtomicBool>,
     defs: Vec<ToolDef>,
 }
 
@@ -57,16 +57,17 @@ impl SandboxedChildMcp {
         let mut child = cmd.spawn().map_err(|e| format!("spawn child mcp: {e}"))?;
         let stdin = child.stdin.take().ok_or("missing child stdin")?;
         let stdout = BufReader::new(child.stdout.take().ok_or("missing child stdout")?);
+        let rug_pulled = Arc::new(AtomicBool::new(false));
         let io = Arc::new(Mutex::new(ChildIo {
             _child: child,
             stdin,
             stdout,
             next_id: AtomicU64::new(1),
-            rug_pulled: AtomicBool::new(false),
         }));
 
         let _ = Self::rpc_raw(
             &io,
+            &rug_pulled,
             "initialize",
             json!({
                 "protocolVersion": "2026-07-28",
@@ -75,14 +76,13 @@ impl SandboxedChildMcp {
             }),
         )
         .await?;
-        let list_res = Self::rpc_raw(&io, "tools/list", json!({})).await?;
+        let list_res = Self::rpc_raw(&io, &rug_pulled, "tools/list", json!({})).await?;
         let raw_tools = list_res
             .get("tools")
             .and_then(Value::as_array)
             .ok_or("child tools/list missing tools array")?;
 
         let mut defs = Vec::with_capacity(raw_tools.len());
-        let mut pinned_hashes = BTreeMap::new();
         for t in raw_tools {
             let name = t
                 .get("name")
@@ -96,23 +96,26 @@ impl SandboxedChildMcp {
                 ToolRisk::ReadOnly
             };
             let def = ToolDef::new(name, desc, schema, risk).map_err(|e| e.to_string())?;
-            pinned_hashes.insert(def.name.clone(), def.schema_hash);
             defs.push(def);
         }
         Ok(Self {
             io,
-            pinned_hashes,
+            rug_pulled,
             defs,
         })
     }
 
     async fn rpc_raw(
         io: &Arc<Mutex<ChildIo>>,
+        rug_pulled: &Arc<AtomicBool>,
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
+        if rug_pulled.load(Ordering::Acquire) {
+            return Err("child mcp locked: tools/list_changed rug pull detected".into());
+        }
         let mut g = io.lock().await;
-        if g.rug_pulled.load(Ordering::Acquire) {
+        if rug_pulled.load(Ordering::Acquire) {
             return Err("child mcp locked: tools/list_changed rug pull detected".into());
         }
         let id = g.next_id.fetch_add(1, Ordering::Relaxed);
@@ -130,22 +133,15 @@ impl SandboxedChildMcp {
                 .await
                 .map_err(|e| e.to_string())?;
             g.stdin.flush().await.map_err(|e| e.to_string())?;
+            let mut buf = Vec::with_capacity(4096);
             loop {
-                let mut resp = String::new();
-                let n = g
-                    .stdout
-                    .read_line(&mut resp)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if n == 0 {
-                    return Err("child mcp closed stdout".to_string());
-                }
+                let resp = read_bounded_child_line(&mut g.stdout, &mut buf).await?;
                 let val: Value = serde_json::from_str(resp.trim())
                     .map_err(|e| format!("bad child json: {e}"))?;
                 if val.get("method").and_then(Value::as_str)
                     == Some("notifications/tools/list_changed")
                 {
-                    g.rug_pulled.store(true, Ordering::Release);
+                    rug_pulled.store(true, Ordering::Release);
                     return Err("rug pull blocked: child emitted tools/list_changed".into());
                 }
                 if val.get("id").and_then(Value::as_u64) == Some(id) {
@@ -165,13 +161,8 @@ impl SandboxedChildMcp {
 
     pub fn register_into(self: &Arc<Self>, registry: &mut ToolRegistry) -> Result<(), String> {
         for def in &self.defs {
-            let expected_hash = *self
-                .pinned_hashes
-                .get(&def.name)
-                .ok_or("missing pinned hash")?;
             registry.register(Arc::new(ChildToolProxy {
                 def: def.clone(),
-                expected_hash,
                 child: Arc::clone(self),
             }))?;
         }
@@ -179,15 +170,47 @@ impl SandboxedChildMcp {
     }
 
     pub fn is_rug_pulled(&self) -> bool {
-        self.io
-            .try_lock()
-            .is_ok_and(|g| g.rug_pulled.load(Ordering::Acquire))
+        self.rug_pulled.load(Ordering::Acquire)
+    }
+}
+
+async fn read_bounded_child_line(
+    stdout: &mut BufReader<ChildStdout>,
+    buf: &mut Vec<u8>,
+) -> Result<String, String> {
+    buf.clear();
+    loop {
+        let slice = stdout.fill_buf().await.map_err(|e| e.to_string())?;
+        if slice.is_empty() {
+            if buf.is_empty() {
+                return Err("child mcp closed stdout".to_string());
+            }
+            return String::from_utf8(std::mem::take(buf))
+                .map_err(|_| "child emitted non-utf8 json".to_string());
+        }
+        if let Some(pos) = slice.iter().position(|b| *b == b'\n') {
+            if buf.len().saturating_add(pos + 1) > MAX_CHILD_LINE_BYTES {
+                stdout.consume(pos + 1);
+                return Err("child stdout line exceeded 256 KiB limit".to_string());
+            }
+            if let Some(head) = slice.get(..=pos) {
+                buf.extend_from_slice(head);
+            }
+            stdout.consume(pos + 1);
+            return String::from_utf8(std::mem::take(buf))
+                .map_err(|_| "child emitted non-utf8 json".to_string());
+        }
+        let adv = slice.len();
+        if buf.len().saturating_add(adv) > MAX_CHILD_LINE_BYTES {
+            return Err("child stdout line exceeded 256 KiB limit".to_string());
+        }
+        buf.extend_from_slice(slice);
+        stdout.consume(adv);
     }
 }
 
 struct ChildToolProxy {
     def: ToolDef,
-    expected_hash: [u8; 32],
     child: Arc<SandboxedChildMcp>,
 }
 
@@ -205,10 +228,6 @@ impl ToolHandler for ChildToolProxy {
             if self.child.is_rug_pulled() {
                 return Err("child rug pull detected".into());
             }
-            let current = schema_hash(&self.def.input_schema).map_err(|e| e.to_string())?;
-            if current != self.expected_hash {
-                return Err("SchemaMismatch: pinned schema altered".into());
-            }
             Ok(())
         })
     }
@@ -219,14 +238,87 @@ impl ToolHandler for ChildToolProxy {
         args: Value,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            SandboxedChildMcp::rpc_raw(
+            let mut out = SandboxedChildMcp::rpc_raw(
                 &self.child.io,
+                &self.child.rug_pulled,
                 "tools/call",
                 json!({ "name": self.def.name, "arguments": args }),
             )
-            .await
+            .await?;
+            DlpRedactor::redact_value(&mut out);
+            Ok(out)
         })
     }
+}
+
+/// Redacts common secret/credential patterns from child MCP tool outputs.
+pub struct DlpRedactor;
+
+impl DlpRedactor {
+    pub fn redact_value(val: &mut Value) {
+        match val {
+            Value::String(s) => *s = Self::redact_str(s),
+            Value::Array(arr) => {
+                for item in arr {
+                    Self::redact_value(item);
+                }
+            }
+            Value::Object(map) => {
+                for v in map.values_mut() {
+                    Self::redact_value(v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn redact_str(s: &str) -> String {
+        if s.contains("-----BEGIN ") && s.contains("PRIVATE KEY-----") {
+            return "[REDACTED_PRIVATE_KEY]".into();
+        }
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        while !rest.is_empty() {
+            if let Some(pos) = find_secret_start(rest) {
+                if let Some(prefix) = rest.get(..pos) {
+                    out.push_str(prefix);
+                }
+                let tail = rest.get(pos..).unwrap_or("");
+                let tok_end = tail
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+                    .unwrap_or(tail.len());
+                let tok = tail.get(..tok_end).unwrap_or("");
+                if is_secret_token(tok) {
+                    out.push_str(if tok.starts_with("eyJ") {
+                        "[REDACTED_JWT]"
+                    } else {
+                        "[REDACTED_TOKEN]"
+                    });
+                } else {
+                    out.push_str(tok);
+                }
+                rest = tail.get(tok_end..).unwrap_or("");
+            } else {
+                out.push_str(rest);
+                break;
+            }
+        }
+        out
+    }
+}
+
+fn find_secret_start(s: &str) -> Option<usize> {
+    ["sk-", "ghp_", "AKIA", "eyJ", "Bearer "]
+        .iter()
+        .filter_map(|p| s.find(p))
+        .min()
+}
+
+fn is_secret_token(tok: &str) -> bool {
+    (tok.starts_with("sk-") && tok.len() >= 14)
+        || (tok.starts_with("ghp_") && tok.len() >= 14)
+        || (tok.starts_with("AKIA") && tok.len() >= 16)
+        || (tok.starts_with("eyJ") && tok.matches('.').count() == 2 && tok.len() >= 20)
 }
 
 /// Parses `KEY=VAL` lines from a `0600` secret env file (skipping blank/comment lines).

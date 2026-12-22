@@ -62,10 +62,77 @@ pub fn save_keypair(dir: &Path, keypair: &NodeKeypair) -> Result<(), AuthError> 
         .mode(0o600)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(dir.join("node.key"))?;
-    let seed = Zeroizing::new(keypair.to_bytes());
+    let seed = keypair.to_bytes();
     f.write_all(&*seed)?;
     f.sync_all()?;
     Ok(())
+}
+
+/// Loads an existing keypair from `dir` or generates and saves a `0600` keypair.
+pub fn load_or_create_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
+    match load_keypair(dir) {
+        Ok(k) => Ok(k),
+        Err(AuthError::Io(_)) => {
+            let k = NodeKeypair::generate();
+            save_keypair(dir, &k)?;
+            Ok(k)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Atomically writes secret bytes (`0600` + `O_NOFOLLOW`) via a temp file + rename.
+pub fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
+    let parent = path.parent().ok_or(AuthError::BadFormat)?;
+    if !parent.exists() {
+        DirBuilder::new().mode(0o700).create(parent)?;
+    }
+    let tmp = parent.join(format!(
+        ".sk-tmp-{}",
+        crate::ticket::encode_hex(&crate::keypair::random_ticket_id())
+    ));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(&tmp)?;
+    let res = (|| -> Result<(), AuthError> {
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        sync_parent_dir(path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Reads a `0600` regular non-symlink secret file into a `Zeroizing<String>`.
+pub fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, AuthError> {
+    let parent = path.parent().ok_or(AuthError::BadFormat)?;
+    let dir_meta = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(parent)?
+        .metadata()?;
+    let mut f = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file()
+        || (meta.mode() & 0o7777) != 0o600
+        || meta.nlink() != 1
+        || meta.uid() != dir_meta.uid()
+    {
+        return Err(AuthError::InsecurePermissions);
+    }
+    let mut buf = Zeroizing::new(String::new());
+    f.read_to_string(&mut buf)?;
+    Ok(buf)
 }
 
 /// Loads `node.key` after verifying via `fstat` (`fd.metadata()`) that it is a regular
@@ -91,7 +158,7 @@ pub fn load_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
 }
 
 /// Opens or creates a `0600` append-only WAL file with `O_NOFOLLOW` inside a `0700` directory.
-pub(crate) fn open_wal_file(path: &Path) -> Result<std::fs::File, AuthError> {
+pub fn open_wal_file(path: &Path) -> Result<std::fs::File, AuthError> {
     let parent = path.parent().ok_or(AuthError::BadFormat)?;
     let dir_uid = ensure_secure_dir(parent)?;
     let f = OpenOptions::new()
@@ -113,7 +180,7 @@ pub(crate) fn open_wal_file(path: &Path) -> Result<std::fs::File, AuthError> {
 }
 
 /// Fsyncs the parent directory of `path` using `O_NOFOLLOW` (zero unsafe).
-pub(crate) fn sync_parent_dir(path: &Path) -> Result<(), AuthError> {
+pub fn sync_parent_dir(path: &Path) -> Result<(), AuthError> {
     let parent = path.parent().ok_or(AuthError::BadFormat)?;
     let dir = OpenOptions::new()
         .read(true)

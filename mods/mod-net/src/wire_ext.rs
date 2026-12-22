@@ -1,15 +1,12 @@
 use bytes::{BufMut, Bytes, BytesMut};
 use skidact_auth::NodeId;
-use skidact_wire::{
-    parse_origin_tlv, validate_topic_name, FrameHeader, TopicId, HEADER_LEN, MAX_PAYLOAD_LEN,
-};
+use skidact_wire::{parse_origin_tlv, validate_topic_name, TopicId, MAX_PAYLOAD_LEN};
 
 use crate::NetError;
 
 pub use skidact_wire::{ORIGIN_TLV_LEN, TLV_ORIGIN_NODE_ID};
 pub const PERM_PUB: u8 = 0x01;
 pub const PERM_SUB: u8 = 0x02;
-pub const PERM_BULK: u8 = 0x04;
 pub(crate) const MAX_HELLO_BYTES: usize = 64 * 1024;
 
 /// Handshake payload exchanged on Bi-Stream #0 (`ticket` + `[(tid, perms, topic)]`).
@@ -133,23 +130,4 @@ pub fn decode_hello(buf: &[u8]) -> Result<BridgeHello, NetError> {
         return Err(NetError::Protocol("trailing hello bytes".into()));
     }
     Ok(BridgeHello { ticket, topics })
-}
-
-/// Packs `[24B header][payload]` into a single `Bytes` buffer for QUIC datagrams.
-pub fn encode_datagram_frame(hdr: &FrameHeader, payload: &[u8]) -> Result<Bytes, NetError> {
-    let mut h = [0u8; HEADER_LEN];
-    hdr.encode(&mut h)?;
-    let mut buf = BytesMut::with_capacity(HEADER_LEN + payload.len());
-    buf.put_slice(&h);
-    buf.put_slice(payload);
-    Ok(buf.freeze())
-}
-
-/// Zero-copy decode of a QUIC datagram `[24B header][payload]`.
-pub fn decode_datagram_frame(raw: Bytes) -> Result<(FrameHeader, Bytes), NetError> {
-    let hdr = FrameHeader::decode(&raw)?;
-    if raw.len() != HEADER_LEN + hdr.payload_len as usize {
-        return Err(NetError::Protocol("datagram len mismatch".into()));
-    }
-    Ok((hdr, raw.slice(HEADER_LEN..)))
 }

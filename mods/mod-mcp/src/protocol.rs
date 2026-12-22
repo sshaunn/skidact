@@ -1,14 +1,12 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Semaphore};
-use tokio::task::JoinHandle;
 
-use crate::host::{ApprovalPollState, McpRpcReq, McpRpcRes};
 use crate::jcs::parse_strict_jcs_json;
+use crate::wire::{McpRpcReq, McpRpcRes};
 use crate::{BoxFuture, RESERVED_EXECUTE_TOOL};
 
 pub const MAX_JSONRPC_LINE_BYTES: usize = 256 * 1024;
@@ -45,7 +43,6 @@ impl<T: RpcTransport> McpBackend for RemoteMcpBackend<T> {
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcReq {
-    #[allow(dead_code, reason = "validated as 2.0 on dispatch")]
     jsonrpc: Option<String>,
     id: Option<Value>,
     method: String,
@@ -53,16 +50,9 @@ struct JsonRpcReq {
     params: Value,
 }
 
-#[derive(Default)]
-struct ServerState {
-    initialized: bool,
-    supports_tasks: bool,
-    inflight: HashMap<String, JoinHandle<()>>,
-}
-
 pub struct McpServer<B: McpBackend> {
     backend: Arc<B>,
-    state: Arc<Mutex<ServerState>>,
+    initialized: Arc<Mutex<bool>>,
     sem: Arc<Semaphore>,
 }
 
@@ -70,54 +60,39 @@ impl<B: McpBackend> McpServer<B> {
     pub fn new(backend: Arc<B>) -> Self {
         Self {
             backend,
-            state: Arc::new(Mutex::new(ServerState::default())),
+            initialized: Arc::new(Mutex::new(false)),
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
         }
     }
 
     async fn handle_line(&self, line: &str, out_tx: &mpsc::Sender<String>) {
-        let parsed: Result<Value, _> = parse_strict_jcs_json(line);
-        let val = match parsed {
-            Ok(v) => v,
-            Err(_) => {
-                let _ = send_err(out_tx, Value::Null, -32700, "parse error").await;
-                return;
-            }
+        let Ok(val) = parse_strict_jcs_json(line) else {
+            let _ = send_err(out_tx, Value::Null, -32700, "parse error").await;
+            return;
         };
-        let req: JsonRpcReq = match serde_json::from_value(val) {
-            Ok(r) => r,
-            Err(_) => {
-                let _ = send_err(out_tx, Value::Null, -32600, "invalid request").await;
-                return;
-            }
+        let Ok(req) = serde_json::from_value::<JsonRpcReq>(val) else {
+            let _ = send_err(out_tx, Value::Null, -32600, "invalid request").await;
+            return;
         };
+        if req.jsonrpc.as_deref() != Some("2.0") {
+            let id = req.id.unwrap_or(Value::Null);
+            let _ = send_err(out_tx, id, -32600, "invalid jsonrpc version").await;
+            return;
+        }
         let Some(id) = req.id else {
-            if req.method == "notifications/cancelled" {
-                self.handle_cancelled(&req.params).await;
-            }
             return;
         };
 
         if req.method == "initialize" {
-            let tasks_ok = client_supports_tasks(&req.params);
-            if let Ok(mut g) = self.state.lock() {
-                g.initialized = true;
-                g.supports_tasks = tasks_ok;
+            if let Ok(mut g) = self.initialized.lock() {
+                *g = true;
             }
-            let caps = if tasks_ok {
-                json!({
-                    "tools": { "listChanged": false },
-                    "extensions": { "io.modelcontextprotocol/tasks": {} }
-                })
-            } else {
-                json!({ "tools": { "listChanged": false } })
-            };
             let resp = json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
                     "protocolVersion": "2026-07-28",
-                    "capabilities": caps,
+                    "capabilities": { "tools": { "listChanged": false } },
                     "serverInfo": { "name": "skidact-mod-mcp", "version": env!("CARGO_PKG_VERSION") }
                 }
             });
@@ -125,10 +100,7 @@ impl<B: McpBackend> McpServer<B> {
             return;
         }
 
-        let (initialized, supports_tasks) = self
-            .state
-            .lock()
-            .map_or((false, false), |g| (g.initialized, g.supports_tasks));
+        let initialized = self.initialized.lock().is_ok_and(|g| *g);
         if !initialized {
             let _ = send_err(out_tx, id, -32600, "server not initialized").await;
             return;
@@ -138,56 +110,18 @@ impl<B: McpBackend> McpServer<B> {
             let _ = send_err(out_tx, id, -32000, "too many concurrent requests").await;
             return;
         };
-        let id_key = id.to_string();
         let backend = Arc::clone(&self.backend);
         let tx = out_tx.clone();
-        let st = Arc::clone(&self.state);
-        let id_key_clean = id_key.clone();
-        let handle = tokio::spawn(async move {
+        tokio::spawn(async move {
             let _permit = permit;
-            let resp =
-                dispatch_method(&*backend, supports_tasks, id, &req.method, req.params).await;
+            let resp = dispatch_method(&*backend, id, &req.method, req.params).await;
             let _ = tx.send(resp.to_string()).await;
-            if let Ok(mut g) = st.lock() {
-                g.inflight.remove(&id_key_clean);
-            }
         });
-        if let Ok(mut g) = self.state.lock() {
-            g.inflight.insert(id_key, handle);
-        }
     }
-
-    async fn handle_cancelled(&self, params: &Value) {
-        if let Some(req_id) = params.get("requestId") {
-            let key = req_id.to_string();
-            if let Ok(mut g) = self.state.lock() {
-                if let Some(h) = g.inflight.remove(&key) {
-                    h.abort();
-                }
-            }
-        }
-        if let Some(aid) = params.get("approvalId").and_then(Value::as_str) {
-            let _ = self
-                .backend
-                .roundtrip(McpRpcReq::CancelApproval {
-                    approval_id: aid.to_string(),
-                })
-                .await;
-        }
-    }
-}
-
-fn client_supports_tasks(params: &Value) -> bool {
-    let caps = params.get("capabilities");
-    caps.and_then(|c| c.get("extensions"))
-        .and_then(|e| e.get("io.modelcontextprotocol/tasks"))
-        .is_some()
-        || caps.and_then(|c| c.get("tasks")).is_some()
 }
 
 async fn dispatch_method<B: McpBackend>(
     backend: &B,
-    supports_tasks: bool,
     id: Value,
     method: &str,
     params: Value,
@@ -205,87 +139,29 @@ async fn dispatch_method<B: McpBackend>(
                         })
                     })
                     .collect();
-                if !supports_tasks {
-                    list.push(json!({
-                        "name": RESERVED_EXECUTE_TOOL,
-                        "description": "Execute a previously approved high-risk action by approval_id",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "approval_id": { "type": "string" }
-                            },
-                            "required": ["approval_id"]
-                        }
-                    }));
-                }
+                list.push(json!({
+                    "name": RESERVED_EXECUTE_TOOL,
+                    "description": "Execute a previously approved high-risk action by approval_id",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "approval_id": { "type": "string" }
+                        },
+                        "required": ["approval_id"]
+                    }
+                }));
                 json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": list } })
             }
             Ok(McpRpcRes::Err { message }) => err_val(id, -32000, &message),
             Ok(_) => err_val(id, -32000, "unexpected list response"),
             Err(e) => err_val(id, -32000, &e),
         },
-        "tools/call" => handle_tools_call(backend, supports_tasks, id, params).await,
-        "tasks/get" => {
-            let Some(tid) = params.get("taskId").and_then(Value::as_str) else {
-                return err_val(id, -32602, "missing taskId");
-            };
-            match backend
-                .roundtrip(McpRpcReq::PollApproval {
-                    approval_id: tid.to_string(),
-                })
-                .await
-            {
-                Ok(McpRpcRes::Poll { state }) => {
-                    let status = match state {
-                        ApprovalPollState::Pending | ApprovalPollState::Approved => {
-                            "input_required"
-                        }
-                        ApprovalPollState::Executing => "working",
-                        ApprovalPollState::Completed { .. } => "completed",
-                        ApprovalPollState::Denied | ApprovalPollState::Expired => "failed",
-                        ApprovalPollState::Cancelled => "cancelled",
-                    };
-                    json!({ "jsonrpc": "2.0", "id": id, "result": { "taskId": tid, "status": status } })
-                }
-                Ok(McpRpcRes::Err { message }) => err_val(id, -32000, &message),
-                Ok(_) => err_val(id, -32000, "unexpected poll response"),
-                Err(e) => err_val(id, -32000, &e),
-            }
-        }
-        "tasks/result" => {
-            let Some(tid) = params.get("taskId").and_then(Value::as_str) else {
-                return err_val(id, -32602, "missing taskId");
-            };
-            redeem_approved(backend, id, tid.to_string(), None).await
-        }
-        "tasks/cancel" => {
-            let Some(tid) = params.get("taskId").and_then(Value::as_str) else {
-                return err_val(id, -32602, "missing taskId");
-            };
-            match backend
-                .roundtrip(McpRpcReq::CancelApproval {
-                    approval_id: tid.to_string(),
-                })
-                .await
-            {
-                Ok(McpRpcRes::Cancelled) => {
-                    json!({ "jsonrpc": "2.0", "id": id, "result": { "taskId": tid, "status": "cancelled" } })
-                }
-                Ok(McpRpcRes::Err { message }) => err_val(id, -32000, &message),
-                Ok(_) => err_val(id, -32000, "unexpected cancel response"),
-                Err(e) => err_val(id, -32000, &e),
-            }
-        }
+        "tools/call" => handle_tools_call(backend, id, params).await,
         _ => err_val(id, -32601, "method not found"),
     }
 }
 
-async fn handle_tools_call<B: McpBackend>(
-    backend: &B,
-    supports_tasks: bool,
-    id: Value,
-    params: Value,
-) -> Value {
+async fn handle_tools_call<B: McpBackend>(backend: &B, id: Value, params: Value) -> Value {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return err_val(id, -32602, "missing tool name");
     };
@@ -297,12 +173,24 @@ async fn handle_tools_call<B: McpBackend>(
         let Some(aid) = args.get("approval_id").and_then(Value::as_str) else {
             return err_val(id, -32602, "missing approval_id");
         };
-        let ticket_hex = params
-            .get("_meta")
-            .and_then(|m| m.get("skidact_approval_ticket"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        return redeem_approved(backend, id, aid.to_string(), ticket_hex).await;
+        return match backend
+            .roundtrip(McpRpcReq::ExecuteApproved {
+                approval_id: aid.to_string(),
+            })
+            .await
+        {
+            Ok(McpRpcRes::Ok { result, lease_id }) => {
+                let payload = if let Some(lid) = lease_id {
+                    json!({ "result": result, "lease_id": lid })
+                } else {
+                    result
+                };
+                tool_ok(id, payload)
+            }
+            Ok(McpRpcRes::Err { message }) => tool_err(id, &message),
+            Ok(_) => tool_err(id, "unexpected redeem response"),
+            Err(e) => tool_err(id, &e),
+        };
     }
 
     let lease_id = args
@@ -331,62 +219,19 @@ async fn handle_tools_call<B: McpBackend>(
             };
             tool_ok(id, payload)
         }
-        Ok(McpRpcRes::PendingApproval { challenge }) => {
-            if supports_tasks && params.get("task").is_some() {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "task": {
-                            "taskId": challenge.approval_id,
-                            "status": "input_required",
-                            "_meta": { "skidact_approval": challenge }
-                        }
-                    }
-                })
-            } else {
-                tool_ok(
-                    id,
-                    json!({
-                        "status": "pending_approval",
-                        "approval_id": challenge.approval_id,
-                        "action_digest": challenge.action_digest_hex,
-                        "action_topic": challenge.action_topic,
-                        "lease_topic": challenge.lease_topic,
-                        "expires_at": challenge.expires_at_unix_s
-                    }),
-                )
-            }
-        }
+        Ok(McpRpcRes::PendingApproval { challenge }) => tool_ok(
+            id,
+            json!({
+                "status": "pending_approval",
+                "approval_id": challenge.approval_id,
+                "action_digest": challenge.action_digest_hex,
+                "action_topic": challenge.action_topic,
+                "lease_topic": challenge.lease_topic,
+                "expires_at": challenge.expires_at_unix_s
+            }),
+        ),
         Ok(McpRpcRes::Err { message }) => tool_err(id, &message),
         Ok(_) => tool_err(id, "unexpected call response"),
-        Err(e) => tool_err(id, &e),
-    }
-}
-
-async fn redeem_approved<B: McpBackend>(
-    backend: &B,
-    id: Value,
-    approval_id: String,
-    ticket_hex: Option<String>,
-) -> Value {
-    match backend
-        .roundtrip(McpRpcReq::ExecuteApproved {
-            approval_id,
-            ticket_hex,
-        })
-        .await
-    {
-        Ok(McpRpcRes::Ok { result, lease_id }) => {
-            let payload = if let Some(lid) = lease_id {
-                json!({ "result": result, "lease_id": lid })
-            } else {
-                result
-            };
-            tool_ok(id, payload)
-        }
-        Ok(McpRpcRes::Err { message }) => tool_err(id, &message),
-        Ok(_) => tool_err(id, "unexpected redeem response"),
         Err(e) => tool_err(id, &e),
     }
 }
@@ -416,6 +261,66 @@ async fn send_err(tx: &mpsc::Sender<String>, id: Value, code: i64, msg: &str) ->
     tx.send(err_val(id, code, msg).to_string()).await.is_ok()
 }
 
+enum LineRead {
+    Eof,
+    Line(Vec<u8>),
+    TooLong,
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> Result<LineRead, String> {
+    buf.clear();
+    loop {
+        let slice = reader.fill_buf().await.map_err(|e| e.to_string())?;
+        if slice.is_empty() {
+            return if buf.is_empty() {
+                Ok(LineRead::Eof)
+            } else {
+                Ok(LineRead::Line(std::mem::take(buf)))
+            };
+        }
+        if let Some(pos) = slice.iter().position(|b| *b == b'\n') {
+            let need = buf.len().saturating_add(pos + 1);
+            if need > MAX_JSONRPC_LINE_BYTES {
+                reader.consume(pos + 1);
+                buf.clear();
+                return Ok(LineRead::TooLong);
+            }
+            if let Some(head) = slice.get(..=pos) {
+                buf.extend_from_slice(head);
+            }
+            reader.consume(pos + 1);
+            return Ok(LineRead::Line(std::mem::take(buf)));
+        }
+        let adv = slice.len();
+        if buf.len().saturating_add(adv) > MAX_JSONRPC_LINE_BYTES {
+            let mut drained = buf.len().saturating_add(adv);
+            buf.clear();
+            reader.consume(adv);
+            loop {
+                let s = reader.fill_buf().await.map_err(|e| e.to_string())?;
+                if s.is_empty() {
+                    return Ok(LineRead::TooLong);
+                }
+                if let Some(p) = s.iter().position(|b| *b == b'\n') {
+                    reader.consume(p + 1);
+                    return Ok(LineRead::TooLong);
+                }
+                let a = s.len();
+                drained = drained.saturating_add(a);
+                reader.consume(a);
+                if drained > MAX_DRAIN_BYTES {
+                    return Err("oversized line drain limit exceeded".into());
+                }
+            }
+        }
+        buf.extend_from_slice(slice);
+        reader.consume(adv);
+    }
+}
+
 /// Serves bounded 256 KiB NDJSON MCP stdio traffic (`<= 4 MiB` oversized line drain cap).
 pub async fn serve_mcp_stdio<R, W, B>(
     mut reader: R,
@@ -440,50 +345,29 @@ where
         }
     });
 
-    let mut buf = Vec::with_capacity(4096);
+    let mut scratch = Vec::with_capacity(4096);
+    let mut res = Ok(());
     loop {
-        buf.clear();
-        let n = reader
-            .read_until(b'\n', &mut buf)
-            .await
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        if buf.len() > MAX_JSONRPC_LINE_BYTES {
-            let mut drained = buf.len();
-            if !buf.ends_with(b"\n") {
-                loop {
-                    let slice = reader.fill_buf().await.map_err(|e| e.to_string())?;
-                    if slice.is_empty() {
-                        break;
-                    }
-                    if let Some(pos) = slice.iter().position(|b| *b == b'\n') {
-                        reader.consume(pos + 1);
-                        break;
-                    }
-                    let adv = slice.len();
-                    drained = drained.saturating_add(adv);
-                    reader.consume(adv);
-                    if drained > MAX_DRAIN_BYTES {
-                        drop(out_tx);
-                        let _ = writer_task.await;
-                        return Err("oversized line drain limit exceeded".into());
-                    }
+        match read_bounded_line(&mut reader, &mut scratch).await {
+            Ok(LineRead::Eof) => break,
+            Ok(LineRead::TooLong) => {
+                let _ = send_err(&out_tx, Value::Null, -32600, "line exceeds 256 KiB limit").await;
+            }
+            Ok(LineRead::Line(line_bytes)) => {
+                let line = String::from_utf8_lossy(&line_bytes);
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    server.handle_line(trimmed, &out_tx).await;
                 }
             }
-            let _ = send_err(&out_tx, Value::Null, -32600, "line exceeds 256 KiB limit").await;
-            continue;
+            Err(e) => {
+                res = Err(e);
+                break;
+            }
         }
-        let line = String::from_utf8_lossy(&buf);
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        server.handle_line(trimmed, &out_tx).await;
     }
 
     drop(out_tx);
     let _ = writer_task.await;
-    Ok(())
+    res
 }

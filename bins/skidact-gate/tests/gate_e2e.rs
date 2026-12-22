@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use mod_mcp::{
     serve_mcp_stdio, verify_receipt_chain, ApprovalChallenge, ApprovalNotifier, ApprovalVerifier,
-    BoxFuture, CapabilityLeaseWal, DlpRedactor, ExecutionReceiptLog, McpHost, McpHostConfig,
-    RemoteMcpBackend, RpcTransport, ToolRegistry, RESERVED_EXECUTE_TOOL,
+    BoxFuture, CapabilityLeaseWal, ExecutionReceiptLog, McpHost, McpHostConfig, RemoteMcpBackend,
+    RpcTransport, ToolRegistry, RESERVED_EXECUTE_TOOL,
 };
 use mod_net::{BackoffPolicy, Invite, LinkState, NetConfig, NetNode, PeerLink};
 use mod_rpc::{peer_reply_topic, spawn_rpc_server_with_ext, RpcClient};
@@ -18,7 +18,7 @@ use skidact_bus::{Bus, BusConfig};
 use skidact_gate::approve::{
     run_auth_hook, sign_approval_decision, validate_and_render_inspect, ApprovalClient,
 };
-use skidact_gate::expose::{parse_env_file, ChildSandboxConfig, SandboxedChildMcp};
+use skidact_gate::expose::{parse_env_file, ChildSandboxConfig, DlpRedactor, SandboxedChildMcp};
 use skidact_gate::notify::{format_opaque_payload, HookNotifier};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -122,6 +122,19 @@ fn sandbox_env_clear_rugpull_block_auth_hook_and_full_quic_gate_e2e() {
     assert_eq!(parsed_env.len(), 1);
     assert!(parse_env_file("BAD_LINE").is_err());
 
+    let redacted = DlpRedactor::redact_str(
+        "tok=sk-abcdefghijklmno jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123456789",
+    );
+    assert!(!redacted.contains("sk-abcdefghijklmno"));
+    assert!(redacted.contains("[REDACTED_TOKEN]"));
+    assert!(redacted.contains("[REDACTED_JWT]"));
+    assert_eq!(
+        DlpRedactor::redact_str(
+            "-----BEGIN EC PRIVATE KEY-----\nABC\n-----END EC PRIVATE KEY-----"
+        ),
+        "[REDACTED_PRIVATE_KEY]"
+    );
+
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -213,7 +226,6 @@ for line in sys.stdin:
             Arc::new(ApprovalVerifier::new(vec![kp_app.id().0], Arc::clone(&rev))),
             leases,
             receipts,
-            vec![Arc::new(DlpRedactor)],
             None,
         ));
         let h1 = Arc::clone(&host);
@@ -298,15 +310,36 @@ for line in sys.stdin:
         };
 
         let acc_cli = tokio::spawn({
-            let ht = host_tik.clone();
+            let kp_h = NodeKeypair::from_bytes(&kp_host.to_bytes());
+            let _ = host_tik;
             async move {
-                let b1 = nh.accept_peer(ht.clone()).await.unwrap();
-                let b2 = nh.accept_peer(ht).await.unwrap();
+                let b1 = nh
+                    .accept_peer_fresh(
+                        &kp_h,
+                        vec!["mcp.*".into(), "skidact.*".into()],
+                        vec!["mcp.*".into(), "skidact.*".into()],
+                    )
+                    .await
+                    .unwrap();
+                let b2 = nh
+                    .accept_peer_fresh(
+                        &kp_h,
+                        vec!["mcp.*".into(), "skidact.*".into()],
+                        vec!["mcp.*".into(), "skidact.*".into()],
+                    )
+                    .await
+                    .unwrap();
                 (nh, b1, b2)
             }
         });
-        let link_cli = PeerLink::from_invite(Arc::clone(&nc), &cli_inv, BackoffPolicy::default());
-        let link_app = PeerLink::from_invite(Arc::clone(&na), &app_inv, BackoffPolicy::default());
+        let link_cli =
+            PeerLink::connect_invite(Arc::clone(&nc), &cli_inv, BackoffPolicy::default())
+                .await
+                .unwrap();
+        let link_app =
+            PeerLink::connect_invite(Arc::clone(&na), &app_inv, BackoffPolicy::default())
+                .await
+                .unwrap();
         let mut rxc = link_cli.subscribe_state();
         while *rxc.borrow() != LinkState::Connected {
             rxc.changed().await.unwrap();
@@ -533,6 +566,80 @@ for line in sys.stdin:
     }
     assert!(!host_pk.is_empty(), "did not observe HOST_PK");
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m1 = std::fs::metadata(&cli_inv_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let m2 = std::fs::metadata(&app_inv_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(m1, 0o600, "client invite must be 0600");
+        assert_eq!(m2, 0o600, "approver invite must be 0600");
+
+        // Reject 0644 --child-env-file
+        let bad_env = tmp.path().join("bad.env");
+        std::fs::write(&bad_env, "FOO=bar\n").unwrap();
+        std::fs::set_permissions(&bad_env, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let rej = Command::new(gate_bin)
+            .args([
+                "expose",
+                "--cmd",
+                &cmd_str,
+                "--allow-peer",
+                &client_pk,
+                "--approver-pk",
+                &approver_pk,
+                "--key",
+                host_dir.to_str().unwrap(),
+                "--child-env-file",
+                bad_env.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !rej.status.success(),
+            "0644 --child-env-file must be rejected"
+        );
+    }
+
+    // Test `skidact-gate client` stdio against live `skidact-gate expose`
+    {
+        use std::io::{BufRead as _, Write as _};
+        let mut cli_proc = Command::new(gate_bin)
+            .args([
+                "client",
+                "--invite-file",
+                cli_inv_path.to_str().unwrap(),
+                "--key",
+                client_dir.to_str().unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut cin = cli_proc.stdin.take().unwrap();
+        let mut cout = std::io::BufReader::new(cli_proc.stdout.take().unwrap());
+        writeln!(cin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize"}}"#).unwrap();
+        cin.flush().unwrap();
+        let mut l1 = String::new();
+        cout.read_line(&mut l1).unwrap();
+        assert!(l1.contains("2026-07-28"), "client init={l1}");
+        writeln!(cin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+        cin.flush().unwrap();
+        let mut l2 = String::new();
+        cout.read_line(&mut l2).unwrap();
+        assert!(l2.contains("danger_op"), "client list={l2}");
+        drop(cin);
+        let _ = cli_proc.wait();
+    }
+
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -557,7 +664,9 @@ for line in sys.stdin:
             .await
             .unwrap(),
         );
-        let link = PeerLink::from_invite(Arc::clone(&node), &inv, BackoffPolicy::default());
+        let link = PeerLink::connect_invite(Arc::clone(&node), &inv, BackoffPolicy::default())
+            .await
+            .unwrap();
         let mut rx = link.subscribe_state();
         while *rx.borrow() != LinkState::Connected {
             rx.changed().await.unwrap();
@@ -656,7 +765,6 @@ for line in sys.stdin:
         // 6. ExecuteApproved
         let exec_bytes = serde_json::to_vec(&McpRpcReq::ExecuteApproved {
             approval_id: challenge.approval_id,
-            ticket_hex: None,
         })
         .unwrap();
         let exec_res: McpRpcRes =
@@ -700,7 +808,6 @@ for line in sys.stdin:
         assert!(deny_out.status.success());
         let exec2_bytes = serde_json::to_vec(&McpRpcReq::ExecuteApproved {
             approval_id: ch2.approval_id,
-            ticket_hex: None,
         })
         .unwrap();
         let exec2_res: McpRpcRes = serde_json::from_slice(

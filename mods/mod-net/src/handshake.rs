@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 use crate::bridge::BridgeCtx;
 use crate::wire_ext::{
-    decode_hello, encode_hello, BridgeHello, MAX_HELLO_BYTES, PERM_BULK, PERM_PUB, PERM_SUB,
+    decode_hello, encode_hello, BridgeHello, MAX_HELLO_BYTES, PERM_PUB, PERM_SUB,
 };
 use crate::NetError;
 
@@ -19,8 +19,7 @@ const PRIO_CONTROL: i32 = 10;
 pub(crate) struct HandshakeResult {
     pub peer_vt: VerifiedTicket,
     pub inbound: HashMap<TopicId, Arc<TopicRing>>,
-    pub outbound: Vec<(TopicId, String, Arc<TopicRing>, bool)>,
-    pub use_bulk: bool,
+    pub outbound: Vec<(TopicId, Arc<TopicRing>)>,
 }
 
 pub(crate) async fn run_handshake(
@@ -39,11 +38,16 @@ pub(crate) async fn run_handshake(
         }
         .map_err(|e| NetError::Transport(e.to_string()))?;
         let _ = s0.set_priority(PRIO_CONTROL);
-        let res = if initiator {
-            negotiate_initiator(ctx, peer_id, &mut s0, &mut r0, local_ticket, local_entries).await?
-        } else {
-            negotiate_acceptor(ctx, peer_id, &mut s0, &mut r0, local_ticket, local_entries).await?
-        };
+        let res = negotiate(
+            ctx,
+            peer_id,
+            &mut s0,
+            &mut r0,
+            local_ticket,
+            local_entries,
+            initiator,
+        )
+        .await?;
         Ok((s0, r0, res))
     })
     .await
@@ -95,82 +99,59 @@ async fn read_hello(recv: &mut RecvStream) -> Result<BridgeHello, NetError> {
     decode_hello(&buf)
 }
 
-async fn negotiate_initiator(
+async fn negotiate(
     ctx: &BridgeCtx,
     peer_id: NodeId,
     send: &mut SendStream,
     recv: &mut RecvStream,
     local_ticket: Vec<u8>,
     local_entries: &[(TopicId, String, Arc<TopicRing>)],
+    initiator: bool,
 ) -> Result<HandshakeResult, NetError> {
-    let topics = local_entries
-        .iter()
-        .map(|(tid, n, _)| {
-            let bulk = if ctx.cfg.bulk_topics.contains(n) {
-                PERM_BULK
-            } else {
-                0
-            };
-            (*tid, PERM_PUB | PERM_SUB | bulk, n.clone())
-        })
-        .collect();
-    write_frame_raw(
-        send,
-        &encode_hello(&BridgeHello {
-            ticket: local_ticket,
-            topics,
-        })?,
-    )
-    .await?;
-    let reply = read_hello(recv).await?;
-    let vt = verify_peer_ticket(ctx, peer_id, &reply.ticket)?;
-
     let local_by_name: HashMap<&str, (TopicId, &Arc<TopicRing>)> = local_entries
         .iter()
         .map(|(tid, n, r)| (n.as_str(), (*tid, r)))
         .collect();
     let mut inbound = HashMap::new();
     let mut outbound = Vec::new();
-    let use_bulk = reply.topics.iter().any(|(_, p, _)| (*p & PERM_BULK) != 0);
-    for (rtid, perms, name) in reply.topics {
-        if let Some(&(ltid, ring)) = local_by_name.get(name.as_str()) {
-            if (perms & PERM_SUB) != 0 && vt.can_pub(&name) {
-                inbound.insert(ltid, Arc::clone(ring));
-            }
-            if (perms & PERM_PUB) != 0 && vt.can_sub(&name) {
-                outbound.push((rtid, name, Arc::clone(ring), (perms & PERM_BULK) != 0));
+
+    if initiator {
+        let topics = local_entries
+            .iter()
+            .map(|(tid, n, _)| (*tid, PERM_PUB | PERM_SUB, n.clone()))
+            .collect();
+        write_frame_raw(
+            send,
+            &encode_hello(&BridgeHello {
+                ticket: local_ticket,
+                topics,
+            })?,
+        )
+        .await?;
+        let reply = read_hello(recv).await?;
+        let vt = verify_peer_ticket(ctx, peer_id, &reply.ticket)?;
+        for (rtid, perms, name) in reply.topics {
+            if let Some(&(ltid, ring)) = local_by_name.get(name.as_str()) {
+                if (perms & PERM_SUB) != 0 && vt.can_pub(&name) {
+                    inbound.insert(ltid, Arc::clone(ring));
+                }
+                if (perms & PERM_PUB) != 0 && vt.can_sub(&name) {
+                    outbound.push((rtid, Arc::clone(ring)));
+                }
             }
         }
+        return Ok(HandshakeResult {
+            peer_vt: vt,
+            inbound,
+            outbound,
+        });
     }
-    Ok(HandshakeResult {
-        peer_vt: vt,
-        inbound,
-        outbound,
-        use_bulk,
-    })
-}
 
-async fn negotiate_acceptor(
-    ctx: &BridgeCtx,
-    peer_id: NodeId,
-    send: &mut SendStream,
-    recv: &mut RecvStream,
-    local_ticket: Vec<u8>,
-    local_entries: &[(TopicId, String, Arc<TopicRing>)],
-) -> Result<HandshakeResult, NetError> {
     let req = read_hello(recv).await?;
     let vt = verify_peer_ticket(ctx, peer_id, &req.ticket)?;
-    let local_by_name: HashMap<&str, (TopicId, &Arc<TopicRing>)> = local_entries
-        .iter()
-        .map(|(tid, n, r)| (n.as_str(), (*tid, r)))
-        .collect();
-
-    let mut inbound = HashMap::new();
-    let mut outbound = Vec::new();
     let mut granted = Vec::new();
-    for (rtid, req_perms, name) in req.topics {
+    for (rtid, _req_perms, name) in req.topics {
         if let Some(&(ltid, ring)) = local_by_name.get(name.as_str()) {
-            let is_bulk = ctx.cfg.bulk_topics.contains(&name) && (req_perms & PERM_BULK) != 0;
             let mut perms = 0u8;
             if vt.can_pub(&name) {
                 perms |= PERM_PUB;
@@ -178,17 +159,13 @@ async fn negotiate_acceptor(
             }
             if vt.can_sub(&name) {
                 perms |= PERM_SUB;
-                outbound.push((rtid, name.clone(), Arc::clone(ring), is_bulk));
+                outbound.push((rtid, Arc::clone(ring)));
             }
             if perms != 0 {
-                if is_bulk {
-                    perms |= PERM_BULK;
-                }
                 granted.push((ltid, perms, name));
             }
         }
     }
-    let use_bulk = granted.iter().any(|(_, p, _)| (*p & PERM_BULK) != 0);
     write_frame_raw(
         send,
         &encode_hello(&BridgeHello {
@@ -201,6 +178,5 @@ async fn negotiate_acceptor(
         peer_vt: vt,
         inbound,
         outbound,
-        use_bulk,
     })
 }

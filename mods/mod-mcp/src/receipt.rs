@@ -1,14 +1,13 @@
 use core::fmt;
 use std::fs::File;
-use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use skidact_auth::{decode_hex, encode_hex, NodeKeypair};
 
-use crate::lease::{open_secure_append, sync_parent_dir};
+use crate::wal::{append_wal_line, open_wal_append, read_wal_string};
 
 const RECEIPT_DOMAIN: &[u8] = b"skidact.receipt.v1\0";
 
@@ -72,11 +71,6 @@ impl ExecutionReceipt {
         h.update(self.result_hash.as_bytes());
         h.finalize().as_bytes().to_vec()
     }
-
-    pub fn entry_hash(&self) -> String {
-        let json = serde_json::to_vec(self).unwrap_or_default();
-        encode_hex(blake3::hash(&json).as_bytes())
-    }
 }
 
 pub struct ReceiptInput {
@@ -100,11 +94,10 @@ struct LogBacking {
 struct LogState {
     next_seq: u64,
     tail_hash: String,
-    entries: Vec<ExecutionReceipt>,
     file: Option<LogBacking>,
 }
 
-/// Append-only, Ed25519-signed, hash-chained JSONL execution receipt log.
+/// Append-only, Ed25519-signed, hash-chained JSONL execution receipt log (O(1) RAM).
 pub struct ExecutionReceiptLog {
     host_kp: NodeKeypair,
     state: Mutex<LogState>,
@@ -117,7 +110,6 @@ impl ExecutionReceiptLog {
             state: Mutex::new(LogState {
                 next_seq: 0,
                 tail_hash: encode_hex(&[0u8; 32]),
-                entries: Vec::new(),
                 file: None,
             }),
         }
@@ -125,17 +117,24 @@ impl ExecutionReceiptLog {
 
     pub fn open(path: impl Into<PathBuf>, host_kp: NodeKeypair) -> Result<Self, ReceiptError> {
         let path = path.into();
-        let mut file = open_secure_append(&path).map_err(ReceiptError::Io)?;
-        let mut raw = String::new();
-        file.read_to_string(&mut raw)
-            .map_err(|e| ReceiptError::Io(e.to_string()))?;
-        let (next_seq, tail_hash, entries) = verify_and_collect(&raw, &host_kp.id().0)?;
+        let mut file = open_wal_append(&path).map_err(ReceiptError::Io)?;
+        let raw = read_wal_string(&mut file).map_err(ReceiptError::Io)?;
+        let mut tail_hash = encode_hex(&[0u8; 32]);
+        let mut next_seq = 0u64;
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let rec: ExecutionReceipt =
+                serde_json::from_str(line).map_err(|e| ReceiptError::Malformed(e.to_string()))?;
+            if rec.seq != next_seq || rec.prev_hash != tail_hash {
+                return Err(ReceiptError::BrokenChain { seq: rec.seq });
+            }
+            tail_hash = encode_hex(blake3::hash(line.as_bytes()).as_bytes());
+            next_seq = next_seq.saturating_add(1);
+        }
         Ok(Self {
             host_kp,
             state: Mutex::new(LogState {
                 next_seq,
                 tail_hash,
-                entries,
                 file: Some(LogBacking { path, file }),
             }),
         })
@@ -163,70 +162,38 @@ impl ExecutionReceiptLog {
         };
         let sig = self.host_kp.sign(&rec.signing_bytes());
         rec.host_sig = encode_hex(&sig);
-        let mut line =
-            serde_json::to_vec(&rec).map_err(|e| ReceiptError::Malformed(e.to_string()))?;
-        line.push(b'\n');
+        let line = serde_json::to_vec(&rec).map_err(|e| ReceiptError::Malformed(e.to_string()))?;
         if let Some(ref mut backing) = g.file {
-            backing
-                .file
-                .write_all(&line)
-                .map_err(|e| ReceiptError::Io(e.to_string()))?;
-            backing
-                .file
-                .sync_all()
-                .map_err(|e| ReceiptError::Io(e.to_string()))?;
-            sync_parent_dir(&backing.path).map_err(ReceiptError::Io)?;
+            append_wal_line(&mut backing.file, &backing.path, &line).map_err(ReceiptError::Io)?;
         }
-        g.next_seq += 1;
-        g.tail_hash = rec.entry_hash();
-        g.entries.push(rec.clone());
+        g.tail_hash = encode_hex(blake3::hash(&line).as_bytes());
+        g.next_seq = g.next_seq.saturating_add(1);
         Ok(rec)
     }
-
-    pub fn snapshot(&self) -> Vec<ExecutionReceipt> {
-        self.state
-            .lock()
-            .map_or_else(|_| Vec::new(), |g| g.entries.clone())
-    }
 }
 
-/// Offline verifier for a JSONL receipt file signed by `host_pk`.
-pub fn verify_receipt_chain(raw_jsonl: &str, host_pk: &[u8; 32]) -> Result<usize, ReceiptError> {
-    let (_, _, entries) = verify_and_collect(raw_jsonl, host_pk)?;
-    Ok(entries.len())
-}
-
-fn verify_and_collect(
-    raw_jsonl: &str,
-    host_pk: &[u8; 32],
-) -> Result<(u64, String, Vec<ExecutionReceipt>), ReceiptError> {
-    if !raw_jsonl.is_empty() && !raw_jsonl.ends_with('\n') {
-        return Err(ReceiptError::Malformed("truncated receipt tail".into()));
-    }
+pub fn verify_receipt_chain(jsonl: &str, host_pk: &[u8; 32]) -> Result<usize, ReceiptError> {
     let vk = VerifyingKey::from_bytes(host_pk)
-        .map_err(|_| ReceiptError::Malformed("invalid host_pk".into()))?;
+        .map_err(|e| ReceiptError::Malformed(format!("bad host_pk: {e}")))?;
     let mut expected_prev = encode_hex(&[0u8; 32]);
     let mut expected_seq = 0u64;
-    let mut entries = Vec::new();
-    for line in raw_jsonl.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
+    let mut count = 0usize;
+    for line in jsonl.lines().filter(|l| !l.trim().is_empty()) {
         let rec: ExecutionReceipt =
             serde_json::from_str(line).map_err(|e| ReceiptError::Malformed(e.to_string()))?;
         if rec.seq != expected_seq || rec.prev_hash != expected_prev {
             return Err(ReceiptError::BrokenChain { seq: rec.seq });
         }
-        let sig_bytes =
-            decode_hex(&rec.host_sig).map_err(|_| ReceiptError::BadSignature { seq: rec.seq })?;
-        let sig_arr: [u8; 64] = sig_bytes
+        let sig_bytes: [u8; 64] = decode_hex(&rec.host_sig)
+            .map_err(|e| ReceiptError::Malformed(format!("bad sig hex: {e}")))?
             .try_into()
             .map_err(|_| ReceiptError::BadSignature { seq: rec.seq })?;
-        vk.verify(&rec.signing_bytes(), &Signature::from_bytes(&sig_arr))
+        let sig = Signature::from_bytes(&sig_bytes);
+        vk.verify_strict(&rec.signing_bytes(), &sig)
             .map_err(|_| ReceiptError::BadSignature { seq: rec.seq })?;
-        expected_prev = rec.entry_hash();
-        expected_seq += 1;
-        entries.push(rec);
+        expected_prev = encode_hex(blake3::hash(line.as_bytes()).as_bytes());
+        expected_seq = expected_seq.saturating_add(1);
+        count += 1;
     }
-    Ok((expected_seq, expected_prev, entries))
+    Ok(count)
 }

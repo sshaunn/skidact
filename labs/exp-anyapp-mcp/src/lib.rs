@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use mod_mcp::{
-    ApprovalVerifier, BoxFuture, CapabilityLeaseWal, DlpRedactor, ExecutionReceiptLog, McpHost,
-    McpHostConfig, OriginMode, RemoteMcpBackend, RpcTransport, ToolContext, ToolDef, ToolHandler,
-    ToolRegistry, ToolRisk,
+    ApprovalVerifier, BoxFuture, CapabilityLeaseWal, ExecutionReceiptLog, McpHost, McpHostConfig,
+    RemoteMcpBackend, RpcTransport, ToolContext, ToolDef, ToolHandler, ToolRegistry, ToolRisk,
 };
 use mod_rpc::{peer_reply_topic, spawn_rpc_server_with_ext, RpcClient};
 use serde_json::Value;
@@ -79,15 +78,11 @@ pub fn build_anyapp_host<A: AxBackend>(
     let leases = Arc::new(CapabilityLeaseWal::in_memory());
     let receipts = Arc::new(ExecutionReceiptLog::in_memory(host_kp));
     Arc::new(McpHost::new(
-        McpHostConfig {
-            origin_mode: OriginMode::RequireRemoteTlv,
-            ..Default::default()
-        },
+        McpHostConfig::default(),
         registry,
         verifier,
         leases,
         receipts,
-        vec![Arc::new(DlpRedactor)],
         None,
     ))
 }
@@ -136,5 +131,8 @@ pub fn new_remote_mcp_backend(
     timeout: Duration,
 ) -> Result<RemoteMcpBackend<RpcClientTransport>, mod_rpc::RpcError> {
     let client = RpcClient::new_for_peer(bus, "mcp", local_pk, 32)?;
-    Ok(RemoteMcpBackend::new(RpcClientTransport { client, timeout }))
+    Ok(RemoteMcpBackend::new(RpcClientTransport {
+        client,
+        timeout,
+    }))
 }

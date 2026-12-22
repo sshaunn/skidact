@@ -8,23 +8,26 @@ mod link;
 pub mod wire_ext;
 
 use core::fmt;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::{presets, QuicTransportConfig};
 use iroh::{
     Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayProtocolVersion, RelayUrl,
     SecretKey, TransportAddr,
 };
-use skidact_auth::{AuthError, NodeId, NodeKeypair, RevocationSet, VerifyPolicy};
+use skidact_auth::{
+    random_ticket_id, AuthError, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, VerifyPolicy,
+};
 use skidact_bus::Bus;
-use tokio::sync::{broadcast, watch, Semaphore};
-use zeroize::Zeroizing;
+use tokio::sync::Semaphore;
 
 pub use bridge::PeerBridge;
 pub use invite::Invite;
+#[doc(hidden)]
+pub use link::SessionOutcome;
 pub use link::{BackoffPolicy, LinkState, LinkStopReason, PeerLink};
 
 pub const SKIDACT_ALPN: &[u8] = b"skidact/net/1";
@@ -43,17 +46,6 @@ pub enum DisconnectReason {
     Expired,
     WriteStall,
     ProtocolViolation,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PeerEvent {
-    Connected(NodeId),
-    Disconnected(NodeId, DisconnectReason),
-    PathChanged {
-        peer_id: NodeId,
-        is_direct: bool,
-        rtt_ms: u32,
-    },
 }
 
 #[derive(Debug)]
@@ -98,11 +90,9 @@ impl From<skidact_bus::BusError> for NetError {
 pub struct NetConfig {
     pub relay_urls: Vec<String>,
     pub relay_auth_token: Option<String>,
-    pub relay_auth_tokens: BTreeMap<String, String>,
     pub transport_mode: TransportMode,
     pub allow_peers: Vec<NodeId>,
     pub bridge_topics: Vec<String>,
-    pub bulk_topics: Vec<String>,
     pub ticket_issuer: Option<[u8; 32]>,
     pub verify_policy: VerifyPolicy,
     pub io_timeout: Duration,
@@ -117,11 +107,9 @@ impl Default for NetConfig {
         Self {
             relay_urls: Vec::new(),
             relay_auth_token: None,
-            relay_auth_tokens: BTreeMap::new(),
             transport_mode: TransportMode::DirectAndRelay,
             allow_peers: Vec::new(),
             bridge_topics: Vec::new(),
-            bulk_topics: Vec::new(),
             ticket_issuer: None,
             verify_policy: VerifyPolicy::default(),
             io_timeout: Duration::from_secs(5),
@@ -133,14 +121,6 @@ impl Default for NetConfig {
     }
 }
 
-fn relay_origin(url: &RelayUrl) -> Option<String> {
-    let host = url.host_str()?;
-    Some(match url.port() {
-        Some(p) => format!("{}://{host}:{p}", url.scheme()),
-        None => format!("{}://{host}", url.scheme()),
-    })
-}
-
 impl NetConfig {
     /// Parses `relay_urls` into `iroh::RelayMode` (`Disabled` if empty, `Custom` otherwise).
     pub fn build_relay_mode(&self) -> Result<RelayMode, NetError> {
@@ -149,25 +129,14 @@ impl NetConfig {
         }
         if self.relay_urls.len() > 1 && self.relay_auth_token.is_some() {
             return Err(NetError::Protocol(
-                "global relay_auth_token forbidden with multiple relay_urls; use relay_auth_tokens"
-                    .into(),
+                "global relay_auth_token forbidden with multiple relay_urls".into(),
             ));
         }
         let mut cfgs = Vec::with_capacity(self.relay_urls.len());
         for raw in &self.relay_urls {
             let url: RelayUrl = raw.parse().map_err(|_| NetError::InvalidRelayUrl)?;
-            let origin = relay_origin(&url).unwrap_or_default();
-            let tok = self
-                .relay_auth_tokens
-                .get(raw)
-                .or_else(|| self.relay_auth_tokens.get(&origin))
-                .or(if self.relay_urls.len() == 1 {
-                    self.relay_auth_token.as_ref()
-                } else {
-                    None
-                });
             let mut rc = RelayConfig::new(url, None);
-            if let Some(t) = tok {
+            if let Some(t) = &self.relay_auth_token {
                 rc = rc.with_auth_token(t.clone());
             }
             cfgs.push(rc);
@@ -219,8 +188,6 @@ pub struct NetNode {
     endpoint: Endpoint,
     bus: Arc<Bus>,
     revocations: Arc<RevocationSet>,
-    rev_tx: watch::Sender<u64>,
-    events_tx: broadcast::Sender<PeerEvent>,
     peer_sem: Arc<Semaphore>,
     peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
     cfg: NetConfig,
@@ -235,7 +202,7 @@ impl NetNode {
         cfg: NetConfig,
     ) -> Result<Self, NetError> {
         let relay_mode = cfg.build_relay_mode()?;
-        let seed = Zeroizing::new(keypair.to_bytes());
+        let seed = keypair.to_bytes();
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(SecretKey::from_bytes(&seed))
             .alpns(vec![SKIDACT_ALPN.to_vec()])
@@ -247,24 +214,18 @@ impl NetNode {
         }
         let tc = QuicTransportConfig::builder()
             .send_window(2 * 1024 * 1024)
-            .datagram_receive_buffer_size(Some(256 * 1024))
-            .datagram_send_buffer_size(256 * 1024)
             .build();
         let endpoint = builder
             .transport_config(tc)
             .bind()
             .await
             .map_err(|e| NetError::Transport(e.to_string()))?;
-        let (rev_tx, _) = watch::channel(revocations.epoch());
-        let (events_tx, _) = broadcast::channel(64);
         let peer_sem = Arc::new(Semaphore::new(cfg.max_peers.max(1)));
         Ok(Self {
             local_id: keypair.id(),
             endpoint,
             bus,
             revocations,
-            rev_tx,
-            events_tx,
             peer_sem,
             peer_counts: Arc::new(Mutex::new(HashMap::new())),
             cfg,
@@ -287,26 +248,70 @@ impl NetNode {
         EndpointAddr::new(self.endpoint.id()).with_ip_addr(addr)
     }
 
+    pub fn invite_addr(&self, has_relay: bool) -> EndpointAddr {
+        if has_relay {
+            self.sanitized_addr()
+        } else {
+            self.loopback_addr()
+        }
+    }
+
+    pub fn mint_invite(
+        &self,
+        kp: &NodeKeypair,
+        target: NodeId,
+        ttl_s: u64,
+        pubs: Vec<String>,
+        subs: Vec<String>,
+        relay_auth_token: Option<String>,
+    ) -> Result<String, NetError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let tik = UnverifiedTicket::issue(
+            kp,
+            target.0,
+            random_ticket_id(),
+            now,
+            now.saturating_add(ttl_s),
+            0,
+            pubs,
+            subs,
+        )?;
+        Invite {
+            addr: self.invite_addr(!self.cfg.relay_urls.is_empty()),
+            ticket: tik,
+            relay_auth_token,
+        }
+        .encode()
+    }
+
+    pub async fn accept_peer_fresh(
+        &self,
+        kp: &NodeKeypair,
+        pubs: Vec<String>,
+        subs: Vec<String>,
+    ) -> Result<PeerBridge, NetError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let tik = UnverifiedTicket::issue(
+            kp,
+            kp.id().0,
+            random_ticket_id(),
+            now,
+            now.saturating_add(3600),
+            0,
+            pubs,
+            subs,
+        )?;
+        self.accept_peer(tik).await
+    }
+
     pub async fn wait_online(&self, wait: Duration) -> Result<(), NetError> {
         tokio::time::timeout(wait, self.endpoint.online())
             .await
             .map_err(|_| NetError::Timeout)?;
-        Ok(())
-    }
-
-    pub fn subscribe_events(&self) -> broadcast::Receiver<PeerEvent> {
-        self.events_tx.subscribe()
-    }
-
-    pub fn revoke(
-        &self,
-        ticket_id: [u8; 16],
-        exp_unix_s: u64,
-        now_unix_s: u64,
-    ) -> Result<(), NetError> {
-        self.revocations
-            .record_or_revoke(ticket_id, exp_unix_s, now_unix_s)?;
-        let _ = self.rev_tx.send(self.revocations.epoch());
         Ok(())
     }
 
@@ -378,8 +383,6 @@ impl NetNode {
             local_id: self.local_id,
             bus: Arc::clone(&self.bus),
             revocations: Arc::clone(&self.revocations),
-            rev_rx: self.rev_tx.subscribe(),
-            events_tx: self.events_tx.clone(),
             cfg: self.cfg.clone(),
         }
     }

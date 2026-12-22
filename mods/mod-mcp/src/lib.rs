@@ -2,12 +2,16 @@
 //! and hash-chained execution receipts with zero lateral module coupling.
 
 pub mod approval;
+mod approval_rpc;
 pub mod host;
+mod host_exec;
 pub mod jcs;
 pub mod lease;
 pub mod protocol;
 pub mod receipt;
 pub mod registry;
+mod wal;
+pub mod wire;
 
 use core::future::Future;
 use core::pin::Pin;
@@ -19,14 +23,10 @@ pub const RESERVED_EXECUTE_TOOL: &str = "skidact_execute_approved";
 pub use approval::{
     ApprovalKind, ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore,
 };
-pub use host::{
-    ApprovalChallenge, ApprovalDecision, ApprovalInspect, ApprovalNotifier, ApprovalPollState,
-    ApprovalRpcReq, ApprovalRpcRes, LocalMcpBackend, McpError, McpHost, McpHostConfig, McpRpcReq,
-    McpRpcRes, OriginMode, ToolDefWire,
-};
+pub use host::{ApprovalNotifier, LocalMcpBackend, McpHost, McpHostConfig};
 pub use jcs::{
     action_digest, action_topic, canonicalize_jcs, lease_digest, lease_topic,
-    parse_strict_jcs_json, sanitize_display, schema_hash, JcsError, MAX_JSON_DEPTH, MAX_SAFE_INT,
+    parse_strict_jcs_json, schema_hash, JcsError, MAX_JSON_DEPTH, MAX_SAFE_INT,
 };
 pub use lease::{CapabilityLease, CapabilityLeaseWal, MAX_LEASES, MAX_LEASE_USES};
 pub use protocol::{
@@ -34,6 +34,8 @@ pub use protocol::{
     MAX_DRAIN_BYTES, MAX_JSONRPC_LINE_BYTES,
 };
 pub use receipt::{verify_receipt_chain, ExecutionReceipt, ExecutionReceiptLog, ReceiptError};
-pub use registry::{
-    DlpRedactor, ToolContext, ToolDef, ToolHandler, ToolMiddleware, ToolRegistry, ToolRisk,
+pub use registry::{ToolContext, ToolDef, ToolHandler, ToolRegistry, ToolRisk};
+pub use wire::{
+    ApprovalChallenge, ApprovalDecision, ApprovalInspect, ApprovalPollState, ApprovalRpcReq,
+    ApprovalRpcRes, McpRpcReq, McpRpcRes, ToolDefWire,
 };

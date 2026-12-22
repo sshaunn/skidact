@@ -9,7 +9,10 @@ mod ticket;
 use core::fmt;
 
 #[cfg(unix)]
-pub use fs_unix::{ensure_secure_dir, load_keypair, save_keypair};
+pub use fs_unix::{
+    ensure_secure_dir, load_keypair, load_or_create_keypair, open_wal_file, read_secret_file,
+    save_keypair, sync_parent_dir, write_secret_file,
+};
 pub use keypair::{random_ticket_id, NodeId, NodeKeypair};
 pub use revocation::{RevocationSet, MAX_REVOCATIONS};
 pub use ticket::{

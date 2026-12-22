@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mod_mcp::{
     action_digest, action_topic, canonicalize_jcs, lease_digest, lease_topic,
-    parse_strict_jcs_json, sanitize_display, schema_hash, ApprovalDecision, ApprovalInspect,
-    ApprovalRpcReq, ApprovalRpcRes,
+    parse_strict_jcs_json, schema_hash, ApprovalDecision, ApprovalInspect, ApprovalRpcReq,
+    ApprovalRpcRes,
 };
 use mod_rpc::RpcClient;
 use serde_json::json;
@@ -136,6 +136,35 @@ pub fn validate_and_render_inspect(
         sanitize_display(&pretty_args),
     );
     Ok((rendered, topic))
+}
+
+fn sanitize_display(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                let _ = chars.next();
+                for esc in chars.by_ref() {
+                    if ('@'..='~').contains(&esc) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if matches!(
+            c,
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'
+        ) {
+            continue;
+        }
+        if c.is_control() && c != '\n' && c != '\t' {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Runs an external hardware/biometric verification hook (`env_clear`, stdin JSON, 30s timeout).

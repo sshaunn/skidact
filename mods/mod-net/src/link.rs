@@ -59,7 +59,8 @@ async fn wait_backoff_or_cancel(delay: Duration, rx: &mut watch::Receiver<bool>)
     tokio::time::timeout(delay, rx.changed()).await.is_err() && !*rx.borrow()
 }
 
-pub(crate) enum SessionOutcome {
+#[doc(hidden)]
+pub enum SessionOutcome {
     Bridge(PeerBridge),
     Failed(NetError),
 }
@@ -86,7 +87,8 @@ impl PeerLink {
         Self::connect(node, invite.addr.clone(), invite.ticket.clone(), policy)
     }
 
-    pub(crate) fn spawn_with_connector<F, Fut>(policy: BackoffPolicy, mut connector: F) -> Self
+    #[doc(hidden)]
+    pub fn spawn_with_connector<F, Fut>(policy: BackoffPolicy, mut connector: F) -> Self
     where
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = SessionOutcome> + Send,
@@ -169,6 +171,37 @@ impl PeerLink {
         self.state_rx.clone()
     }
 
+    pub async fn connect_invite(
+        node: Arc<NetNode>,
+        invite: &Invite,
+        policy: BackoffPolicy,
+    ) -> Result<Self, NetError> {
+        let timeout = node.cfg.io_timeout;
+        let link = Self::from_invite(node, invite, policy);
+        let mut rx = link.subscribe_state();
+        let fut = async {
+            loop {
+                match *rx.borrow() {
+                    LinkState::Connected => return Ok(()),
+                    LinkState::Stopped(LinkStopReason::Terminal) => {
+                        return Err(NetError::UnauthorizedPeer);
+                    }
+                    LinkState::Stopped(_) => {
+                        return Err(NetError::Transport("link stopped".into()))
+                    }
+                    _ => {}
+                }
+                if rx.changed().await.is_err() {
+                    return Err(NetError::Transport("link closed".into()));
+                }
+            }
+        };
+        tokio::time::timeout(timeout, fut)
+            .await
+            .map_err(|_| NetError::Timeout)??;
+        Ok(link)
+    }
+
     pub async fn shutdown(self) -> LinkStopReason {
         let _ = self.shutdown_tx.send(true);
         self.task.await.unwrap_or(LinkStopReason::Shutdown)
@@ -176,102 +209,5 @@ impl PeerLink {
 
     pub async fn wait_stopped(self) -> LinkStopReason {
         self.task.await.unwrap_or(LinkStopReason::Terminal)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    #[test]
-    fn peer_link_virtual_time_backoff_healthy_reset_and_stop_reasons() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let pol = BackoffPolicy {
-                initial: Duration::from_millis(200),
-                max: Duration::from_millis(800),
-                max_attempts: Some(4),
-                healthy_reset: Duration::from_secs(5),
-            };
-            let calls = Arc::new(AtomicU32::new(0));
-            let c = Arc::clone(&calls);
-            let link = PeerLink::spawn_with_connector(pol, move || {
-                c.fetch_add(1, Ordering::Relaxed);
-                async { SessionOutcome::Failed(NetError::Transport("down".into())) }
-            });
-            let mut rx = link.subscribe_state();
-            for _ in 0..8 {
-                tokio::task::yield_now().await;
-                if matches!(*rx.borrow(), LinkState::Backoff { attempt: 1, .. }) {
-                    break;
-                }
-            }
-            assert_eq!(
-                *rx.borrow(),
-                LinkState::Backoff {
-                    attempt: 1,
-                    delay: Duration::from_millis(200)
-                }
-            );
-            tokio::time::advance(Duration::from_millis(200)).await;
-            tokio::task::yield_now().await;
-            let _ = rx.changed().await;
-            for _ in 0..8 {
-                if matches!(*rx.borrow(), LinkState::Backoff { attempt: 2, .. }) {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(
-                *rx.borrow(),
-                LinkState::Backoff {
-                    attempt: 2,
-                    delay: Duration::from_millis(400)
-                }
-            );
-            tokio::time::advance(Duration::from_millis(400)).await;
-            for _ in 0..8 {
-                tokio::task::yield_now().await;
-                if matches!(*rx.borrow(), LinkState::Backoff { attempt: 3, .. }) {
-                    break;
-                }
-            }
-            assert_eq!(
-                *rx.borrow(),
-                LinkState::Backoff {
-                    attempt: 3,
-                    delay: Duration::from_millis(800)
-                }
-            );
-            tokio::time::advance(Duration::from_millis(800)).await;
-            assert_eq!(link.wait_stopped().await, LinkStopReason::MaxAttempts);
-            assert_eq!(calls.load(Ordering::Relaxed), 4);
-
-            // Terminal error stops immediately with 0 retries
-            let calls2 = Arc::new(AtomicU32::new(0));
-            let c2 = Arc::clone(&calls2);
-            let link2 = PeerLink::spawn_with_connector(pol, move || {
-                c2.fetch_add(1, Ordering::Relaxed);
-                async { SessionOutcome::Failed(NetError::UnauthorizedPeer) }
-            });
-            assert_eq!(link2.wait_stopped().await, LinkStopReason::Terminal);
-            assert_eq!(calls2.load(Ordering::Relaxed), 1);
-
-            // Mid-backoff shutdown wakes immediately
-            let link3 = PeerLink::spawn_with_connector(
-                BackoffPolicy {
-                    max_attempts: None,
-                    ..pol
-                },
-                || async { SessionOutcome::Failed(NetError::Timeout) },
-            );
-            tokio::task::yield_now().await;
-            assert_eq!(link3.shutdown().await, LinkStopReason::Shutdown);
-        });
     }
 }

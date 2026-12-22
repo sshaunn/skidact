@@ -1,19 +1,19 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use mod_mcp::{
-    verify_receipt_chain, ApprovalDecision, ApprovalVerifier, CapabilityLeaseWal, DlpRedactor,
-    ExecutionReceiptLog, McpHost, McpHostConfig, ToolRegistry,
+    serve_mcp_stdio, verify_receipt_chain, ApprovalDecision, ApprovalVerifier, BoxFuture,
+    CapabilityLeaseWal, ExecutionReceiptLog, McpHost, McpHostConfig, RemoteMcpBackend,
+    RpcTransport, ToolRegistry,
 };
 use mod_net::{BackoffPolicy, Invite, LinkState, NetConfig, NetNode, PeerLink, TransportMode};
 use mod_rpc::{peer_reply_topic, spawn_rpc_server_with_ext, RpcClient};
 use skidact_auth::{
-    load_keypair, random_ticket_id, save_keypair, NodeId, NodeKeypair, RevocationSet,
-    UnverifiedTicket,
+    load_or_create_keypair, read_secret_file, write_secret_file, NodeId, NodeKeypair, RevocationSet,
 };
 use skidact_bus::{Bus, BusConfig};
 use skidact_gate::approve::{
@@ -33,16 +33,7 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 }
 
 fn load_or_create_key(dir: &str) -> Result<NodeKeypair, Box<dyn std::error::Error>> {
-    let p = PathBuf::from(dir);
-    let kp = match load_keypair(&p) {
-        Ok(k) => k,
-        Err(_) => {
-            let k = NodeKeypair::generate();
-            save_keypair(&p, &k)?;
-            k
-        }
-    };
-    Ok(kp)
+    Ok(load_or_create_keypair(&PathBuf::from(dir))?)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -56,7 +47,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some("verify-receipts") => cmd_verify_receipts(&args),
             Some("expose") => cmd_expose(&args).await,
             Some("approve") => cmd_approve(&args).await,
-            _ => Err("usage: skidact-gate [keygen|expose|approve|verify-receipts] ...".into()),
+            Some("client") => cmd_client(&args).await,
+            _ => {
+                Err("usage: skidact-gate [keygen|expose|approve|client|verify-receipts] ...".into())
+            }
         }
     })
 }
@@ -100,7 +94,7 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .map(|s| s.split(',').map(str::to_string).collect())
         .unwrap_or_default();
     let child_env = match arg_val(args, "--child-env-file") {
-        Some(p) => parse_env_file(&std::fs::read_to_string(p)?)?,
+        Some(p) => parse_env_file(&read_secret_file(Path::new(&p))?)?,
         None => Vec::new(),
     };
     let notifier: Option<Arc<dyn mod_mcp::ApprovalNotifier>> = match arg_val(args, "--notify-hook")
@@ -135,14 +129,13 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         verifier,
         leases,
         receipts,
-        vec![Arc::new(DlpRedactor)],
         notifier,
     ));
 
     let bus = Arc::new(Bus::new(BusConfig::default())?);
     let relay = arg_val(args, "--relay");
     let token = match arg_val(args, "--token-file") {
-        Some(p) => Some(std::fs::read_to_string(p)?.trim().to_string()),
+        Some(p) => Some(read_secret_file(Path::new(&p))?.trim().to_string()),
         None => None,
     };
     let relay_urls: Vec<String> = relay.into_iter().collect();
@@ -175,59 +168,28 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         node.wait_online(Duration::from_secs(5)).await?;
     }
 
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let addr = if relay_urls.is_empty() {
-        node.loopback_addr()
-    } else {
-        node.sanitized_addr()
-    };
-    let mk_inv = |target: NodeId,
-                  pubs: Vec<String>,
-                  subs: Vec<String>|
-     -> Result<String, Box<dyn std::error::Error>> {
-        let tik = UnverifiedTicket::issue(
-            &kp,
-            target.0,
-            random_ticket_id(),
-            now,
-            now + 3600,
-            0,
-            pubs,
-            subs,
-        )?;
-        Ok(Invite {
-            addr: addr.clone(),
-            ticket: tik,
-            relay_auth_token: token.clone(),
-        }
-        .encode()?)
-    };
-    let client_inv = mk_inv(
+    let client_inv = node.mint_invite(
+        &kp,
         peer,
+        3600,
         vec!["mcp.req".into()],
         vec![peer_reply_topic("mcp", &peer.0)],
+        token.clone(),
     )?;
-    let approver_inv = mk_inv(
+    let approver_inv = node.mint_invite(
+        &kp,
         approver,
+        3600,
         vec!["skidact.approval.req".into()],
         vec![peer_reply_topic("skidact.approval", &approver.0)],
-    )?;
-    let host_tik = UnverifiedTicket::issue(
-        &kp,
-        kp.id().0,
-        random_ticket_id(),
-        now,
-        now + 3600,
-        0,
-        vec!["mcp.*".into(), "skidact.*".into()],
-        vec!["mcp.*".into(), "skidact.*".into()],
+        token,
     )?;
 
     if let Some(p) = arg_val(args, "--write-client-invite") {
-        std::fs::write(p, &client_inv)?;
+        write_secret_file(Path::new(&p), client_inv.as_bytes())?;
     }
     if let Some(p) = arg_val(args, "--write-approver-invite") {
-        std::fs::write(p, &approver_inv)?;
+        write_secret_file(Path::new(&p), approver_inv.as_bytes())?;
     }
     writeln!(std::io::stderr().lock(), "HOST_PK {}", kp.id().to_hex())?;
 
@@ -246,13 +208,20 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
     loop {
-        if let Ok(_br) = node.accept_peer(host_tik.clone()).await {}
+        if let Ok(_br) = node
+            .accept_peer_fresh(
+                &kp,
+                vec!["mcp.*".into(), "skidact.*".into()],
+                vec!["mcp.*".into(), "skidact.*".into()],
+            )
+            .await
+        {}
     }
 }
 
 async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let inv_raw =
-        std::fs::read_to_string(arg_val(args, "--invite-file").ok_or("missing --invite-file")?)?;
+    let inv_path = arg_val(args, "--invite-file").ok_or("missing --invite-file")?;
+    let inv_raw = read_secret_file(Path::new(&inv_path))?;
     let inv = Invite::decode(inv_raw.trim())?;
     let kp = load_or_create_key(&arg_val(args, "--key").ok_or("missing --key")?)?;
     let lease_uses = arg_val(args, "--lease-uses").and_then(|s| s.parse::<u32>().ok());
@@ -287,7 +256,7 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         )
         .await?,
     );
-    let link = PeerLink::from_invite(Arc::clone(&node), &inv, BackoffPolicy::default());
+    let link = PeerLink::connect_invite(Arc::clone(&node), &inv, BackoffPolicy::default()).await?;
     let mut rx = link.subscribe_state();
     while *rx.borrow() != LinkState::Connected {
         rx.changed().await?;
@@ -333,6 +302,66 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     };
     client.submit_decision(&aid, decision).await?;
     writeln!(std::io::stdout().lock(), "DECISION_SUBMITTED {}", aid)?;
+    let _ = link.shutdown().await;
+    Ok(())
+}
+
+struct GateRpcTransport(RpcClient);
+impl RpcTransport for GateRpcTransport {
+    fn roundtrip(&self, payload: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        let p = payload.to_vec();
+        Box::pin(async move {
+            self.0
+                .call(&p, Duration::from_secs(30))
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+async fn cmd_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let inv_path = arg_val(args, "--invite-file").ok_or("missing --invite-file")?;
+    let inv_raw = read_secret_file(Path::new(&inv_path))?;
+    let inv = Invite::decode(inv_raw.trim())?;
+    let kp = load_or_create_key(&arg_val(args, "--key").ok_or("missing --key")?)?;
+
+    let bus = Arc::new(Bus::new(BusConfig::default())?);
+    let relay_urls: Vec<String> = inv.addr.relay_urls().map(ToString::to_string).collect();
+    let node = Arc::new(
+        NetNode::bind(
+            &kp,
+            Arc::clone(&bus),
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                relay_urls: relay_urls.clone(),
+                relay_auth_token: inv.relay_auth_token.clone(),
+                transport_mode: if relay_urls.is_empty() {
+                    TransportMode::DirectAndRelay
+                } else {
+                    TransportMode::RelayOnly
+                },
+                allow_peers: vec![NodeId(*inv.addr.id.as_bytes())],
+                bridge_topics: vec!["mcp.req".into(), peer_reply_topic("mcp", &kp.id().0)],
+                ticket_issuer: Some(*inv.addr.id.as_bytes()),
+                ..Default::default()
+            },
+        )
+        .await?,
+    );
+    let link = PeerLink::connect_invite(Arc::clone(&node), &inv, BackoffPolicy::default()).await?;
+    let mut rx = link.subscribe_state();
+    while *rx.borrow() != LinkState::Connected {
+        rx.changed().await?;
+    }
+    let client = RpcClient::new_for_peer(&bus, "mcp", kp.id().0, 8)?;
+    let backend = Arc::new(RemoteMcpBackend::new(GateRpcTransport(client)));
+    serve_mcp_stdio(
+        tokio::io::BufReader::new(tokio::io::stdin()),
+        tokio::io::stdout(),
+        backend,
+    )
+    .await?;
     let _ = link.shutdown().await;
     Ok(())
 }

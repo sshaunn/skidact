@@ -279,47 +279,6 @@ fn write_jcs_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Strips ANSI CSI/OSC sequences, C0/DEL/C1 controls (preserving `\n` and `\t`),
-/// and Unicode BiDi override characters to prevent visual approval spoofing.
-pub fn sanitize_display(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for nc in chars.by_ref() {
-                        if ('\x40'..='\x7e').contains(&nc) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    let _ = chars.next();
-                    while let Some(nc) = chars.next() {
-                        if nc == '\x07' || (nc == '\x1b' && chars.peek() == Some(&'\\')) {
-                            if nc == '\x1b' {
-                                let _ = chars.next();
-                            }
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        let u = c as u32;
-        let is_bidi = matches!(u, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E..=0x200F | 0x061C);
-        let is_ctrl = (u < 0x20 && c != '\n' && c != '\t') || matches!(u, 0x7F..=0x9F);
-        if !is_bidi && !is_ctrl {
-            out.push(c);
-        }
-    }
-    out
-}
-
 pub fn schema_hash(input_schema: &Value) -> Result<[u8; 32], JcsError> {
     let canon = canonicalize_jcs(input_schema)?;
     Ok(*blake3::hash(canon.as_bytes()).as_bytes())
