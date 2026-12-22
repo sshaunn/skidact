@@ -2,7 +2,7 @@ use core::fmt;
 
 use ed25519_dalek::{Signer, SigningKey};
 use rand_core::{OsRng, RngCore};
-use zeroize::ZeroizeOnDrop;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::{ticket::decode_hex, ticket::encode_hex, AuthError};
 
@@ -64,9 +64,9 @@ impl NodeKeypair {
         NodeId(self.0.verifying_key().to_bytes())
     }
 
-    /// Returns a copy of the 32-byte secret seed.
-    pub fn to_bytes(&self) -> [u8; 32] {
-        self.0.to_bytes()
+    /// Returns a zeroizing copy of the 32-byte secret seed.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.0.to_bytes())
     }
 
     /// Signs `msg` with this node's Ed25519 key.

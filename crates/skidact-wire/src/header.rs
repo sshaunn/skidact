@@ -1,15 +1,11 @@
 use core::fmt;
 
-use crate::topic::validate_topic_name;
-
 pub const MAGIC: [u8; 2] = *b"SK";
 pub const WIRE_VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 24;
 pub const MAX_PAYLOAD_LEN: u32 = 1_048_576;
-pub const MAX_PING_PAYLOAD_LEN: usize = 64;
 pub const TLV_ORIGIN_NODE_ID: u8 = 0x01;
 pub const ORIGIN_TLV_LEN: u16 = 34;
-pub const FLAG_UNRELIABLE_OK: u16 = 0x0001;
 pub const CRITICAL_FLAGS_MASK: u16 = 0xFF00;
 
 /// Wire frame kinds. Numeric IDs are frozen in `docs/WIRE_SPEC.md`.
@@ -17,42 +13,20 @@ pub const CRITICAL_FLAGS_MASK: u16 = 0xFF00;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameKind {
     Data = 1,
-    Auth = 2,
-    BindPub = 3,
-    Sub = 4,
-    Unsub = 5,
-    Ack = 6,
-    Err = 7,
-    Ping = 8,
-    Pong = 9,
-    Lagged = 10,
 }
 
 impl FrameKind {
     pub const fn from_u8(v: u8) -> Result<Self, WireError> {
         match v {
             1 => Ok(Self::Data),
-            2 => Ok(Self::Auth),
-            3 => Ok(Self::BindPub),
-            4 => Ok(Self::Sub),
-            5 => Ok(Self::Unsub),
-            6 => Ok(Self::Ack),
-            7 => Ok(Self::Err),
-            8 => Ok(Self::Ping),
-            9 => Ok(Self::Pong),
-            10 => Ok(Self::Lagged),
             _ => Err(WireError::InvalidKind(v)),
         }
     }
 }
 
-/// Broker-assigned monotonic capability topic identifier (`0` reserved for control).
+/// Topic identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TopicId(pub u32);
-
-impl TopicId {
-    pub const CONTROL: Self = Self(0);
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireError {
@@ -63,9 +37,6 @@ pub enum WireError {
     UnknownCriticalFlags(u16),
     PayloadTooLarge(u32),
     InvalidExtLen,
-    InvalidControlPayload,
-    InvalidTopic,
-    BufferTooSmall,
 }
 
 impl fmt::Display for WireError {
@@ -86,17 +57,6 @@ pub struct FrameHeader {
 }
 
 impl FrameHeader {
-    pub const fn ctrl(kind: FrameKind, topic_id: TopicId, seq: u64, payload_len: u32) -> Self {
-        Self {
-            kind,
-            flags: 0,
-            ext_len: 0,
-            topic_id,
-            payload_len,
-            seq,
-        }
-    }
-
     fn validate(&self) -> Result<(), WireError> {
         if self.flags & CRITICAL_FLAGS_MASK != 0 {
             return Err(WireError::UnknownCriticalFlags(self.flags));
@@ -144,90 +104,6 @@ impl FrameHeader {
         hdr.validate()?;
         Ok(hdr)
     }
-}
-
-fn encode_topic_tail(topic: &str, tail: &[u8], out: &mut [u8]) -> Result<usize, WireError> {
-    if !validate_topic_name(topic) {
-        return Err(WireError::InvalidTopic);
-    }
-    let b = topic.as_bytes();
-    let total = 1 + b.len() + tail.len();
-    let dst = out.get_mut(..total).ok_or(WireError::BufferTooSmall)?;
-    if let Some((first, rest)) = dst.split_first_mut() {
-        *first = b.len() as u8;
-        if let Some((t_dst, tail_dst)) = rest.split_at_mut_checked(b.len()) {
-            t_dst.copy_from_slice(b);
-            tail_dst.copy_from_slice(tail);
-        }
-    }
-    Ok(total)
-}
-
-fn decode_topic_tail(buf: &[u8], tail_len: usize) -> Result<(&str, &[u8]), WireError> {
-    let &len = buf.first().ok_or(WireError::InvalidControlPayload)?;
-    let t_end = 1usize + usize::from(len);
-    if buf.len() != t_end + tail_len {
-        return Err(WireError::InvalidControlPayload);
-    }
-    let raw = buf.get(1..t_end).ok_or(WireError::InvalidControlPayload)?;
-    let s = core::str::from_utf8(raw).map_err(|_| WireError::InvalidTopic)?;
-    if !validate_topic_name(s) {
-        return Err(WireError::InvalidTopic);
-    }
-    Ok((s, buf.get(t_end..).ok_or(WireError::InvalidControlPayload)?))
-}
-
-pub fn encode_bind_pub(topic: &str, out: &mut [u8]) -> Result<usize, WireError> {
-    encode_topic_tail(topic, &[], out)
-}
-pub fn decode_bind_pub(buf: &[u8]) -> Result<&str, WireError> {
-    Ok(decode_topic_tail(buf, 0)?.0)
-}
-pub fn encode_sub_req(topic: &str, since_ms: u64, out: &mut [u8]) -> Result<usize, WireError> {
-    encode_topic_tail(topic, &since_ms.to_le_bytes(), out)
-}
-pub fn decode_sub_req(buf: &[u8]) -> Result<(&str, u64), WireError> {
-    let (s, tail) = decode_topic_tail(buf, 8)?;
-    let arr: [u8; 8] = tail
-        .try_into()
-        .map_err(|_| WireError::InvalidControlPayload)?;
-    Ok((s, u64::from_le_bytes(arr)))
-}
-pub const fn encode_lagged(dropped: u64) -> [u8; 8] {
-    dropped.to_le_bytes()
-}
-pub fn decode_lagged(buf: &[u8]) -> Result<u64, WireError> {
-    let arr: [u8; 8] = buf
-        .try_into()
-        .map_err(|_| WireError::InvalidControlPayload)?;
-    Ok(u64::from_le_bytes(arr))
-}
-pub fn encode_err(code: u16, msg: &str, out: &mut [u8]) -> Result<usize, WireError> {
-    let b = msg.as_bytes();
-    let msg_len = u16::try_from(b.len()).map_err(|_| WireError::BufferTooSmall)?;
-    let total = 4 + b.len();
-    let dst = out.get_mut(..total).ok_or(WireError::BufferTooSmall)?;
-    if let Some((hdr, msg_dst)) = dst.split_at_mut_checked(4) {
-        if let Some((c, l)) = hdr.split_at_mut_checked(2) {
-            c.copy_from_slice(&code.to_le_bytes());
-            l.copy_from_slice(&msg_len.to_le_bytes());
-        }
-        msg_dst.copy_from_slice(b);
-    }
-    Ok(total)
-}
-pub fn decode_err(buf: &[u8]) -> Result<(u16, &str), WireError> {
-    let h: [u8; 4] = buf
-        .get(..4)
-        .and_then(|s| s.try_into().ok())
-        .ok_or(WireError::InvalidControlPayload)?;
-    let msg_len = usize::from(u16::from_le_bytes([h[2], h[3]]));
-    if buf.len() != 4 + msg_len {
-        return Err(WireError::InvalidControlPayload);
-    }
-    let msg = core::str::from_utf8(buf.get(4..).ok_or(WireError::InvalidControlPayload)?)
-        .map_err(|_| WireError::InvalidControlPayload)?;
-    Ok((u16::from_le_bytes([h[0], h[1]]), msg))
 }
 
 /// Encodes `[type=0x01, len=32, node_id[32]]` into `out`.

@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 
-use crate::ax::{
+use exp_anyapp_mcp::ax::{
     sanitize_text, AxAction, AxBackend, AxBounds, AxError, AxNode, WindowInfo, MAX_HANDLES,
 };
 

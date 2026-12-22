@@ -146,6 +146,24 @@ fn walk_node(
     }
 }
 
+impl CidreAxBackend {
+    fn run_blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> Result<T, AxError> + Send + 'static,
+    ) -> Pin<Box<dyn Future<Output = Result<T, AxError>> + Send + '_>> {
+        let sem = Arc::clone(&self.blocking_sem);
+        Box::pin(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|_| AxError::StaleHandle)?;
+            tokio::task::spawn_blocking(f)
+                .await
+                .map_err(|e| AxError::ActionFailed(e.to_string()))?
+        })
+    }
+}
+
 impl AxBackend for CidreAxBackend {
     fn is_trusted(&self) -> bool {
         ax::is_process_trusted()
@@ -161,28 +179,19 @@ impl AxBackend for CidreAxBackend {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<WindowInfo>, AxError>> + Send + '_>> {
         let pid_hint = self.pid_hint;
-        let sem = Arc::clone(&self.blocking_sem);
-        Box::pin(async move {
-            let _permit = sem
-                .acquire_owned()
-                .await
-                .map_err(|_| AxError::StaleHandle)?;
-            tokio::task::spawn_blocking(move || {
-                let pid = pid_hint.ok_or(AxError::WindowNotFound)?;
-                let wins = app_windows(pid)?;
-                Ok(wins
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (_, title))| WindowInfo {
-                        pid,
-                        index,
-                        title: title.unwrap_or_default(),
-                        app_name: format!("pid:{pid}"),
-                    })
-                    .collect())
-            })
-            .await
-            .map_err(|e| AxError::ActionFailed(e.to_string()))?
+        self.run_blocking(move || {
+            let pid = pid_hint.ok_or(AxError::WindowNotFound)?;
+            let wins = app_windows(pid)?;
+            Ok(wins
+                .into_iter()
+                .enumerate()
+                .map(|(index, (_, title))| WindowInfo {
+                    pid,
+                    index,
+                    title: title.unwrap_or_default(),
+                    app_name: format!("pid:{pid}"),
+                })
+                .collect())
         })
     }
 
@@ -192,46 +201,37 @@ impl AxBackend for CidreAxBackend {
         window_index: usize,
         bounds: AxBounds,
     ) -> Pin<Box<dyn Future<Output = Result<(AxNode, bool), AxError>> + Send + '_>> {
-        let sem = Arc::clone(&self.blocking_sem);
         let handles = Arc::clone(&self.handles);
-        Box::pin(async move {
-            let _permit = sem
-                .acquire_owned()
-                .await
-                .map_err(|_| AxError::StaleHandle)?;
-            tokio::task::spawn_blocking(move || {
-                let bounds = bounds.clamp();
-                let wins = app_windows(pid)?;
-                let (win, _) = wins
-                    .into_iter()
-                    .nth(window_index)
-                    .ok_or(AxError::WindowNotFound)?;
-                let epoch = {
-                    let mut tbl = handles.lock().map_err(|_| AxError::StaleHandle)?;
-                    tbl.epoch = tbl.epoch.saturating_add(1);
-                    tbl.entries.clear();
-                    tbl.epoch
-                };
-                let mut next_id = 0usize;
-                let mut truncated = false;
-                let mut new_entries = HashMap::new();
-                let tree = walk_node(
-                    &win,
-                    1,
-                    bounds,
-                    epoch,
-                    &mut next_id,
-                    &mut new_entries,
-                    &mut truncated,
-                );
+        self.run_blocking(move || {
+            let bounds = bounds.clamp();
+            let wins = app_windows(pid)?;
+            let (win, _) = wins
+                .into_iter()
+                .nth(window_index)
+                .ok_or(AxError::WindowNotFound)?;
+            let epoch = {
                 let mut tbl = handles.lock().map_err(|_| AxError::StaleHandle)?;
-                if tbl.epoch == epoch {
-                    tbl.entries = new_entries;
-                }
-                Ok((tree, truncated))
-            })
-            .await
-            .map_err(|e| AxError::ActionFailed(e.to_string()))?
+                tbl.epoch = tbl.epoch.saturating_add(1);
+                tbl.entries.clear();
+                tbl.epoch
+            };
+            let mut next_id = 0usize;
+            let mut truncated = false;
+            let mut new_entries = HashMap::new();
+            let tree = walk_node(
+                &win,
+                1,
+                bounds,
+                epoch,
+                &mut next_id,
+                &mut new_entries,
+                &mut truncated,
+            );
+            let mut tbl = handles.lock().map_err(|_| AxError::StaleHandle)?;
+            if tbl.epoch == epoch {
+                tbl.entries = new_entries;
+            }
+            Ok((tree, truncated))
         })
     }
 
@@ -240,45 +240,36 @@ impl AxBackend for CidreAxBackend {
         handle: String,
         action: AxAction,
     ) -> Pin<Box<dyn Future<Output = Result<(), AxError>> + Send + '_>> {
-        let sem = Arc::clone(&self.blocking_sem);
         let handles = Arc::clone(&self.handles);
-        Box::pin(async move {
-            let _permit = sem
-                .acquire_owned()
-                .await
-                .map_err(|_| AxError::StaleHandle)?;
-            tokio::task::spawn_blocking(move || {
-                let (mut elem, expected_role, expected_title) = {
-                    let tbl = handles.lock().map_err(|_| AxError::StaleHandle)?;
-                    let ent = tbl.entries.get(&handle).ok_or(AxError::StaleHandle)?;
-                    (
-                        ent.elem.retained(),
-                        ent.expected_role.clone(),
-                        ent.expected_title.clone(),
-                    )
-                };
-                if read_role(&elem) != expected_role {
+        self.run_blocking(move || {
+            let (mut elem, expected_role, expected_title) = {
+                let tbl = handles.lock().map_err(|_| AxError::StaleHandle)?;
+                let ent = tbl.entries.get(&handle).ok_or(AxError::StaleHandle)?;
+                (
+                    ent.elem.retained(),
+                    ent.expected_role.clone(),
+                    ent.expected_title.clone(),
+                )
+            };
+            if read_role(&elem) != expected_role {
+                return Err(AxError::StaleHandle);
+            }
+            if let Some(exp_t) = expected_title {
+                let cur_t = read_label(&elem).map(|s| sanitize_text(&expected_role, &s, 512));
+                if cur_t.as_deref() != Some(exp_t.as_str()) {
                     return Err(AxError::StaleHandle);
                 }
-                if let Some(exp_t) = expected_title {
-                    let cur_t = read_label(&elem).map(|s| sanitize_text(&expected_role, &s, 512));
-                    if cur_t.as_deref() != Some(exp_t.as_str()) {
-                        return Err(AxError::StaleHandle);
-                    }
+            }
+            match action {
+                AxAction::Press => elem
+                    .perform_action(ax::action::press())
+                    .map_err(|e| AxError::ActionFailed(format!("{e:?}"))),
+                AxAction::SetValue(val) => {
+                    let cf_val = cf::String::from_str(&val);
+                    elem.set_attr(ax::attr::value(), &cf_val)
+                        .map_err(|e| AxError::ActionFailed(format!("{e:?}")))
                 }
-                match action {
-                    AxAction::Press => elem
-                        .perform_action(ax::action::press())
-                        .map_err(|e| AxError::ActionFailed(format!("{e:?}"))),
-                    AxAction::SetValue(val) => {
-                        let cf_val = cf::String::from_str(&val);
-                        elem.set_attr(ax::attr::value(), &cf_val)
-                            .map_err(|e| AxError::ActionFailed(format!("{e:?}")))
-                    }
-                }
-            })
-            .await
-            .map_err(|e| AxError::ActionFailed(e.to_string()))?
+            }
         })
     }
 }

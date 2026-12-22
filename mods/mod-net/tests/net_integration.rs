@@ -6,17 +6,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use iroh::EndpointAddr;
 use mod_net::wire_ext::{
-    decode_datagram_frame, decode_hello, encode_datagram_frame, encode_hello, extract_origin_tlv,
-    pack_origin_tlv, BridgeHello, ORIGIN_TLV_LEN, PERM_PUB, PERM_SUB,
+    decode_hello, encode_hello, extract_origin_tlv, pack_origin_tlv, BridgeHello, ORIGIN_TLV_LEN,
+    PERM_PUB, PERM_SUB,
 };
 use mod_net::{
     sanitize_addr, BackoffPolicy, DisconnectReason, Invite, LinkState, LinkStopReason, NetConfig,
-    NetError, NetNode, PeerEvent, PeerLink, TransportMode,
+    NetError, NetNode, PeerLink, SessionOutcome, TransportMode,
 };
-use mod_rpc::{spawn_rpc_server, RpcClient};
+use mod_rpc::{spawn_rpc_server_with_ext, RpcClient};
 use skidact_auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
 use skidact_bus::{Bus, BusConfig, RecvEvent, SubMode};
-use skidact_wire::{FrameHeader, FrameKind, TopicId, FLAG_UNRELIABLE_OK};
+use skidact_wire::TopicId;
 
 fn now_s() -> u64 {
     SystemTime::now()
@@ -69,18 +69,6 @@ fn wire_ext_relay_config_and_sanitize_addr_unit_tests() {
         topics: vec![(TopicId(1), PERM_PUB | PERM_SUB, "a.b".into())],
     };
     assert_eq!(decode_hello(&encode_hello(&hello).unwrap()).unwrap(), hello);
-
-    let hdr = FrameHeader {
-        kind: FrameKind::Data,
-        flags: FLAG_UNRELIABLE_OK,
-        ext_len: 0,
-        topic_id: TopicId(3),
-        payload_len: 3,
-        seq: 7,
-    };
-    let (dh, dp) = decode_datagram_frame(encode_datagram_frame(&hdr, b"xyz").unwrap()).unwrap();
-    assert_eq!(dh, hdr);
-    assert_eq!(&dp[..], b"xyz");
 
     let opt_a = NetConfig {
         relay_urls: vec!["https://47.103.11.76/skidact/".into()],
@@ -202,7 +190,6 @@ fn p2_chain_and_triangle_loop_free_and_forged_origin_rejection() {
         );
 
         // Triangle A <-> B <-> C <-> A
-        let mut ev_b = nb.subscribe_events();
         let (nb_addr, nc_addr) = (nb.loopback_addr(), nc.loopback_addr());
         let ac_b = tokio::spawn({
             let tb = tb.clone();
@@ -265,31 +252,6 @@ fn p2_chain_and_triangle_loop_free_and_forged_origin_rejection() {
         for br in [ac, bc, ca, cb] {
             br.shutdown().await;
         }
-        // Forged origin datagram on A -> B triggers ProtocolViolation disconnect on B (single event)
-        let (forged_ext, forged_pl) = pack_origin_tlv(&NodeId([0xEE; 32]), 0, b"forged").unwrap();
-        let (b_tid, _) = bus_b.lookup_topic("chat.sync").unwrap();
-        let forged_hdr = FrameHeader {
-            kind: FrameKind::Data,
-            flags: FLAG_UNRELIABLE_OK,
-            ext_len: forged_ext,
-            topic_id: b_tid,
-            payload_len: forged_pl.len() as u32,
-            seq: 99,
-        };
-        let dg = encode_datagram_frame(&forged_hdr, &forged_pl).unwrap();
-        let _ = ab.conn().send_datagram(dg);
-        let mut saw_proto = false;
-        for _ in 0..8 {
-            if let Ok(PeerEvent::Disconnected(id, DisconnectReason::ProtocolViolation)) =
-                ev_b.recv().await
-            {
-                if id == kp_a.id() {
-                    saw_proto = true;
-                    break;
-                }
-            }
-        }
-        assert!(saw_proto);
         ab.shutdown().await;
         ba.shutdown().await;
         na.close().await;
@@ -332,10 +294,11 @@ fn p3_zero_trust_subject_one_time_revoke_and_expiry() {
         )
         .await
         .unwrap();
+        let rev_b = Arc::new(RevocationSet::new());
         let nb = NetNode::bind(
             &kp_b,
             Arc::clone(&bus_b),
-            Arc::new(RevocationSet::new()),
+            Arc::clone(&rev_b),
             NetConfig {
                 allow_peers: vec![kp_a.id()],
                 bridge_topics: vec!["a.ro".into()],
@@ -358,7 +321,6 @@ fn p3_zero_trust_subject_one_time_revoke_and_expiry() {
         );
         let t_short = issue_for(&kp_iss, kp_a.id(), 3, 2, 0, vec!["a.*"], vec!["a.*"]);
         let tb = issue_for(&kp_iss, kp_b.id(), 4, 60, 0, vec!["a.*"], vec!["a.*"]);
-        let mut ev_b = nb.subscribe_events();
         let b_addr = nb.loopback_addr();
 
         // WrongSubject rejected; FLAG_ONE_TIME succeeds once then rejects replay; short TTL connects for active revoke
@@ -379,25 +341,17 @@ fn p3_zero_trust_subject_one_time_revoke_and_expiry() {
             .unwrap();
         assert!(na.connect_peer(b_addr.clone(), t_one_time).await.is_err());
         let ba2 = na.connect_peer(b_addr, t_short).await.unwrap();
-        let (nb, bb1, bb2) = acc.await.unwrap();
+        let (nb, bb1, mut bb2) = acc.await.unwrap();
 
-        // Active revoke disconnects idle peer immediately (<100ms)
-        nb.revoke([3u8; 16], now_s() + 60, now_s()).unwrap();
-        let mut saw_revoke = false;
-        for _ in 0..8 {
-            if let Ok(PeerEvent::Disconnected(id, DisconnectReason::Revoked)) = ev_b.recv().await {
-                if id == kp_a.id() {
-                    saw_revoke = true;
-                    break;
-                }
-            }
-        }
-        assert!(saw_revoke);
+        // Active revoke disconnects idle peer
+        rev_b
+            .record_or_revoke_with_skew([3u8; 16], now_s() + 60, now_s(), 0)
+            .unwrap();
+        assert_eq!(bb2.wait_closed().await, DisconnectReason::Revoked);
 
         ba1.shutdown().await;
         ba2.shutdown().await;
         bb1.shutdown().await;
-        bb2.shutdown().await;
         na.close().await;
         nb.close().await;
     });
@@ -547,7 +501,6 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
             NetConfig {
                 allow_peers: vec![kp_b.id()],
                 bridge_topics: topics.clone(),
-                bulk_topics: vec!["bulk.vid".into()],
                 ticket_issuer: Some(kp_a.id().0),
                 ..Default::default()
             },
@@ -561,7 +514,6 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
             NetConfig {
                 allow_peers: vec![kp_a.id()],
                 bridge_topics: topics,
-                bulk_topics: vec!["bulk.vid".into()],
                 ticket_issuer: Some(kp_a.id().0),
                 ..Default::default()
             },
@@ -596,20 +548,15 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
         let ba = na.connect_peer(b_addr, ta).await.unwrap();
         let (nb, bb) = acc.await.unwrap();
 
-        // P8: mod-rpc over mod-net QUIC + P4 bulk & oversized datagram flood
-        let srv = spawn_rpc_server(&bus_b, "rpc", 16, |body| async move { Ok(body) }).unwrap();
+        // P8: mod-rpc over mod-net QUIC
+        let srv =
+            spawn_rpc_server_with_ext(&bus_b, "rpc", 16, |_ext, body| async move { Ok(body) })
+                .unwrap();
         let client = RpcClient::new_for_peer(&bus_a, "rpc", kp_a.id().0, 128).unwrap();
-        let (_, bulk_a) = bus_a.lookup_topic("bulk.vid").unwrap();
         let (_, fifo_a) = bus_a.lookup_topic("fifo.out").unwrap();
         let (_, fifo_b) = bus_b.lookup_topic("fifo.out").unwrap();
         let mut sub_fifo = fifo_b.subscribe(SubMode::Latest);
 
-        let big_bulk = Bytes::from(vec![0xAA; 64 * 1024]);
-        let big_dgram = Bytes::from(vec![0xBB; 4096]);
-        for _ in 0..20 {
-            let _ = bulk_a.publish(0, 0, big_bulk.clone());
-            let _ = bulk_a.publish(FLAG_UNRELIABLE_OK, 0, big_dgram.clone());
-        }
         let t0 = Instant::now();
         for i in 0..32u32 {
             let out = client
@@ -619,7 +566,6 @@ fn p4_p5_p8_two_lane_hol_dgram_drop_fifo_and_rpc_over_quic() {
             assert_eq!(out, Bytes::from(format!("r-{i}")));
         }
         assert!(t0.elapsed() < Duration::from_secs(2));
-        assert!(ba.dropped_datagrams() > 0);
 
         // P5: 500 alternating 100B and 32KiB frames maintain strict 0..499 FIFO
         for i in 0..500u32 {
@@ -767,7 +713,9 @@ fn p6_p7_live_my_server_relay_only_proof() {
         let (nb, bb) = acc.await.unwrap();
         assert!(bb.conn().paths().iter().all(|p| p.is_relay()));
 
-        let srv = spawn_rpc_server(&bus_b, "rpc", 16, |body| async move { Ok(body) }).unwrap();
+        let srv =
+            spawn_rpc_server_with_ext(&bus_b, "rpc", 16, |_ext, body| async move { Ok(body) })
+                .unwrap();
         let client = RpcClient::new_for_peer(&bus_a, "rpc", kp_a.id().0, 128).unwrap();
         let mut rtts = Vec::with_capacity(100);
         for i in 0..100u32 {
@@ -788,12 +736,12 @@ fn p6_p7_live_my_server_relay_only_proof() {
         let (_, dg_a) = bus_a.lookup_topic("dgram.ok").unwrap();
         let (_, dg_b) = bus_b.lookup_topic("dgram.ok").unwrap();
         let mut sub_dg = dg_b.subscribe(SubMode::Latest);
-        dg_a.publish(FLAG_UNRELIABLE_OK, 0, Bytes::from_static(b"wan-dgram"))
+        dg_a.publish(0x0001, 0, Bytes::from_static(b"wan-dgram"))
             .unwrap();
         let RecvEvent::Frame(fd) = sub_dg.recv().await.unwrap() else {
             panic!("dgram")
         };
-        assert_eq!(fd.flags, FLAG_UNRELIABLE_OK);
+        assert_eq!(fd.flags, 0x0001);
         assert_eq!(
             &extract_origin_tlv(fd.ext_len, &fd.payload).unwrap().1[..],
             b"wan-dgram"
@@ -863,11 +811,12 @@ fn peer_link_real_loopback_reconnect_and_revoke_and_no_task_leak() {
             Arc::new(Bus::new(BusConfig::default()).unwrap()),
             Arc::new(Bus::new(BusConfig::default()).unwrap()),
         );
+        let rev_a = Arc::new(RevocationSet::new());
         let na = Arc::new(
             NetNode::bind(
                 &kp_a,
                 Arc::clone(&bus_a),
-                Arc::new(RevocationSet::new()),
+                Arc::clone(&rev_a),
                 NetConfig {
                     allow_peers: vec![kp_b.id()],
                     bridge_topics: vec!["x.echo".into()],
@@ -930,7 +879,9 @@ fn peer_link_real_loopback_reconnect_and_revoke_and_no_task_leak() {
             rx.changed().await.unwrap();
         }
         // Confirm AbortOnDrop cleaned up b1's outbound pump without leaking, then revoke locally
-        na.revoke([56u8; 16], now_s() + 120, now_s()).unwrap();
+        rev_a
+            .record_or_revoke_with_skew([56u8; 16], now_s() + 120, now_s(), 0)
+            .unwrap();
         let stop = link.wait_stopped().await;
         assert_eq!(stop, LinkStopReason::Revoked);
         b2.shutdown().await;
@@ -975,7 +926,7 @@ fn v031_mod_net_ssrf_relay_tokens_per_peer_cap_and_dup_tlv() {
         );
     }
 
-    // 3. Multi-relay forbids global relay_auth_token; per-origin relay_auth_tokens works
+    // 3. Multi-relay forbids global relay_auth_token
     let bad_cfg = NetConfig {
         relay_urls: vec![
             "https://r1.example.com/".into(),
@@ -986,20 +937,7 @@ fn v031_mod_net_ssrf_relay_tokens_per_peer_cap_and_dup_tlv() {
     };
     assert!(bad_cfg.build_relay_mode().is_err());
 
-    let mut tokens = std::collections::BTreeMap::new();
-    tokens.insert("https://r1.example.com".into(), "t1".into());
-    tokens.insert("https://r2.example.com".into(), "t2".into());
-    let ok_cfg = NetConfig {
-        relay_urls: vec![
-            "https://r1.example.com/".into(),
-            "https://r2.example.com/".into(),
-        ],
-        relay_auth_tokens: tokens,
-        ..Default::default()
-    };
-    assert!(ok_cfg.build_relay_mode().is_ok());
-
-    // 4. Per-peer connection cap (max_conns_per_peer = 1) + untrusted PERM_BULK rejected
+    // 4. Per-peer connection cap (max_conns_per_peer = 1) + mint_invite / accept_peer_fresh / connect_invite
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1010,42 +948,59 @@ fn v031_mod_net_ssrf_relay_tokens_per_peer_cap_and_dup_tlv() {
             Arc::new(Bus::new(BusConfig::default()).unwrap()),
             Arc::new(Bus::new(BusConfig::default()).unwrap()),
         );
-        let na = NetNode::bind(
-            &kp_a,
-            Arc::clone(&bus_a),
-            Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![kp_b.id()],
-                bridge_topics: vec!["c.msg".into()],
-                bulk_topics: vec!["c.msg".into()],
-                ticket_issuer: Some(kp_a.id().0),
-                max_conns_per_peer: 1,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let nb = NetNode::bind(
-            &kp_b,
-            Arc::clone(&bus_b),
-            Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![kp_a.id()],
-                bridge_topics: vec!["c.msg".into()],
-                bulk_topics: vec![], // acceptor does NOT opt into bulk
-                ticket_issuer: Some(kp_a.id().0),
-                max_conns_per_peer: 1,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let ta = issue_for(&kp_a, kp_a.id(), 1, 60, 0, vec!["c.*"], vec!["c.*"]);
-        let tb = issue_for(&kp_a, kp_b.id(), 2, 60, 0, vec!["c.*"], vec!["c.*"]);
+        let na = Arc::new(
+            NetNode::bind(
+                &kp_a,
+                Arc::clone(&bus_a),
+                Arc::new(RevocationSet::new()),
+                NetConfig {
+                    allow_peers: vec![kp_b.id()],
+                    bridge_topics: vec!["c.msg".into()],
+                    ticket_issuer: Some(kp_b.id().0),
+                    max_conns_per_peer: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let nb = Arc::new(
+            NetNode::bind(
+                &kp_b,
+                Arc::clone(&bus_b),
+                Arc::new(RevocationSet::new()),
+                NetConfig {
+                    allow_peers: vec![kp_a.id()],
+                    bridge_topics: vec!["c.msg".into()],
+                    ticket_issuer: Some(kp_b.id().0),
+                    max_conns_per_peer: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        let ta = issue_for(&kp_b, kp_a.id(), 1, 60, 0, vec!["c.*"], vec!["c.*"]);
         let b_addr = nb.loopback_addr();
-        let acc = tokio::spawn(async move { (nb.accept_peer(tb).await.unwrap(), nb) });
+        let inv_str = nb
+            .mint_invite(
+                &kp_b,
+                kp_a.id(),
+                60,
+                vec!["c.*".into()],
+                vec!["c.*".into()],
+                None,
+            )
+            .unwrap();
+        let _inv = Invite::decode(&inv_str).unwrap();
+        let nb_acc = Arc::clone(&nb);
+        let acc = tokio::spawn(async move {
+            nb_acc
+                .accept_peer_fresh(&kp_b, vec!["c.*".into()], vec!["c.*".into()])
+                .await
+        });
         let ba = na.connect_peer(b_addr.clone(), ta.clone()).await.unwrap();
-        let (bb, nb) = acc.await.unwrap();
+        let bb = acc.await.unwrap().unwrap();
 
         // 2nd concurrent connect to same peer fails with CapacityExceeded
         assert!(matches!(
@@ -1055,7 +1010,100 @@ fn v031_mod_net_ssrf_relay_tokens_per_peer_cap_and_dup_tlv() {
 
         ba.shutdown().await;
         bb.shutdown().await;
-        na.close().await;
-        nb.close().await;
+        Arc::try_unwrap(na).ok().unwrap().close().await;
+        Arc::try_unwrap(nb).ok().unwrap().close().await;
+    });
+}
+
+#[test]
+fn peer_link_virtual_time_backoff_healthy_reset_and_stop_reasons() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let pol = BackoffPolicy {
+            initial: Duration::from_millis(200),
+            max: Duration::from_millis(800),
+            max_attempts: Some(4),
+            healthy_reset: Duration::from_secs(5),
+        };
+        let calls = Arc::new(AtomicU32::new(0));
+        let c = Arc::clone(&calls);
+        let link = PeerLink::spawn_with_connector(pol, move || {
+            c.fetch_add(1, Ordering::Relaxed);
+            async { SessionOutcome::Failed(NetError::Transport("down".into())) }
+        });
+        let mut rx = link.subscribe_state();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+            if matches!(*rx.borrow(), LinkState::Backoff { attempt: 1, .. }) {
+                break;
+            }
+        }
+        assert_eq!(
+            *rx.borrow(),
+            LinkState::Backoff {
+                attempt: 1,
+                delay: Duration::from_millis(200)
+            }
+        );
+        tokio::time::advance(Duration::from_millis(200)).await;
+        tokio::task::yield_now().await;
+        let _ = rx.changed().await;
+        for _ in 0..8 {
+            if matches!(*rx.borrow(), LinkState::Backoff { attempt: 2, .. }) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            *rx.borrow(),
+            LinkState::Backoff {
+                attempt: 2,
+                delay: Duration::from_millis(400)
+            }
+        );
+        tokio::time::advance(Duration::from_millis(400)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+            if matches!(*rx.borrow(), LinkState::Backoff { attempt: 3, .. }) {
+                break;
+            }
+        }
+        assert_eq!(
+            *rx.borrow(),
+            LinkState::Backoff {
+                attempt: 3,
+                delay: Duration::from_millis(800)
+            }
+        );
+        tokio::time::advance(Duration::from_millis(800)).await;
+        assert_eq!(link.wait_stopped().await, LinkStopReason::MaxAttempts);
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+
+        // Terminal error stops immediately with 0 retries
+        let calls2 = Arc::new(AtomicU32::new(0));
+        let c2 = Arc::clone(&calls2);
+        let link2 = PeerLink::spawn_with_connector(pol, move || {
+            c2.fetch_add(1, Ordering::Relaxed);
+            async { SessionOutcome::Failed(NetError::UnauthorizedPeer) }
+        });
+        assert_eq!(link2.wait_stopped().await, LinkStopReason::Terminal);
+        assert_eq!(calls2.load(Ordering::Relaxed), 1);
+
+        // Mid-backoff shutdown wakes immediately
+        let link3 = PeerLink::spawn_with_connector(
+            BackoffPolicy {
+                max_attempts: None,
+                ..pol
+            },
+            || async { SessionOutcome::Failed(NetError::Timeout) },
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(link3.shutdown().await, LinkStopReason::Shutdown);
     });
 }

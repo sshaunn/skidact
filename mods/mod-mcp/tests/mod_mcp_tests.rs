@@ -4,30 +4,27 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use bytes::Bytes;
 use mod_mcp::host::{
     ApprovalChallenge, ApprovalNotifier, ApprovalRpcReq, ApprovalRpcRes, McpHost, McpHostConfig,
 };
 use mod_mcp::jcs::{
     action_digest, action_topic, canonicalize_jcs, lease_digest, lease_topic,
-    parse_strict_jcs_json, sanitize_display, schema_hash, JcsError, MAX_SAFE_INT,
+    parse_strict_jcs_json, schema_hash, JcsError, MAX_SAFE_INT,
 };
 use mod_mcp::lease::{CapabilityLease, CapabilityLeaseWal};
 use mod_mcp::receipt::{verify_receipt_chain, ExecutionReceiptLog, ReceiptInput};
-use mod_mcp::registry::{DlpRedactor, ToolContext, ToolDef, ToolHandler, ToolRegistry, ToolRisk};
+use mod_mcp::registry::{ToolContext, ToolDef, ToolHandler, ToolRegistry, ToolRisk};
 use mod_mcp::{
     serve_mcp_stdio, ApprovalDecision, ApprovalVerifier, BoxFuture, LocalMcpBackend,
-    PendingApproval, PendingApprovalStore, RemoteMcpBackend, RpcTransport, RESERVED_EXECUTE_TOOL,
+    PendingApproval, PendingApprovalStore, RESERVED_EXECUTE_TOOL,
 };
-use mod_rpc::{spawn_rpc_server_with_ext, RpcClient};
 use serde_json::{json, Value};
 use skidact_auth::{
     encode_hex, random_ticket_id, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
     FLAG_ONE_TIME,
 };
-use skidact_bus::{Bus, BusConfig};
 use skidact_wire::{encode_origin_tlv, validate_topic_name, ORIGIN_TLV_LEN};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -89,20 +86,6 @@ impl ToolHandler for ConditionalMutateTool {
     }
 }
 
-struct RpcBridge(RpcClient);
-impl RpcTransport for RpcBridge {
-    fn roundtrip(&self, payload: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, String>> {
-        let p = payload.to_vec();
-        Box::pin(async move {
-            self.0
-                .call(&p, Duration::from_secs(3))
-                .await
-                .map(|b| b.to_vec())
-                .map_err(|e| e.to_string())
-        })
-    }
-}
-
 struct CaptureNotifier(std::sync::Mutex<Vec<ApprovalChallenge>>);
 impl ApprovalNotifier for CaptureNotifier {
     fn notify(&self, challenge: &ApprovalChallenge) {
@@ -151,10 +134,6 @@ fn jcs_rfc8785_vectors_security_and_topics() {
         Err(JcsError::DepthExceeded)
     ));
 
-    // BiDi & ANSI sanitization
-    let dirty = "\x1b[31mred\x1b[0m\u{202E}evil\n\t\x07ok";
-    assert_eq!(sanitize_display(dirty), "redevil\n\tok");
-
     // 256-bit base32 topics fit in 54 chars <= 64 and pass wire validation
     let peer = NodeId([0x42u8; 32]);
     let sh = schema_hash(&json!({"type": "object"})).unwrap();
@@ -179,19 +158,6 @@ fn registry_dlp_lease_wal_and_receipt_chain_security() {
     reg.register(Arc::new(ReadEchoTool(ok_def.clone())))
         .unwrap();
     assert!(reg.register(Arc::new(ReadEchoTool(ok_def))).is_err());
-
-    let out = DlpRedactor::redact_str(
-        "tok=sk-abcdefghijklmno jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123456789",
-    );
-    assert!(!out.contains("sk-abcdefghijklmno"));
-    assert!(out.contains("[REDACTED_TOKEN]"));
-    assert!(out.contains("[REDACTED_JWT]"));
-    assert_eq!(
-        DlpRedactor::redact_str(
-            "-----BEGIN EC PRIVATE KEY-----\nABC\n-----END EC PRIVATE KEY-----"
-        ),
-        "[REDACTED_PRIVATE_KEY]"
-    );
 
     // Lease WAL crash recovery + exhaustion + truncated tail rejection
     let tmp = TempDir::new().unwrap();
@@ -328,7 +294,6 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
             verifier,
             Arc::clone(&leases),
             Arc::clone(&receipts),
-            vec![Arc::new(DlpRedactor)],
             Some(Arc::clone(&notifier) as Arc<dyn ApprovalNotifier>),
         ));
 
@@ -341,32 +306,7 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
         dup_ext[34..].copy_from_slice(&one);
         assert!(host.handle_mcp_rpc_frame(&dup_ext, b"{}").await.is_err());
 
-        // Wire through real Bus + mod-rpc with origin TLV injection
-        let bus = Arc::new(Bus::new(BusConfig::default()).unwrap());
-        let (_, req_ring) = bus.get_or_create_topic("mcp.req").unwrap();
-        let (_, app_req) = bus.get_or_create_topic("skidact.approval.req").unwrap();
-        let _ = req_ring;
-        let _ = app_req;
-
-        let h1 = Arc::clone(&host);
-        let srv_mcp = spawn_rpc_server_with_ext(&bus, "mcp", 8, move |ext, body| {
-            let h = Arc::clone(&h1);
-            async move { h.handle_mcp_rpc_frame(&ext, &body).await.map(Bytes::from) }
-        })
-        .unwrap();
-        let h2 = Arc::clone(&host);
-        let srv_app = spawn_rpc_server_with_ext(&bus, "skidact.approval", 8, move |ext, body| {
-            let h = Arc::clone(&h2);
-            async move {
-                h.handle_approval_rpc_frame(&ext, &body)
-                    .await
-                    .map(Bytes::from)
-            }
-        })
-        .unwrap();
-
-        // Inject client origin TLV on mcp.req? Even cleaner: test LocalMcpBackend + direct handle_approval_rpc_frame
-        // AND test Mode B + Mode A through stdio server!
+        // LocalMcpBackend through stdio server!
         let local_backend = Arc::new(LocalMcpBackend::new(Arc::clone(&host), client_kp.id()));
         let (c_in, s_in) = tokio::io::duplex(512 * 1024);
         let (s_out, c_out) = tokio::io::duplex(512 * 1024);
@@ -376,7 +316,7 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
         let mut w = c_in;
         let mut r = BufReader::new(c_out);
 
-        // Initialize in Mode B (no tasks capability)
+        // Initialize
         let init = rpc_send(
             &mut w,
             &mut r,
@@ -394,20 +334,20 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
         .await;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
 
-        // ReadOnly tool runs immediately + DlpRedactor scrubs secret
+        // ReadOnly tool runs immediately
         let ro = rpc_send(
             &mut w,
             &mut r,
             json!({
                 "jsonrpc":"2.0","id":3,"method":"tools/call",
-                "params":{"name":"read_ok","arguments":{"k":"sk-1234567890abcdef"}}
+                "params":{"name":"read_ok","arguments":{"k":"hello"}}
             }),
         )
         .await;
-        assert!(!ro["result"]["content"][0]["text"]
+        assert!(ro["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("sk-1234567890abcdef"));
+            .contains("hello"));
 
         // Mutating tool returns pending_approval in <100ms
         let pend = rpc_send(
@@ -552,61 +492,6 @@ fn mod_mcp_dual_mode_rpc_precondition_rugpull_and_oom_e2e() {
         let _ = mcp_task.await;
 
         // Verify Mode A (io.modelcontextprotocol/tasks) + notifications/cancelled + RemoteMcpBackend
-        let remote_backend = Arc::new(RemoteMcpBackend::new(RpcBridge(
-            RpcClient::new(&bus, "mcp", 8).unwrap(),
-        )));
-        let _ = remote_backend;
-        let mode_a_backend = Arc::new(LocalMcpBackend::new(Arc::clone(&host), client_kp.id()));
-        let (ca_in, sa_in) = tokio::io::duplex(64 * 1024);
-        let (sa_out, ca_out) = tokio::io::duplex(64 * 1024);
-        let ma_task = tokio::spawn(async move {
-            let _ = serve_mcp_stdio(BufReader::new(sa_in), sa_out, mode_a_backend).await;
-        });
-        let mut wa = ca_in;
-        let mut ra = BufReader::new(ca_out);
-        let _ = rpc_send(
-            &mut wa,
-            &mut ra,
-            json!({
-                "jsonrpc":"2.0","id":1,"method":"initialize",
-                "params":{"capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}
-            }),
-        )
-        .await;
-        let task_res = rpc_send(
-            &mut wa,
-            &mut ra,
-            json!({
-                "jsonrpc":"2.0","id":2,"method":"tools/call",
-                "params":{"name":"mut_op","arguments":{"x":2},"task":{}}
-            }),
-        )
-        .await;
-        assert_eq!(task_res["result"]["task"]["status"], "input_required");
-        let tid = task_res["result"]["task"]["taskId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let got = rpc_send(
-            &mut wa,
-            &mut ra,
-            json!({"jsonrpc":"2.0","id":3,"method":"tasks/get","params":{"taskId":tid}}),
-        )
-        .await;
-        assert_eq!(got["result"]["status"], "input_required");
-        let can = rpc_send(
-            &mut wa,
-            &mut ra,
-            json!({"jsonrpc":"2.0","id":4,"method":"tasks/cancel","params":{"taskId":tid}}),
-        )
-        .await;
-        assert_eq!(can["result"]["status"], "cancelled");
-
-        drop(wa);
-        let _ = ma_task.await;
-        srv_mcp.abort();
-        srv_app.abort();
-
         // Check PendingApprovalStore & verify_receipt_chain
         let _ = PendingApprovalStore::new(4);
         let _ = BTreeMap::<String, PendingApproval>::new();
@@ -634,10 +519,6 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
     assert!(parse_strict_jcs_json("9007199254740992").is_err());
     assert_eq!(MAX_SAFE_INT, 9_007_199_254_740_991);
     assert!(parse_strict_jcs_json("NaN").is_err());
-    assert_eq!(
-        sanitize_display("hi\x1b[31m\u{202E}there\u{2066}!"),
-        "hithere!"
-    );
     let _ = lease_digest(
         &NodeKeypair::generate().id(),
         &[1u8; 32],
@@ -682,10 +563,6 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
                 .unwrap(),
             0
         );
-        assert!(wal
-            .consume(&lid, &peer, "read_echo", &[3u8; 32], now)
-            .is_err());
-        wal.revoke(&lid).unwrap();
         assert!(wal
             .consume(&lid, &peer, "read_echo", &[3u8; 32], now)
             .is_err());
@@ -751,15 +628,11 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         let approver_kp = NodeKeypair::generate();
         let client_kp = NodeKeypair::generate();
         let host = Arc::new(McpHost::new(
-            McpHostConfig {
-                origin_mode: mod_mcp::OriginMode::RequireRemoteTlv,
-                ..Default::default()
-            },
+            McpHostConfig::default(),
             reg,
             Arc::new(ApprovalVerifier::new(vec![approver_kp.id().0], rev)),
             leases,
             receipts,
-            vec![Arc::new(DlpRedactor)],
             None,
         ));
 
@@ -824,23 +697,16 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
             serde_json::from_slice(&host.handle_mcp_rpc_frame(&cli_ext, &poll_raw).await.unwrap()).unwrap();
         assert!(matches!(p2, McpRpcRes::Poll { state: mod_mcp::ApprovalPollState::Denied }));
 
-        // CancelApproval flow
+        // Unapproved ExecuteApproved -> Err
         let McpRpcRes::PendingApproval { challenge: ch2 } =
             serde_json::from_slice(&host.handle_mcp_rpc_frame(&cli_ext, &mut_frame).await.unwrap()).unwrap()
         else {
             panic!("expected pending 2");
         };
-        let can_raw = serde_json::to_vec(&McpRpcReq::CancelApproval {
-            approval_id: ch2.approval_id.clone(),
-        })
-        .unwrap();
-        let _: McpRpcRes =
-            serde_json::from_slice(&host.handle_mcp_rpc_frame(&cli_ext, &can_raw).await.unwrap()).unwrap();
 
-        // ExecuteApproved while still Pending (or after Cancel) -> Err
+        // ExecuteApproved while still Pending -> Err
         let exec_unapproved = serde_json::to_vec(&McpRpcReq::ExecuteApproved {
             approval_id: ch2.approval_id,
-            ticket_hex: None,
         })
         .unwrap();
         let exec_unapp_res: McpRpcRes = serde_json::from_slice(
@@ -939,7 +805,6 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
         };
         let exec3_raw = serde_json::to_vec(&McpRpcReq::ExecuteApproved {
             approval_id: ch3.approval_id.clone(),
-            ticket_hex: None,
         })
         .unwrap();
         let McpRpcRes::Ok {
@@ -966,12 +831,7 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
                 .unwrap(),
         )
         .unwrap();
-        assert!(matches!(
-            p3,
-            McpRpcRes::Poll {
-                state: mod_mcp::ApprovalPollState::Completed { .. }
-            }
-        ));
+        assert!(matches!(p3, McpRpcRes::Err { .. }));
 
         let use2_raw = serde_json::to_vec(&McpRpcReq::Call {
             name: "mut_op".into(),
@@ -1029,5 +889,175 @@ fn jcs_lease_host_protocol_and_receipt_edge_cases() {
 
         drop(w);
         let _ = task.await;
+    });
+}
+
+#[test]
+fn regression_70_sequential_mutating_calls_no_deadlock() {
+    let tmp = TempDir::new().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let host_kp = NodeKeypair::generate();
+    let approver_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let mut reg = ToolRegistry::new();
+    reg.register(Arc::new(ConditionalMutateTool {
+        def: ToolDef::new("mut_op", "m", json!({"type":"object"}), ToolRisk::Mutating).unwrap(),
+        allow: Arc::new(AtomicBool::new(true)),
+        exec_count: Arc::new(AtomicUsize::new(0)),
+    }))
+    .unwrap();
+    let rev = Arc::new(RevocationSet::with_wal(tmp.path().join("rev.wal")).unwrap());
+    let leases = Arc::new(CapabilityLeaseWal::open(tmp.path().join("leases.wal")).unwrap());
+    let receipts = Arc::new(
+        ExecutionReceiptLog::open(
+            tmp.path().join("rec.jsonl"),
+            NodeKeypair::from_bytes(&host_kp.to_bytes()),
+        )
+        .unwrap(),
+    );
+    let host = McpHost::new(
+        McpHostConfig::default(),
+        reg,
+        Arc::new(ApprovalVerifier::new(vec![approver_kp.id().0], rev)),
+        leases,
+        receipts,
+        None,
+    );
+    let mut cli_ext = [0u8; 34];
+    encode_origin_tlv(&client_kp.id().0, &mut cli_ext);
+    let mut app_ext = [0u8; 34];
+    encode_origin_tlv(&approver_kp.id().0, &mut app_ext);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let now = now_s();
+        for i in 0..70u32 {
+            let call_raw = serde_json::to_vec(&mod_mcp::McpRpcReq::Call {
+                name: "mut_op".into(),
+                arguments: json!({"i": i}),
+                lease_id: None,
+                requested_lease_uses: None,
+            })
+            .unwrap();
+            let mod_mcp::McpRpcRes::PendingApproval { challenge } = serde_json::from_slice(
+                &host
+                    .handle_mcp_rpc_frame(&cli_ext, &call_raw)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap() else {
+                panic!("expected pending at {i}");
+            };
+            let tik = UnverifiedTicket::issue(
+                &approver_kp,
+                client_kp.id().0,
+                random_ticket_id(),
+                now,
+                now + 60,
+                FLAG_ONE_TIME,
+                vec![challenge.action_topic],
+                vec![],
+            )
+            .unwrap();
+            let sub_raw = serde_json::to_vec(&mod_mcp::ApprovalRpcReq::SubmitDecision {
+                approval_id: challenge.approval_id.clone(),
+                decision: ApprovalDecision::ApproveAction {
+                    ticket_hex: encode_hex(&tik),
+                },
+            })
+            .unwrap();
+            let mod_mcp::ApprovalRpcRes::DecisionAccepted = serde_json::from_slice(
+                &host
+                    .handle_approval_rpc_frame(&app_ext, &sub_raw)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap() else {
+                panic!("expected decision accepted at {i}");
+            };
+            let exec_raw = serde_json::to_vec(&mod_mcp::McpRpcReq::ExecuteApproved {
+                approval_id: challenge.approval_id,
+            })
+            .unwrap();
+            let mod_mcp::McpRpcRes::Ok { .. } = serde_json::from_slice(
+                &host
+                    .handle_mcp_rpc_frame(&cli_ext, &exec_raw)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap() else {
+                panic!("expected ok at {i}");
+            };
+        }
+    });
+}
+
+#[test]
+fn regression_bounded_jsonrpc_line_and_drain_cap() {
+    let tmp = TempDir::new().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let host_kp = NodeKeypair::generate();
+    let rev = Arc::new(RevocationSet::new());
+    let leases = Arc::new(CapabilityLeaseWal::open(tmp.path().join("leases.wal")).unwrap());
+    let receipts = Arc::new(
+        ExecutionReceiptLog::open(
+            tmp.path().join("rec.jsonl"),
+            NodeKeypair::from_bytes(&host_kp.to_bytes()),
+        )
+        .unwrap(),
+    );
+    let host = Arc::new(McpHost::new(
+        McpHostConfig::default(),
+        ToolRegistry::new(),
+        Arc::new(ApprovalVerifier::new(vec![host_kp.id().0], rev)),
+        leases,
+        receipts,
+        None,
+    ));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let backend = Arc::new(LocalMcpBackend::new(Arc::clone(&host), host_kp.id()));
+        let (mut c_in, s_in) = tokio::io::duplex(64 * 1024);
+        let (s_out, c_out) = tokio::io::duplex(64 * 1024);
+        let task =
+            tokio::spawn(
+                async move { serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await },
+            );
+        let mut r = BufReader::new(c_out);
+
+        // >256 KiB line terminated by \n returns -32600 without OOM
+        let mut huge = vec![b'a'; mod_mcp::MAX_JSONRPC_LINE_BYTES + 128];
+        huge.push(b'\n');
+        c_in.write_all(&huge).await.unwrap();
+        c_in.flush().await.unwrap();
+        let mut line = String::new();
+        r.read_line(&mut line).await.unwrap();
+        let v: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["error"]["code"], -32600);
+
+        // >4 MiB undelimited stream aborts serve_mcp_stdio with Err
+        let chunk = vec![b'x'; 512 * 1024];
+        for _ in 0..10 {
+            if c_in.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+        drop(c_in);
+        let res = task.await.unwrap();
+        assert!(res.is_err());
     });
 }

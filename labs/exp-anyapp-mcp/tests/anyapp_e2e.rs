@@ -1,13 +1,16 @@
 #![cfg(test)]
 
+#[path = "common/mod.rs"]
+mod mock_ax;
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use exp_anyapp_mcp::ax::mock::MockAxBackend;
 use exp_anyapp_mcp::ax::{sanitize_text, AxAction, AxBackend, AxBounds};
 use exp_anyapp_mcp::{
     build_anyapp_host, mcp_bridge_topics_for_peer, new_remote_mcp_backend, spawn_anyapp_host_rpc,
 };
+use mock_ax::MockAxBackend;
 use mod_mcp::jcs::canonicalize_jcs;
 use mod_mcp::{
     serve_mcp_stdio, ApprovalDecision, ApprovalRpcReq, ApprovalRpcRes, LocalMcpBackend,
@@ -30,13 +33,7 @@ fn now_s() -> u64 {
         .as_secs()
 }
 
-fn issue(
-    kp: &NodeKeypair,
-    sub: NodeId,
-    flags: u8,
-    pubs: Vec<&str>,
-    subs: Vec<&str>,
-) -> Vec<u8> {
+fn issue(kp: &NodeKeypair, sub: NodeId, flags: u8, pubs: Vec<&str>, subs: Vec<&str>) -> Vec<u8> {
     let now = now_s();
     UnverifiedTicket::issue(
         kp,
@@ -70,8 +67,19 @@ fn canonical_json_is_key_order_and_null_normalized() {
     let a = json!({ "b": 1, "a": { "d": [2, 1], "c": true } });
     let b = json!({ "a": { "c": true, "d": [2, 1] }, "b": 1 });
     assert_eq!(canonicalize_jcs(&a).unwrap(), canonicalize_jcs(&b).unwrap());
-    assert_eq!(sanitize_text("AXSecureTextField", "hunter2", 64), "[REDACTED]");
+    assert_eq!(
+        sanitize_text("AXSecureTextField", "hunter2", 64),
+        "[REDACTED]"
+    );
     assert_eq!(sanitize_text("AXStaticText", "a\x00b\x07c", 4), "a b ");
+    assert_eq!(
+        sanitize_text("AXStaticText", "tok=sk-1234567890abcdef", 64),
+        "tok=[REDACTED_TOKEN]"
+    );
+    assert_eq!(
+        sanitize_text("AXStaticText", "-----BEGIN PRIVATE KEY-----", 64),
+        "[REDACTED]"
+    );
 }
 
 #[test]
@@ -135,7 +143,9 @@ fn anyapp_mcp_end_to_end_over_mod_net_quic_with_two_phase_approval() {
             let br = nh.accept_peer(host_ticket).await.unwrap();
             (nh, br)
         });
-        let link = PeerLink::from_invite(Arc::clone(&nc), &inv_dec, BackoffPolicy::default());
+        let link = PeerLink::connect_invite(Arc::clone(&nc), &inv_dec, BackoffPolicy::default())
+            .await
+            .unwrap();
         let mut st_rx = link.subscribe_state();
         while *st_rx.borrow() != LinkState::Connected {
             st_rx.changed().await.unwrap();
@@ -347,7 +357,10 @@ fn macos_live_textedit_background_e2e() {
     fn find_textarea_handle(node: &Value) -> Option<(String, Option<String>)> {
         if node.get("role").and_then(Value::as_str) == Some("AXTextArea") {
             let h = node.get("handle")?.as_str()?.to_string();
-            let v = node.get("value").and_then(Value::as_str).map(str::to_string);
+            let v = node
+                .get("value")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             return Some((h, v));
         }
         if let Some(children) = node.get("children").and_then(Value::as_array) {

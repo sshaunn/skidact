@@ -33,20 +33,6 @@ impl Default for VerifyPolicy {
     }
 }
 
-impl VerifyPolicy {
-    /// Strict attenuation policy for non-root approver keys (one-time, <=120s TTL, no wildcards/sub).
-    pub fn approver_default() -> Self {
-        Self {
-            max_ttl_s: 120,
-            max_clock_skew_s: 30,
-            min_iat_unix_s: 0,
-            require_one_time_only: true,
-            forbid_wildcards: true,
-            forbid_sub: true,
-        }
-    }
-}
-
 /// Decoded but unauthenticated binary ticket. Cannot authorize pub/sub actions:
 /// ```compile_fail
 /// use skidact_auth::UnverifiedTicket;
@@ -68,7 +54,6 @@ pub struct UnverifiedTicket {
 
 #[derive(Debug, Clone)]
 pub struct VerifiedTicket {
-    flags: u8,
     ticket_id: [u8; 16],
     exp_unix_s: u64,
     allow_pub: Vec<String>,
@@ -90,9 +75,6 @@ impl VerifiedTicket {
     }
     pub fn ticket_id(&self) -> [u8; 16] {
         self.ticket_id
-    }
-    pub fn is_one_time(&self) -> bool {
-        (self.flags & FLAG_ONE_TIME) != 0
     }
 }
 
@@ -255,7 +237,6 @@ impl UnverifiedTicket {
             )?;
         }
         Ok(VerifiedTicket {
-            flags: self.flags,
             ticket_id: self.ticket_id,
             exp_unix_s: self.exp_unix_s,
             allow_pub: self.allow_pub.clone(),

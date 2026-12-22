@@ -1,4 +1,4 @@
-//! Zero-copy SPMC ring bus with time-cursor replay and slow-consumer isolation.
+//! Zero-copy SPMC ring bus with slow-consumer isolation.
 
 mod registry;
 mod ring;

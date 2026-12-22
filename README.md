@@ -8,10 +8,10 @@ Dependency direction MUST flow strictly downward (`L3 -> L2 -> L1 -> L0`):
 
 | Layer / Zone | Location | Role | Hard Invariants |
 |---|---|---|---|
-| **Layer 0: Microkernel** | `crates/*` (`wire`, `auth`, `bus`, `ipc`, `cli`) | Opaque-byte framing, Ed25519/SKTK auth, zero-copy SPMC bus, local `0600` UDS | `skidact-wire` `#![no_std]` + 0 deps; `crates/*` `<= 8` runtime deps; `crates/* -x-> mods/*` |
-| **Layer 1: Capability Modules** | `mods/mod-*` (`mod-net`, ...) | Reusable OS primitives, P2P QUIC/Relay, protocol bridges | Mechanism/knobs only (no UI/Prompt/policy); `mods/A -x-> mods/B`; Rule of Two |
-| **Layer 2: Host Bindings** | `bindings/*` (`v0.4+`) | `UniFFI` / `PyO3` / C ABI FFI wrappers | Pure marshaling — zero state machines or retry logic |
-| **Layer 3: Applications** | External repos (`fuckUU`, AI apps) | UI/UX, touch gestures, bitrate presets, Prompts, Agent planning | Owns all product policy, domain semantics, and approvals |
+| **Layer 0: Microkernel** | `crates/*` (`wire`, `auth`, `bus`) | Opaque-byte framing, Ed25519/SKTK auth, zero-copy SPMC bus | `skidact-wire` `#![no_std]` + 0 deps; `crates/*` `<= 8` runtime deps; `crates/* -x-> mods/*,bins/*` |
+| **Layer 1: Capability Modules** | `mods/mod-*` (`mod-net`, `mod-rpc`, `mod-mcp`) | P2P QUIC/Relay, RPC framing, MCP 2-phase approval/lease/receipts | Mechanism/knobs only (no UI/Prompt/policy); `mods/A -x-> mods/B,bins/*`; Rule of Two |
+| **Layer 2: Reference CLIs & Bindings** | `bins/*` (`skidact-gate`), `bindings/*` | Reference host/approver/client CLIs & FFI wrappers | Strictly downward deps (`bins -> mods -> crates`); zero reverse imports |
+| **Layer 3: Applications** | External repos (`skidact-memory`, `fuckUU`) | UI/UX, domain vault/apps, Prompts, Agent planning | Owns all product policy, domain semantics, and approvals |
 | **Sandbox** | `labs/exp-*` | Standalone `[workspace]` prototypes | Isolated from root `Cargo.lock`; promote via Rule of Two or `rm -rf` |
 
 ## 5-Question Acid Test (Where Does Code Go?)

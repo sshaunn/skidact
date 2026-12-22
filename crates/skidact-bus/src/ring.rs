@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use skidact_wire::TopicId;
@@ -8,14 +7,13 @@ use tokio::sync::watch;
 
 use crate::BusError;
 
-/// Frame delivered from `TopicRing` preserving wire `flags` and `ext_len` for v0.2+ bridges.
+/// Frame delivered from `TopicRing` preserving wire `flags` and `ext_len` for bridges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusFrame {
     pub topic_id: TopicId,
     pub seq: u64,
     pub flags: u16,
     pub ext_len: u16,
-    pub ingest_at: Instant,
     pub payload: Bytes,
 }
 
@@ -28,14 +26,12 @@ pub enum RecvEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubMode {
     Latest,
-    Since(Duration),
 }
 
 struct RingState {
     slots: VecDeque<BusFrame>,
     retained_bytes: usize,
     next_seq: u64,
-    last_ts: Option<Instant>,
 }
 
 /// Bounded zero-copy SPMC ring for a single topic.
@@ -65,7 +61,6 @@ impl TopicRing {
                 slots: VecDeque::with_capacity(cap_slots.min(1024)),
                 retained_bytes: 0,
                 next_seq: 1,
-                last_ts: None,
             }),
             tx,
         }
@@ -97,9 +92,6 @@ impl TopicRing {
                     }
                 }
             }
-            let now = Instant::now();
-            let ingest_at = st.last_ts.map_or(now, |prev| now.max(prev));
-            st.last_ts = Some(ingest_at);
             let seq = st.next_seq;
             st.next_seq = st.next_seq.saturating_add(1);
             st.retained_bytes += plen;
@@ -108,7 +100,6 @@ impl TopicRing {
                 seq,
                 flags,
                 ext_len,
-                ingest_at,
                 payload,
             });
             seq
@@ -119,35 +110,14 @@ impl TopicRing {
         Ok(seq)
     }
 
-    /// Creates a `Subscription` positioned at `Latest` or `Since(Duration)`.
-    pub fn subscribe(self: &Arc<Self>, mode: SubMode) -> Subscription {
-        let cursor = match self.state.lock() {
-            Ok(st) => match mode {
-                SubMode::Latest => st.next_seq,
-                SubMode::Since(dur) => match Instant::now().checked_sub(dur) {
-                    None => st.slots.front().map_or(st.next_seq, |s| s.seq),
-                    Some(cutoff) => {
-                        let (s1, s2) = st.slots.as_slices();
-                        let idx = if s1.last().is_some_and(|s| s.ingest_at >= cutoff) {
-                            s1.partition_point(|s| s.ingest_at < cutoff)
-                        } else {
-                            s1.len() + s2.partition_point(|s| s.ingest_at < cutoff)
-                        };
-                        st.slots.get(idx).map_or(st.next_seq, |s| s.seq)
-                    }
-                },
-            },
-            Err(_) => 1,
-        };
+    /// Creates a `Subscription` positioned at `Latest`.
+    pub fn subscribe(self: &Arc<Self>, _mode: SubMode) -> Subscription {
+        let cursor = self.state.lock().map_or(1, |st| st.next_seq);
         Subscription {
             ring: Arc::clone(self),
             cursor,
             rx: self.tx.subscribe(),
         }
-    }
-
-    pub fn retained_bytes(&self) -> usize {
-        self.state.lock().map_or(0, |st| st.retained_bytes)
     }
 }
 

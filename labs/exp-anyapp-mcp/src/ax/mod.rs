@@ -1,6 +1,5 @@
 #[cfg(target_os = "macos")]
 pub mod macos;
-pub mod mock;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -87,9 +86,15 @@ impl core::fmt::Display for AxError {
     }
 }
 
-/// Unconditionally redacts `AXSecureTextField` and strips ASCII control chars (`< 0x20` except `\n`/`\t`).
+/// Unconditionally redacts `AXSecureTextField`, secret tokens (`sk-`, `ghp_`, `AKIA`,
+/// `BEGIN PRIVATE KEY`), and strips ASCII control chars (`< 0x20` except `\n`/`\t`).
 pub fn sanitize_text(role: &str, raw: &str, max_bytes: usize) -> String {
-    if role == "AXSecureTextField" {
+    if role == "AXSecureTextField"
+        || raw.contains("BEGIN PRIVATE KEY")
+        || raw.contains("BEGIN RSA PRIVATE KEY")
+        || raw.contains("BEGIN EC PRIVATE KEY")
+        || raw.contains("BEGIN OPENSSH PRIVATE KEY")
+    {
         return "[REDACTED]".to_string();
     }
     let mut out = String::new();
@@ -103,6 +108,24 @@ pub fn sanitize_text(role: &str, raw: &str, max_bytes: usize) -> String {
             break;
         }
         out.push(clean);
+    }
+    redact_token_prefixes(&out)
+}
+
+fn redact_token_prefixes(s: &str) -> String {
+    let mut out = s.to_string();
+    for prefix in ["sk-", "ghp_", "AKIA"] {
+        while let Some(pos) = out.find(prefix) {
+            let tail = out.get(pos..).unwrap_or("");
+            let end = tail
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                .unwrap_or(tail.len());
+            if end >= prefix.len() + 10 {
+                out.replace_range(pos..pos + end, "[REDACTED_TOKEN]");
+            } else {
+                break;
+            }
+        }
     }
     out
 }

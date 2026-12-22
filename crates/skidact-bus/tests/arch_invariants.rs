@@ -37,8 +37,10 @@ fn architecture_dependency_invariants() {
         }
         if pkg.contains("/crates/") {
             assert!(
-                !deps.iter().any(|d| d.contains("/mods/")),
-                "Zone-1 crate {pkg} must not depend on mods/*: {deps:?}"
+                !deps
+                    .iter()
+                    .any(|d| d.contains("/mods/") || d.contains("/bins/")),
+                "Zone-1 crate {pkg} must not depend on mods/* or bins/*: {deps:?}"
             );
             for d in &deps {
                 if !d.contains('(') {
@@ -48,8 +50,16 @@ fn architecture_dependency_invariants() {
         }
         if pkg.contains("/mods/") {
             assert!(
-                !deps.iter().any(|d| d.contains("/mods/")),
-                "Zone-2 module {pkg} must not have lateral mod deps: {deps:?}"
+                !deps
+                    .iter()
+                    .any(|d| d.contains("/mods/") || d.contains("/bins/")),
+                "Zone-2 module {pkg} must not depend on mods/* or bins/*: {deps:?}"
+            );
+        }
+        if pkg.contains("/bins/") {
+            assert!(
+                !deps.iter().any(|d| d.contains("/bins/")),
+                "Binary {pkg} must not depend on other bins/*: {deps:?}"
             );
         }
     }

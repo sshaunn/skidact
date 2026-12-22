@@ -106,10 +106,6 @@ pub struct RpcClient {
 }
 
 impl RpcClient {
-    pub fn new(bus: &Bus, service: &str, max_inflight: usize) -> Result<Self, RpcError> {
-        Self::new_with_reply_topic(bus, service, &format!("{service}.res"), max_inflight)
-    }
-
     /// Creates an RPC client subscribing only to `<service>.res.<local_hex16>` for multi-peer isolation.
     pub fn new_for_peer(
         bus: &Bus,
@@ -172,10 +168,6 @@ impl RpcClient {
         })
     }
 
-    pub fn inflight_len(&self) -> usize {
-        self.inflight.lock().map_or(0, |g| g.len())
-    }
-
     pub async fn call(&self, payload: &[u8], wait: Duration) -> Result<Bytes, RpcError> {
         let mut corr = [0u8; 16];
         let (a, b) = corr.split_at_mut(8);
@@ -218,8 +210,8 @@ impl Drop for RpcClient {
     }
 }
 
-/// Spawns a bounded-concurrency RPC server listening on `<service>.req` and replying on `<service>.res`,
-/// forwarding leading `ext_len` bytes alongside the request body.
+/// Spawns a bounded-concurrency RPC server listening on `<service>.req` and replying on
+/// `<service>.res.<peer_hex16>`, forwarding leading `ext_len` bytes alongside the request body.
 pub fn spawn_rpc_server_with_ext<F, Fut>(
     bus: &Bus,
     service: &str,
@@ -231,7 +223,6 @@ where
     Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
 {
     let (_, req_ring) = bus.get_or_create_topic(&format!("{service}.req"))?;
-    let (_, default_res_ring) = bus.get_or_create_topic(&format!("{service}.res"))?;
     let mut sub = req_ring.subscribe(SubMode::Latest);
     let sem = Arc::new(Semaphore::new(max_concurrency.max(1)));
     let handler = Arc::new(handler);
@@ -248,15 +239,10 @@ where
             else {
                 continue;
             };
-            let out = match origin {
-                Some(peer_pk) => {
-                    let topic = peer_reply_topic(&svc_name, &peer_pk);
-                    match bus_owned.get_or_create_topic(&topic) {
-                        Ok((_, ring)) => ring,
-                        Err(_) => continue,
-                    }
-                }
-                None => Arc::clone(&default_res_ring),
+            let peer_pk = origin.unwrap_or([0u8; 32]);
+            let topic = peer_reply_topic(&svc_name, &peer_pk);
+            let Ok((_, out)) = bus_owned.get_or_create_topic(&topic) else {
+                continue;
             };
             let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
                 let _ = out.publish(0, 0, encode_rpc_frame(&corr, STATUS_ERR, b"overloaded"));
@@ -273,22 +259,4 @@ where
             });
         }
     }))
-}
-
-/// Spawns a bounded-concurrency RPC server listening on `<service>.req` and replying on `<service>.res`.
-pub fn spawn_rpc_server<F, Fut>(
-    bus: &Bus,
-    service: &str,
-    max_concurrency: usize,
-    handler: F,
-) -> Result<JoinHandle<()>, RpcError>
-where
-    F: Fn(Bytes) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Bytes, String>> + Send + 'static,
-{
-    let handler = Arc::new(handler);
-    spawn_rpc_server_with_ext(bus, service, max_concurrency, move |_ext, body| {
-        let h = Arc::clone(&handler);
-        async move { h(body).await }
-    })
 }

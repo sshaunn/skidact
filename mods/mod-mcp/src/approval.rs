@@ -31,12 +31,7 @@ pub enum ApprovalStatus {
     },
     Executing,
     Denied,
-    Cancelled,
     Expired,
-    Completed {
-        result: Value,
-        lease_id: Option<String>,
-    },
 }
 
 #[derive(Debug, Clone)]
@@ -83,9 +78,7 @@ impl PendingApprovalStore {
         let mut g = self.state.lock().map_err(|_| "approval lock poisoned")?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;
-        g.items.retain(|_, v| {
-            v.expires_at_unix_s > eff_now || matches!(v.status, ApprovalStatus::Completed { .. })
-        });
+        g.items.retain(|_, v| v.expires_at_unix_s > eff_now);
         if g.items.len() >= self.max_entries {
             return Err("ApprovalStoreFull".into());
         }
@@ -157,18 +150,6 @@ impl PendingApprovalStore {
         }
     }
 
-    pub fn set_cancelled(&self, approval_id: &str) -> Result<(), String> {
-        let mut g = self.state.lock().map_err(|_| "approval lock poisoned")?;
-        let item = g.items.get_mut(approval_id).ok_or("ApprovalNotFound")?;
-        match item.status {
-            ApprovalStatus::Pending | ApprovalStatus::Approved { .. } => {
-                item.status = ApprovalStatus::Cancelled;
-                Ok(())
-            }
-            _ => Err("cannot cancel in current state".into()),
-        }
-    }
-
     /// Atomically claims `Approved -> Executing` so concurrent calls cannot double-redeem.
     pub fn try_begin_execute(
         &self,
@@ -187,9 +168,7 @@ impl PendingApprovalStore {
             ApprovalStatus::Pending => Err("approval still pending".into()),
             ApprovalStatus::Executing => Err("approval already executing".into()),
             ApprovalStatus::Denied => Err("ApprovalDenied".into()),
-            ApprovalStatus::Cancelled => Err("ApprovalCancelled".into()),
             ApprovalStatus::Expired => Err("ApprovalExpired".into()),
-            ApprovalStatus::Completed { .. } => Err("approval already completed".into()),
             ApprovalStatus::Approved {
                 ticket_bytes,
                 approver_pk,
@@ -226,12 +205,21 @@ impl PendingApprovalStore {
         }
     }
 
-    pub fn finish_completed(&self, approval_id: &str, result: Value, lease_id: Option<String>) {
+    pub fn remove_completed(&self, approval_id: &str) {
         if let Ok(mut g) = self.state.lock() {
-            if let Some(item) = g.items.get_mut(approval_id) {
-                item.status = ApprovalStatus::Completed { result, lease_id };
-            }
+            g.items.remove(approval_id);
         }
+    }
+}
+
+fn approver_verify_policy() -> VerifyPolicy {
+    VerifyPolicy {
+        max_ttl_s: 300,
+        max_clock_skew_s: 30,
+        min_iat_unix_s: 0,
+        require_one_time_only: true,
+        forbid_wildcards: true,
+        forbid_sub: true,
     }
 }
 
@@ -253,10 +241,6 @@ impl ApprovalVerifier {
         self.approver_pks.contains(pk)
     }
 
-    pub fn revocations(&self) -> &Arc<RevocationSet> {
-        &self.revocations
-    }
-
     /// Validates an `SKTK` against any configured `approver_pk` WITHOUT burning it in the real WAL.
     pub fn dry_run_verify(
         &self,
@@ -269,7 +253,7 @@ impl ApprovalVerifier {
             UnverifiedTicket::decode(ticket_bytes).map_err(|e| format!("bad ticket: {e:?}"))?;
         let dry_rev = RevocationSet::new();
         dry_rev.bump_min_iat(self.revocations.min_iat_unix_s());
-        let policy = VerifyPolicy::approver_default();
+        let policy = approver_verify_policy();
         for pk in &self.approver_pks {
             if let Ok(vt) = uv.verify(pk, &subject.0, now_unix_s, &policy, &dry_rev) {
                 if self.revocations.is_revoked(&vt.ticket_id()) {
@@ -300,7 +284,7 @@ impl ApprovalVerifier {
                 &pk,
                 &subject.0,
                 now_unix_s,
-                &VerifyPolicy::approver_default(),
+                &approver_verify_policy(),
                 &self.revocations,
             )
             .map_err(|e| format!("AuthDenied: {e:?}"))?;
