@@ -344,6 +344,22 @@ fn macos_live_textedit_background_e2e() {
     use exp_anyapp_mcp::ax::macos::CidreAxBackend;
     use std::process::Command;
 
+    fn find_textarea_handle(node: &Value) -> Option<(String, Option<String>)> {
+        if node.get("role").and_then(Value::as_str) == Some("AXTextArea") {
+            let h = node.get("handle")?.as_str()?.to_string();
+            let v = node.get("value").and_then(Value::as_str).map(str::to_string);
+            return Some((h, v));
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for ch in children {
+                if let Some(found) = find_textarea_handle(ch) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     let path = "/tmp/skidact-ax-e2e.txt";
     std::fs::write(path, "before-skidact").unwrap();
     let status = Command::new("open")
@@ -358,7 +374,7 @@ fn macos_live_textedit_background_e2e() {
         .unwrap();
     rt.block_on(async {
         let mut pid = None;
-        for _ in 0..20 {
+        for _ in 0..30 {
             let out = Command::new("pgrep").args(["-x", "TextEdit"]).output().unwrap();
             if let Some(s) = String::from_utf8_lossy(&out.stdout).lines().next() {
                 if let Ok(p) = s.trim().parse::<i32>() {
@@ -371,11 +387,18 @@ fn macos_live_textedit_background_e2e() {
             drop(tx);
         }
         let pid = pid.expect("TextEdit pid");
-        let kp = NodeKeypair::generate();
+        let kp_host = NodeKeypair::generate();
+        let kp_app = NodeKeypair::generate();
+        let kp_cli = NodeKeypair::generate();
         let rev = Arc::new(RevocationSet::new());
         let ax = Arc::new(CidreAxBackend::new(Some(pid)));
-        let host = build_anyapp_host(kp.id().0, NodeKeypair::from_bytes(&kp.to_bytes()), rev, ax);
-        let backend = Arc::new(LocalMcpBackend::new(Arc::clone(&host), kp.id()));
+        let host = build_anyapp_host(
+            kp_app.id().0,
+            NodeKeypair::from_bytes(&kp_host.to_bytes()),
+            rev,
+            ax,
+        );
+        let backend = Arc::new(LocalMcpBackend::new(Arc::clone(&host), kp_cli.id()));
 
         let (c_in, s_in) = tokio::io::duplex(512 * 1024);
         let (s_out, c_out) = tokio::io::duplex(512 * 1024);
@@ -385,20 +408,128 @@ fn macos_live_textedit_background_e2e() {
 
         let mut w = c_in;
         let mut r = BufReader::new(c_out);
-        let _ = rpc_send(&mut w, &mut r, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
+        let _ = rpc_send(
+            &mut w,
+            &mut r,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
+        )
+        .await;
+
+        // Wait for TextEdit window to appear (handles cold-start race)
+        let mut has_win = false;
+        for _ in 0..30 {
+            let lw = rpc_send(
+                &mut w,
+                &mut r,
+                json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": { "name": "ax_list_windows", "arguments": {} }
+                }),
+            )
+            .await;
+            if lw["result"]["isError"] == false {
+                if let Some(txt) = lw["result"]["content"][0]["text"].as_str() {
+                    if txt.contains("skidact-ax-e2e.txt") {
+                        has_win = true;
+                        break;
+                    }
+                }
+            }
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            let _ = tokio::time::timeout(Duration::from_millis(100), rx.changed()).await;
+            drop(tx);
+        }
+        assert!(has_win, "TextEdit window did not appear");
+
         let snap = rpc_send(
             &mut w,
             &mut r,
             json!({
-                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
                 "params": { "name": "ax_snapshot", "arguments": { "pid": pid } }
             }),
         )
         .await;
-        assert_eq!(snap["result"]["isError"], false);
+        assert_eq!(snap["result"]["isError"], false, "snap={snap}");
+        let snap_val: Value =
+            serde_json::from_str(snap["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let (ta_handle, ta_val) = find_textarea_handle(&snap_val["tree"]).expect("AXTextArea");
+        assert!(
+            ta_val.as_deref().unwrap_or("").contains("before-skidact"),
+            "initial value={ta_val:?}"
+        );
+
+        // Mutate TextEdit text in background via 2-phase approval
+        let pend = rpc_send(
+            &mut w,
+            &mut r,
+            json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": { "name": "ax_set_value", "arguments": { "handle": ta_handle, "value": "after-skidact-v0.4" } }
+            }),
+        )
+        .await;
+        assert_eq!(pend["result"]["isError"], false);
+        let pjson: Value =
+            serde_json::from_str(pend["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let aid = pjson["approval_id"].as_str().unwrap().to_string();
+        let topic = pjson["action_topic"].as_str().unwrap().to_string();
+
+        let mut app_ext = [0u8; 34];
+        encode_origin_tlv(&kp_app.id().0, &mut app_ext);
+        let tik = issue(&kp_app, kp_cli.id(), FLAG_ONE_TIME, vec![&topic], vec![]);
+        let dec = serde_json::to_vec(&ApprovalRpcReq::SubmitDecision {
+            approval_id: aid.clone(),
+            decision: ApprovalDecision::ApproveAction {
+                ticket_hex: encode_hex(&tik),
+            },
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<ApprovalRpcRes>(
+                &host.handle_approval_rpc_frame(&app_ext, &dec).await.unwrap()
+            )
+            .unwrap(),
+            ApprovalRpcRes::DecisionAccepted
+        ));
+
+        let exec_res = rpc_send(
+            &mut w,
+            &mut r,
+            json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": { "name": RESERVED_EXECUTE_TOOL, "arguments": { "approval_id": aid } }
+            }),
+        )
+        .await;
+        assert_eq!(exec_res["result"]["isError"], false, "exec={exec_res}");
+
+        let snap2 = rpc_send(
+            &mut w,
+            &mut r,
+            json!({
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": { "name": "ax_snapshot", "arguments": { "pid": pid } }
+            }),
+        )
+        .await;
+        let snap2_val: Value =
+            serde_json::from_str(snap2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let (_h2, ta_val2) = find_textarea_handle(&snap2_val["tree"]).expect("AXTextArea after");
+        assert!(
+            ta_val2.as_deref().unwrap_or("").contains("after-skidact-v0.4"),
+            "updated value={ta_val2:?}"
+        );
 
         drop(w);
         let _ = mcp.await;
     });
+
+    let _ = Command::new("osascript")
+        .args([
+            "-e",
+            "tell application \"TextEdit\" to close (every document whose name is \"skidact-ax-e2e.txt\") saving no",
+        ])
+        .status();
     let _ = std::fs::remove_file(path);
 }

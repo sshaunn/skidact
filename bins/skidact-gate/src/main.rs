@@ -20,7 +20,7 @@ use skidact_gate::approve::{
     run_auth_hook, sign_approval_decision, validate_and_render_inspect, ApprovalClient,
 };
 use skidact_gate::expose::{parse_env_file, ChildSandboxConfig, SandboxedChildMcp};
-use skidact_gate::notify::FeishuWebhookNotifier;
+use skidact_gate::notify::HookNotifier;
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2)
@@ -46,7 +46,6 @@ fn load_or_create_key(dir: &str) -> Result<NodeKeypair, Box<dyn std::error::Erro
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    skidact_gate::notify::init_tls_provider();
     let args: Vec<String> = std::env::args().collect();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -104,13 +103,11 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Some(p) => parse_env_file(&std::fs::read_to_string(p)?)?,
         None => Vec::new(),
     };
-    let notifier: Option<Arc<dyn mod_mcp::ApprovalNotifier>> =
-        match arg_val(args, "--feishu-webhook-file") {
-            Some(p) => Some(Arc::new(FeishuWebhookNotifier::start(
-                std::fs::read_to_string(p)?.trim(),
-            )?)),
-            None => None,
-        };
+    let notifier: Option<Arc<dyn mod_mcp::ApprovalNotifier>> = match arg_val(args, "--notify-hook")
+    {
+        Some(p) => Some(Arc::new(HookNotifier::start(PathBuf::from(p))?)),
+        None => None,
+    };
     let cmd_parts: Vec<String> = cmd_str.split_whitespace().map(str::to_string).collect();
     let child = Arc::new(
         SandboxedChildMcp::spawn(ChildSandboxConfig {

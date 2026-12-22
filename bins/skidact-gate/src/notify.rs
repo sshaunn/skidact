@@ -1,92 +1,76 @@
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::Duration;
 
 use mod_mcp::{ApprovalChallenge, ApprovalNotifier};
-use reqwest::redirect::Policy;
-use reqwest::Url;
 use serde_json::json;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 use tokio::sync::mpsc;
 
 const MAX_QUEUE: usize = 16;
-const HTTP_TIMEOUT: Duration = Duration::from_secs(3);
+const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[allow(
-    deprecated,
-    reason = "ring provider matches iroh Cargo.lock without aws-lc-sys"
-)]
-pub fn init_tls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+pub const SAFE_HOOK_ENV_VARS: [&str; 5] = ["PATH", "HOME", "USER", "TMPDIR", "LANG"];
+
+/// Clears inherited environment variables and forwards only `SAFE_HOOK_ENV_VARS`
+/// so external hooks (`sh`, `python3`, `lark-cli`, etc.) run without secret leakage.
+pub fn apply_safe_hook_env(cmd: &mut Command) {
+    cmd.env_clear();
+    for var in SAFE_HOOK_ENV_VARS {
+        if let Some(val) = std::env::var_os(var) {
+            cmd.env(var, val);
+        }
+    }
 }
 
-/// Non-blocking Feishu/Lark webhook notifier sending ONLY opaque `req_id` metadata
-/// (never raw arguments, never clickable approval URLs, SSRF-hardened host allowlist).
-pub struct FeishuWebhookNotifier {
+pub fn format_opaque_payload(ch: &ApprovalChallenge) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "approval_id": ch.approval_id,
+        "tool_name": ch.tool_name,
+        "action_digest_hex": ch.action_digest_hex,
+        "expires_at_unix_s": ch.expires_at_unix_s
+    }))
+    .unwrap_or_default()
+}
+
+/// Non-blocking external notification hook sending ONLY opaque challenge metadata
+/// over stdin JSON (never raw arguments, never clickable approval URLs).
+pub struct HookNotifier {
     tx: mpsc::Sender<ApprovalChallenge>,
 }
 
-impl FeishuWebhookNotifier {
-    pub fn start(webhook_url: &str) -> Result<Self, String> {
-        validate_feishu_url(webhook_url, false)?;
-        Self::start_inner(webhook_url.to_string())
-    }
-
-    /// Test-only constructor allowing local `http://127.0.0.1` mock server URLs.
-    pub fn start_with_local_mock(webhook_url: &str) -> Result<Self, String> {
-        validate_feishu_url(webhook_url, true)?;
-        Self::start_inner(webhook_url.to_string())
-    }
-
-    fn start_inner(url: String) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .timeout(HTTP_TIMEOUT)
-            .build()
-            .map_err(|e| format!("http client: {e}"))?;
+impl HookNotifier {
+    pub fn start(hook_exe: PathBuf) -> Result<Self, String> {
+        if !hook_exe.is_file() {
+            return Err(format!("notify-hook not found: {}", hook_exe.display()));
+        }
         let (tx, mut rx) = mpsc::channel::<ApprovalChallenge>(MAX_QUEUE);
         tokio::spawn(async move {
             while let Some(ch) = rx.recv().await {
-                let body = format_opaque_payload(&ch);
-                let _ = client
-                    .post(&url)
-                    .header("content-type", "application/json")
-                    .body(body)
-                    .send()
-                    .await;
+                let mut cmd = Command::new(&hook_exe);
+                apply_safe_hook_env(&mut cmd);
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                let Ok(mut child) = cmd.spawn() else {
+                    continue;
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let payload = format_opaque_payload(&ch);
+                    let _ = stdin.write_all(&payload).await;
+                    let _ = stdin.shutdown().await;
+                }
+                let _ = tokio::time::timeout(HOOK_TIMEOUT, child.wait()).await;
             }
         });
         Ok(Self { tx })
     }
 }
 
-impl ApprovalNotifier for FeishuWebhookNotifier {
+impl ApprovalNotifier for HookNotifier {
     fn notify(&self, challenge: &ApprovalChallenge) {
         let _ = self.tx.try_send(challenge.clone());
     }
-}
-
-pub fn format_opaque_payload(ch: &ApprovalChallenge) -> Vec<u8> {
-    let text = format!(
-        "skidact approval required: req_id={} tool={} expires={}",
-        ch.approval_id, ch.tool_name, ch.expires_at_unix_s
-    );
-    serde_json::to_vec(&json!({
-        "msg_type": "text",
-        "content": { "text": text }
-    }))
-    .unwrap_or_default()
-}
-
-pub fn validate_feishu_url(raw: &str, allow_local_mock: bool) -> Result<(), String> {
-    let url = Url::parse(raw).map_err(|_| "invalid webhook url".to_string())?;
-    let host = url.host_str().ok_or("missing webhook host")?;
-    if allow_local_mock && url.scheme() == "http" && (host == "127.0.0.1" || host == "localhost") {
-        return Ok(());
-    }
-    if url.scheme() != "https" {
-        return Err("webhook url must use https".into());
-    }
-    let lower = host.to_ascii_lowercase();
-    if lower != "open.feishu.cn" && lower != "open.larksuite.com" {
-        return Err(format!("webhook host {lower} not in Feishu/Lark allowlist"));
-    }
-    Ok(())
 }
