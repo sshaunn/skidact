@@ -1,5 +1,5 @@
 [package]
-name = "mod-mcp"
+name = "mod-gate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,15 +10,10 @@ ed25519-dalek.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
-data-encoding.workspace = true
-ryu.workspace = true
-tokio = { workspace = true, features = ["io-std", "sync", "time"] }
 
 [dev-dependencies]
-bytes.workspace = true
 proptest.workspace = true
 tempfile = "3"
-tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

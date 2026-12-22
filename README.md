@@ -1,40 +1,25 @@
-# `skidact`
+# `skidact` (`v0.6.0` — Linux Kernel Mode)
 
-Ultra-minimal, zero-copy, zero-trust Rust Layer-0 microkernel and modular capability bus.
+Minimal, zero-trust Rust microkernel for capability-authenticated P2P QUIC RPC and 2-phase execution gating.
 
-## 4-Layer Architecture & Boundaries
+## Architecture & Hard Boundaries
 
-Dependency direction MUST flow strictly downward (`L3 -> L2 -> L1 -> L0`):
+`skidact` contains **only** 3 pure library crates (`0 [[bin]]`, `0 labs/`, `0 MCP`, `0 domain logic`):
 
-| Layer / Zone | Location | Role | Hard Invariants |
+| Layer | Crate | Role | Hard Invariants |
 |---|---|---|---|
-| **Layer 0: Microkernel** | `crates/*` (`wire`, `auth`, `bus`) | Opaque-byte framing, Ed25519/SKTK auth, zero-copy SPMC bus | `skidact-wire` `#![no_std]` + 0 deps; `crates/*` `<= 8` runtime deps; `crates/* -x-> mods/*,bins/*` |
-| **Layer 1: Capability Modules** | `mods/mod-*` (`mod-net`, `mod-rpc`, `mod-mcp`) | P2P QUIC/Relay, RPC framing, MCP 2-phase approval/lease/receipts | Mechanism/knobs only (no UI/Prompt/policy); `mods/A -x-> mods/B,bins/*`; Rule of Two |
-| **Layer 2: Reference CLIs & Bindings** | `bins/*` (`skidact-gate`), `bindings/*` | Reference host/approver/client CLIs & FFI wrappers | Strictly downward deps (`bins -> mods -> crates`); zero reverse imports |
-| **Layer 3: Applications** | External repos (`skidact-memory`, `fuckUU`) | UI/UX, domain vault/apps, Prompts, Agent planning | Owns all product policy, domain semantics, and approvals |
-| **Sandbox** | `labs/exp-*` | Standalone `[workspace]` prototypes | Isolated from root `Cargo.lock`; promote via Rule of Two or `rm -rf` |
+| **Layer 0: Auth Kernel** | `crates/skidact-auth` | Ed25519 identity, `SKTK` binary tickets, topic matching, atomic revocation WAL, `0600`/`O_NOFOLLOW` POSIX fs | Zero `mods/*` deps; monotonic clock high-water; `write_secret_file` atomic compaction |
+| **Layer 1: Transport** | `mods/mod-net` | Native QUIC bidirectional stream RPC (`iroh`), asymmetric mTLS + stream-#0 `SKTK` handshake, `Invite`, `PeerLink` (`NotSent` vs `OutcomeUnknown`) | Zero `mod-gate` / MCP deps; `PeerSession::conn()` escape hatch; `JoinSet` live revocation cancel |
+| **Layer 1: Gate Kernel** | `mods/mod-gate` | Protocol-agnostic 2-phase approval state machine, unified `CapabilityGrant`, atomic JSONL Lease WAL, streaming hash-chained `ExecutionReceiptLog` | Zero `mod-net`, `tokio`, `iroh`, or MCP deps; JSONL WALs only |
 
-## 5-Question Acid Test (Where Does Code Go?)
+Ecosystem layers live in separate repositories:
+- **Layer 2 (MCP Ecosystem)**: `skidact-mcp` (`skidact-mcp` crate + `skidact-gate` CLI)
+- **Layer 3 (Domain Apps)**: `skidact-anyapp`, `skidact-memory`, etc.
 
-1. Needed *unchanged* even in an unrelated domain (e.g. IoT/quant)? -> **Layer 0 (`crates/`)**
-2. Wraps OS/network/protocol primitives with zero UI/Prompt, needed by `>= 2` apps? -> **Layer 1 (`mods/mod-*`)**
-3. Pure FFI translation? -> **Layer 2 (`bindings/`)**
-4. Governs UX, presets, specific app semantics, or AI Prompts/planning? -> **Layer 3 (External App)**
-5. Unvalidated experiment? -> **Start in `labs/exp-*`**
-
-## Anti-Patterns
-
-- **Upward Leak**: Never add domain nouns/fields (`video`/`ai`) into `crates/*`; use `flags`/`ext_len` TLV or `TopicId`.
-- **Policy in Mechanism**: `mods/*` expose knobs and emit events; Layer-3 apps turn the knobs.
-- **Lateral Module Coupling**: Never import `mod-A` from `mod-B`; compose via Layer-0 `Bus` topics.
-
-## Golden Commands & Specs
+## Verification Gates
 
 ```sh
-make dev          # fmt + single-pass clippy + workspace tests (incl. arch_invariants)
-make verify       # verify-fast + cargo llvm-cov --fail-under-lines 80
-make perf         # Clean-CPU open-loop P50/P95/P99/P99.95 tail-latency gate
-make lab NAME=exp # run standalone experiment in labs/exp
+make dev          # fmt + clippy (-D warnings) + workspace tests (incl. arch_invariants)
+make verify       # verify-fast + cargo llvm-cov --workspace --fail-under-lines 80
+make perf         # native QUIC RPC loopback P50/P95/P99/P99.95 tail-latency gate
 ```
-
-- Wire & Ticket Binary Spec: [docs/WIRE_SPEC.md](docs/WIRE_SPEC.md)

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use skidact_auth::{
     encode_hex, random_ticket_id, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket,
     VerifyPolicy,
@@ -10,6 +9,15 @@ use skidact_auth::{
 
 pub const MAX_PENDING_APPROVALS: usize = 64;
 pub const MAX_APPROVAL_TTL_S: u64 = 120;
+
+/// Unified capability grant: `args_hash = Some(h)` pins exact arguments (`max_uses = 1` for one-shot);
+/// `args_hash = None` grants a schema-pinned multi-use lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityGrant {
+    pub args_hash: Option<[u8; 32]>,
+    pub max_uses: u32,
+    pub exp_unix_s: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -19,6 +27,26 @@ pub enum ApprovalKind {
         max_uses: u32,
         lease_exp_unix_s: u64,
     },
+}
+
+impl ApprovalKind {
+    pub fn to_grant(self, args_hash: [u8; 32], default_exp_unix_s: u64) -> CapabilityGrant {
+        match self {
+            Self::OneTimeAction => CapabilityGrant {
+                args_hash: Some(args_hash),
+                max_uses: 1,
+                exp_unix_s: default_exp_unix_s,
+            },
+            Self::LeaseGrant {
+                max_uses,
+                lease_exp_unix_s,
+            } => CapabilityGrant {
+                args_hash: None,
+                max_uses,
+                exp_unix_s: lease_exp_unix_s,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -34,39 +62,49 @@ pub enum ApprovalStatus {
     Expired,
 }
 
+pub type BeginExecuteOk<M> = (PendingApproval<M>, Vec<u8>, [u8; 32], ApprovalKind);
+
+/// Protocol-agnostic pending approval item carrying caller-supplied opaque metadata `M`.
 #[derive(Debug, Clone)]
-pub struct PendingApproval {
+pub struct PendingApproval<M = ()> {
     pub approval_id: String,
     pub peer_id: NodeId,
-    pub tool_name: String,
+    pub action_name: String,
     pub schema_hash: [u8; 32],
-    pub input_schema_jcs: String,
-    pub jcs_args: String,
-    pub args_value: Value,
+    pub args_hash: [u8; 32],
     pub expires_at_unix_s: u64,
     pub requested_lease_uses: Option<u32>,
+    pub meta: M,
     pub status: ApprovalStatus,
 }
 
-#[derive(Default)]
-struct StoreState {
+struct StoreState<M> {
     high_water_unix_s: u64,
-    items: BTreeMap<String, PendingApproval>,
+    items: BTreeMap<String, PendingApproval<M>>,
+}
+
+impl<M> Default for StoreState<M> {
+    fn default() -> Self {
+        Self {
+            high_water_unix_s: 0,
+            items: BTreeMap::new(),
+        }
+    }
 }
 
 /// Bounded pending-approval state machine with atomic `Approved -> Executing` transition.
-pub struct PendingApprovalStore {
+pub struct PendingApprovalStore<M = ()> {
     max_entries: usize,
-    state: Mutex<StoreState>,
+    state: Mutex<StoreState<M>>,
 }
 
-impl Default for PendingApprovalStore {
+impl<M: Clone> Default for PendingApprovalStore<M> {
     fn default() -> Self {
         Self::new(MAX_PENDING_APPROVALS)
     }
 }
 
-impl PendingApprovalStore {
+impl<M: Clone> PendingApprovalStore<M> {
     pub fn new(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.clamp(1, MAX_PENDING_APPROVALS),
@@ -74,7 +112,7 @@ impl PendingApprovalStore {
         }
     }
 
-    pub fn insert(&self, item: PendingApproval, now_unix_s: u64) -> Result<(), String> {
+    pub fn insert(&self, item: PendingApproval<M>, now_unix_s: u64) -> Result<(), String> {
         let mut g = self.state.lock().map_err(|_| "approval lock poisoned")?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;
@@ -90,7 +128,7 @@ impl PendingApprovalStore {
         format!("appr_{}", encode_hex(&random_ticket_id()))
     }
 
-    pub fn list_pending(&self, now_unix_s: u64) -> Vec<PendingApproval> {
+    pub fn list_pending(&self, now_unix_s: u64) -> Vec<PendingApproval<M>> {
         let Ok(mut g) = self.state.lock() else {
             return Vec::new();
         };
@@ -105,7 +143,7 @@ impl PendingApprovalStore {
             .collect()
     }
 
-    pub fn get(&self, approval_id: &str) -> Option<PendingApproval> {
+    pub fn get(&self, approval_id: &str) -> Option<PendingApproval<M>> {
         self.state
             .lock()
             .ok()
@@ -156,7 +194,7 @@ impl PendingApprovalStore {
         approval_id: &str,
         caller: &NodeId,
         now_unix_s: u64,
-    ) -> Result<(PendingApproval, Vec<u8>, [u8; 32], ApprovalKind), String> {
+    ) -> Result<BeginExecuteOk<M>, String> {
         let mut g = self.state.lock().map_err(|_| "approval lock poisoned")?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;

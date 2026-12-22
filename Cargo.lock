@@ -1630,25 +1630,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "mod-mcp"
-version = "0.5.0"
+name = "mod-gate"
+version = "0.6.0"
 dependencies = [
  "blake3",
- "bytes",
- "data-encoding",
  "ed25519-dalek 2.2.0",
  "proptest",
- "ryu",
  "serde",
  "serde_json",
  "skidact-auth",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
 name = "mod-net"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -2711,26 +2707,11 @@ dependencies = [
 
 [[package]]
 name = "skidact-auth"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "proptest",
  "rand_core 0.6.4",
- "zeroize",
-]
-
-[[package]]
-name = "skidact-gate"
-version = "0.5.0"
-dependencies = [
- "bytes",
- "mod-mcp",
- "mod-net",
- "proptest",
- "serde_json",
- "skidact-auth",
- "tempfile",
- "tokio",
  "zeroize",
 ]
 
