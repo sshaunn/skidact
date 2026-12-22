@@ -19,6 +19,7 @@ tokio = { workspace = true, features = ["io-std", "sync", "time"] }
 skidact-bus.workspace = true
 mod-rpc.workspace = true
 bytes.workspace = true
+proptest.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 

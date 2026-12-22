@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use skidact_auth::NodeId;
 
-use crate::wal::{append_wal_line, open_wal_append, read_wal_string};
+use crate::wal::{append_wal_line, open_wal_append, read_wal_lines};
 
 pub const MAX_LEASES: usize = 128;
 pub const MAX_LEASE_USES: u32 = 256;
@@ -55,20 +56,76 @@ impl CapabilityLeaseWal {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, String> {
         let path = path.into();
         let mut file = open_wal_append(&path)?;
-        let raw = read_wal_string(&mut file)?;
         let mut leases = BTreeMap::new();
-        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+        let mut saw_ops = 0usize;
+        read_wal_lines(&mut file, |line| {
             let op: LeaseOp =
                 serde_json::from_str(line).map_err(|e| format!("corrupt lease wal: {e}"))?;
-            apply_op(&mut leases, op)?;
+            saw_ops = saw_ops.saturating_add(1);
+            apply_op(&mut leases, op)
+        })?;
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let pre_len = leases.len();
+        leases.retain(|_, l| l.expires_at_unix_s > now_s && l.remaining_uses > 0);
+        if saw_ops > leases.len() || leases.len() < pre_len {
+            let mut compacted = Vec::new();
+            for l in leases.values() {
+                let line = serde_json::to_vec(&LeaseOp::Mint(l.clone()))
+                    .map_err(|e| format!("encode lease op: {e}"))?;
+                compacted.extend_from_slice(&line);
+                compacted.push(b'\n');
+            }
+            drop(file);
+            #[cfg(unix)]
+            skidact_auth::write_secret_file(&path, &compacted)
+                .map_err(|e| format!("compact lease wal: {e}"))?;
+            #[cfg(not(unix))]
+            std::fs::write(&path, &compacted).map_err(|e| format!("compact lease wal: {e}"))?;
+            file = open_wal_append(&path)?;
         }
         Ok(Self {
             state: Mutex::new(LeaseState {
-                high_water_unix_s: 0,
+                high_water_unix_s: now_s,
                 leases,
                 wal: Some(WalBacking { path, file }),
             }),
         })
+    }
+
+    pub fn can_mint(&self, expires_at_unix_s: u64, now_unix_s: u64) -> Result<(), String> {
+        if expires_at_unix_s <= now_unix_s {
+            return Err("lease already expired".into());
+        }
+        let mut g = self.state.lock().map_err(|_| "lease lock poisoned")?;
+        g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
+        let eff_now = g.high_water_unix_s;
+        g.leases
+            .retain(|_, l| l.expires_at_unix_s > eff_now && l.remaining_uses > 0);
+        if g.leases.len() >= MAX_LEASES {
+            return Err("lease table full".into());
+        }
+        Ok(())
+    }
+
+    /// Mints a lease while immediately consuming its first use in a single WAL fsync.
+    pub fn mint_and_consume_first(
+        &self,
+        mut lease: CapabilityLease,
+        now_unix_s: u64,
+    ) -> Result<(), String> {
+        if lease.remaining_uses == 0 || lease.remaining_uses > MAX_LEASE_USES {
+            return Err("invalid lease use count".into());
+        }
+        if lease.expires_at_unix_s <= now_unix_s {
+            return Err("lease already expired".into());
+        }
+        lease.remaining_uses = lease.remaining_uses.saturating_sub(1);
+        if lease.remaining_uses == 0 {
+            return Ok(());
+        }
+        self.mint(lease, now_unix_s)
     }
 
     pub fn mint(&self, lease: CapabilityLease, now_unix_s: u64) -> Result<(), String> {

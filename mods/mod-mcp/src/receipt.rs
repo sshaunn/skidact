@@ -7,7 +7,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use skidact_auth::{decode_hex, encode_hex, NodeKeypair};
 
-use crate::wal::{append_wal_line, open_wal_append, read_wal_string};
+use crate::wal::{append_wal_line, open_wal_append, read_wal_lines};
 
 const RECEIPT_DOMAIN: &[u8] = b"skidact.receipt.v1\0";
 
@@ -60,16 +60,25 @@ impl ExecutionReceipt {
         h.update(&[0]);
         h.update(self.args_hash.as_bytes());
         h.update(&[0]);
-        h.update(self.approver_pk.as_deref().unwrap_or("").as_bytes());
-        h.update(&[0]);
-        h.update(self.ticket_id.as_deref().unwrap_or("").as_bytes());
-        h.update(&[0]);
-        h.update(self.pre_state_hash.as_deref().unwrap_or("").as_bytes());
-        h.update(&[0]);
-        h.update(self.post_state_hash.as_deref().unwrap_or("").as_bytes());
-        h.update(&[0]);
+        hash_opt_str(&mut h, self.approver_pk.as_deref());
+        hash_opt_str(&mut h, self.ticket_id.as_deref());
+        hash_opt_str(&mut h, self.pre_state_hash.as_deref());
+        hash_opt_str(&mut h, self.post_state_hash.as_deref());
         h.update(self.result_hash.as_bytes());
         h.finalize().as_bytes().to_vec()
+    }
+}
+
+fn hash_opt_str(h: &mut blake3::Hasher, v: Option<&str>) {
+    match v {
+        None => {
+            h.update(&[0]);
+        }
+        Some(s) => {
+            h.update(&[1]);
+            h.update(s.as_bytes());
+            h.update(&[0]);
+        }
     }
 }
 
@@ -118,18 +127,27 @@ impl ExecutionReceiptLog {
     pub fn open(path: impl Into<PathBuf>, host_kp: NodeKeypair) -> Result<Self, ReceiptError> {
         let path = path.into();
         let mut file = open_wal_append(&path).map_err(ReceiptError::Io)?;
-        let raw = read_wal_string(&mut file).map_err(ReceiptError::Io)?;
+        let vk = VerifyingKey::from_bytes(&host_kp.id().0)
+            .map_err(|e| ReceiptError::Malformed(format!("bad host_pk: {e}")))?;
         let mut tail_hash = encode_hex(&[0u8; 32]);
         let mut next_seq = 0u64;
-        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-            let rec: ExecutionReceipt =
-                serde_json::from_str(line).map_err(|e| ReceiptError::Malformed(e.to_string()))?;
+        read_wal_lines(&mut file, |line| {
+            let rec: ExecutionReceipt = serde_json::from_str(line).map_err(|e| e.to_string())?;
             if rec.seq != next_seq || rec.prev_hash != tail_hash {
-                return Err(ReceiptError::BrokenChain { seq: rec.seq });
+                return Err(format!("broken chain at seq {}", rec.seq));
             }
+            let sig_bytes: [u8; 64] = decode_hex(&rec.host_sig)
+                .map_err(|e| format!("bad sig hex: {e}"))?
+                .try_into()
+                .map_err(|_| format!("bad sig len at seq {}", rec.seq))?;
+            let sig = Signature::from_bytes(&sig_bytes);
+            vk.verify_strict(&rec.signing_bytes(), &sig)
+                .map_err(|_| format!("bad sig at seq {}", rec.seq))?;
             tail_hash = encode_hex(blake3::hash(line.as_bytes()).as_bytes());
             next_seq = next_seq.saturating_add(1);
-        }
+            Ok(())
+        })
+        .map_err(ReceiptError::Malformed)?;
         Ok(Self {
             host_kp,
             state: Mutex::new(LogState {

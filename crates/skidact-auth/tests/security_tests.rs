@@ -372,7 +372,7 @@ fn v031_approver_attenuation_wal_rollback_and_min_iat() {
         vec![],
     )
     .unwrap();
-    rev_mem.bump_min_iat(1001);
+    rev_mem.bump_min_iat(1001).unwrap();
     assert_eq!(
         UnverifiedTicket::decode(&older)
             .unwrap()
@@ -411,10 +411,119 @@ fn revocation_wal_sweeps_expired_burns_over_4096_and_persists_min_iat() {
         skidact_auth::write_secret_file(&wal_path, &raw).unwrap();
     }
     let rev = RevocationSet::with_wal(&wal_path).unwrap();
-    rev.bump_min_iat(5555);
+    rev.bump_min_iat(5555).unwrap();
     drop(rev);
 
     // Reload: expired records swept, min_iat persisted!
     let rev2 = RevocationSet::with_wal(&wal_path).unwrap();
     assert_eq!(rev2.min_iat_unix_s(), 5555);
+}
+
+#[test]
+fn adversarial_clock_step_back_replay_sentinel_and_sticky_tmp_paths() {
+    let kp = NodeKeypair::generate();
+    let sub = [0x22u8; 32];
+    let rev = RevocationSet::new();
+    let pol = VerifyPolicy::default();
+
+    // 1. Clock step-back replay: burn t1 at t=1000 (exp=1060), then burn t2 at t=1200 (evicts t1),
+    // then step wall clock back to t=1010 and attempt to replay t1 -> MUST FAIL!
+    let t1 = UnverifiedTicket::issue(
+        &kp,
+        sub,
+        skidact_auth::random_ticket_id(),
+        1000,
+        1060,
+        FLAG_ONE_TIME,
+        vec!["act.x".into()],
+        vec![],
+    )
+    .unwrap();
+    let t2 = UnverifiedTicket::issue(
+        &kp,
+        sub,
+        skidact_auth::random_ticket_id(),
+        1000,
+        1300,
+        FLAG_ONE_TIME,
+        vec!["act.x".into()],
+        vec![],
+    )
+    .unwrap();
+    UnverifiedTicket::decode(&t1)
+        .unwrap()
+        .verify(&kp.id().0, &sub, 1000, &pol, &rev)
+        .unwrap();
+    UnverifiedTicket::decode(&t2)
+        .unwrap()
+        .verify(&kp.id().0, &sub, 1200, &pol, &rev)
+        .unwrap();
+    assert_eq!(
+        UnverifiedTicket::decode(&t1)
+            .unwrap()
+            .verify(&kp.id().0, &sub, 1010, &pol, &rev)
+            .unwrap_err(),
+        AuthError::Expired
+    );
+
+    // 2. [0xFF; 16] sentinel collision MUST be rejected at issue/record
+    assert!(UnverifiedTicket::issue(
+        &kp,
+        sub,
+        [0xFF; 16],
+        1000,
+        1060,
+        FLAG_ONE_TIME,
+        vec!["act.x".into()],
+        vec![],
+    )
+    .is_err());
+    assert!(rev
+        .record_or_revoke_with_skew([0xFF; 16], 2000, 1000, 30)
+        .is_err());
+
+    // 3. Bare filename write/read & sticky /tmp 0600 secret read MUST succeed
+    let bare = PathBuf::from(format!("sk_bare_test_{}.inv", std::process::id()));
+    skidact_auth::write_secret_file(&bare, b"bare-secret").unwrap();
+    assert_eq!(
+        skidact_auth::read_secret_file(&bare).unwrap().as_str(),
+        "bare-secret"
+    );
+    let _ = fs::remove_file(&bare);
+
+    let tmp_file = std::env::temp_dir().join(format!("sk_sticky_test_{}.inv", std::process::id()));
+    skidact_auth::write_secret_file(&tmp_file, b"tmp-secret").unwrap();
+    assert_eq!(
+        skidact_auth::read_secret_file(&tmp_file).unwrap().as_str(),
+        "tmp-secret"
+    );
+    let _ = fs::remove_file(&tmp_file);
+}
+
+proptest::proptest! {
+    #[test]
+    fn prop_sktk_mutations_never_panic_and_never_replay(
+        raw in proptest::collection::vec(proptest::num::u8::ANY, 0..512),
+        jitter in 0u64..120,
+    ) {
+        let _ = UnverifiedTicket::decode(&raw);
+        let kp = NodeKeypair::generate();
+        let sub = [0x33u8; 32];
+        let rev = RevocationSet::new();
+        let pol = VerifyPolicy::default();
+        let tik = UnverifiedTicket::issue(
+            &kp,
+            sub,
+            skidact_auth::random_ticket_id(),
+            1000,
+            1060,
+            FLAG_ONE_TIME,
+            vec!["act.p".into()],
+            vec![],
+        ).unwrap();
+        let uv1 = UnverifiedTicket::decode(&tik).unwrap();
+        uv1.verify(&kp.id().0, &sub, 1000, &pol, &rev).unwrap();
+        let uv2 = UnverifiedTicket::decode(&tik).unwrap();
+        proptest::prop_assert!(uv2.verify(&kp.id().0, &sub, 1000 + jitter, &pol, &rev).is_err());
+    }
 }

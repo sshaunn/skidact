@@ -69,21 +69,18 @@ impl fmt::Display for NetError {
 
 impl std::error::Error for NetError {}
 
-impl From<skidact_wire::WireError> for NetError {
-    fn from(e: skidact_wire::WireError) -> Self {
-        Self::Wire(e)
-    }
+macro_rules! impl_from {
+    ($src:ty, $var:ident) => {
+        impl From<$src> for NetError {
+            fn from(e: $src) -> Self {
+                Self::$var(e)
+            }
+        }
+    };
 }
-impl From<AuthError> for NetError {
-    fn from(e: AuthError) -> Self {
-        Self::Auth(e)
-    }
-}
-impl From<skidact_bus::BusError> for NetError {
-    fn from(e: skidact_bus::BusError) -> Self {
-        Self::Bus(e)
-    }
-}
+impl_from!(skidact_wire::WireError, Wire);
+impl_from!(AuthError, Auth);
+impl_from!(skidact_bus::BusError, Bus);
 
 /// Policy knobs injected by Layer 3 applications into `NetNode`.
 #[derive(Debug, Clone)]
@@ -214,6 +211,10 @@ impl NetNode {
         }
         let tc = QuicTransportConfig::builder()
             .send_window(2 * 1024 * 1024)
+            .receive_window(iroh::endpoint::VarInt::from_u32(4 * 1024 * 1024))
+            .stream_receive_window(iroh::endpoint::VarInt::from_u32(1024 * 1024))
+            .max_concurrent_bidi_streams(iroh::endpoint::VarInt::from_u32(16))
+            .max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(0))
             .build();
         let endpoint = builder
             .transport_config(tc)
@@ -249,8 +250,9 @@ impl NetNode {
     }
 
     pub fn invite_addr(&self, has_relay: bool) -> EndpointAddr {
-        if has_relay {
-            self.sanitized_addr()
+        let san = self.sanitized_addr();
+        if has_relay || san.ip_addrs().any(|sa| !sa.ip().is_loopback()) {
+            san
         } else {
             self.loopback_addr()
         }
@@ -265,19 +267,7 @@ impl NetNode {
         subs: Vec<String>,
         relay_auth_token: Option<String>,
     ) -> Result<String, NetError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let tik = UnverifiedTicket::issue(
-            kp,
-            target.0,
-            random_ticket_id(),
-            now,
-            now.saturating_add(ttl_s),
-            0,
-            pubs,
-            subs,
-        )?;
+        let tik = issue_ticket(kp, target, ttl_s, pubs, subs)?;
         Invite {
             addr: self.invite_addr(!self.cfg.relay_urls.is_empty()),
             ticket: tik,
@@ -292,20 +282,8 @@ impl NetNode {
         pubs: Vec<String>,
         subs: Vec<String>,
     ) -> Result<PeerBridge, NetError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let tik = UnverifiedTicket::issue(
-            kp,
-            kp.id().0,
-            random_ticket_id(),
-            now,
-            now.saturating_add(3600),
-            0,
-            pubs,
-            subs,
-        )?;
-        self.accept_peer(tik).await
+        self.accept_peer(issue_ticket(kp, kp.id(), 3600, pubs, subs)?)
+            .await
     }
 
     pub async fn wait_online(&self, wait: Duration) -> Result<(), NetError> {
@@ -371,10 +349,17 @@ impl NetNode {
             conn.close(403u32.into(), b"unauthorized");
             return Err(NetError::UnauthorizedPeer);
         }
-        let slot = self.try_acquire_peer_slot(peer_id)?;
-        let permit = Arc::clone(&self.peer_sem)
-            .try_acquire_owned()
-            .map_err(|_| NetError::CapacityExceeded)?;
+        let slot = match self.try_acquire_peer_slot(peer_id) {
+            Ok(s) => s,
+            Err(e) => {
+                conn.close(503u32.into(), b"capacity");
+                return Err(e);
+            }
+        };
+        let Ok(permit) = Arc::clone(&self.peer_sem).try_acquire_owned() else {
+            conn.close(503u32.into(), b"capacity");
+            return Err(NetError::CapacityExceeded);
+        };
         PeerBridge::start(self.ctx(), peer_id, conn, local_ticket, false, permit, slot).await
     }
 
@@ -390,4 +375,26 @@ impl NetNode {
     pub async fn close(self) {
         self.endpoint.close().await;
     }
+}
+
+fn issue_ticket(
+    kp: &NodeKeypair,
+    target: NodeId,
+    ttl_s: u64,
+    pubs: Vec<String>,
+    subs: Vec<String>,
+) -> Result<Vec<u8>, NetError> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    Ok(UnverifiedTicket::issue(
+        kp,
+        target.0,
+        random_ticket_id(),
+        now,
+        now.saturating_add(ttl_s),
+        0,
+        pubs,
+        subs,
+    )?)
 }

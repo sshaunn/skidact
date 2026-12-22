@@ -110,13 +110,15 @@ async fn rpc_send(
 #[test]
 fn jcs_rfc8785_vectors_security_and_topics() {
     // UTF-16 sorting: U+10000 (0xD800, 0xDC00) < U+E000 (0xE000) in UTF-16 code units!
-    let v = parse_strict_jcs_json(r#"{"\uE000":2,"\uD800\uDC00":1,"b":-0.0,"c":1e21,"d":1e-7}"#)
-        .unwrap();
+    let v = parse_strict_jcs_json(r#"{"\uE000":2,"\uD800\uDC00":1,"b":-0.0,"d":1e-7}"#).unwrap();
     let canon = canonicalize_jcs(&v).unwrap();
     assert!(canon.find('\u{10000}').unwrap() < canon.find('\u{E000}').unwrap());
     assert!(canon.contains(r#""b":0"#));
-    assert!(canon.contains(r#""c":1e+21"#) || canon.contains(r#""c":1e+21"#));
     assert!(canon.contains(r#""d":1e-7"#));
+    assert_eq!(
+        canonicalize_jcs(&json!({"c": 1e21})).unwrap(),
+        r#"{"c":1e+21}"#
+    );
 
     // Reject duplicate keys, unsafe ints, depth > 32
     assert!(matches!(
@@ -1060,4 +1062,342 @@ fn regression_bounded_jsonrpc_line_and_drain_cap() {
         let res = task.await.unwrap();
         assert!(res.is_err());
     });
+}
+
+struct FailExecuteMutateTool(ToolDef);
+impl ToolHandler for FailExecuteMutateTool {
+    fn def(&self) -> &ToolDef {
+        &self.0
+    }
+    fn execute<'a>(
+        &'a self,
+        _ctx: &'a mut ToolContext,
+        _args: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { Err("boom after burn".into()) })
+    }
+}
+
+struct EchoArgsMutateTool(ToolDef);
+impl ToolHandler for EchoArgsMutateTool {
+    fn def(&self) -> &ToolDef {
+        &self.0
+    }
+    fn execute<'a>(
+        &'a self,
+        _ctx: &'a mut ToolContext,
+        args: Value,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move { Ok(args) })
+    }
+}
+
+#[test]
+fn adversarial_mod_mcp_expiry_poll_lease_strip_slot_cleanup_receipt_sig_and_jcs_float() {
+    // 1. JCS visit_f64 > 2^53 MUST be rejected
+    assert!(parse_strict_jcs_json("9007199254740992.0").is_err());
+
+    let tmp = TempDir::new().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let host_kp = NodeKeypair::generate();
+    let approver_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+
+    // 2. ExecutionReceiptLog::open MUST reject tampered host_sig on reload
+    let rec_path = tmp.path().join("tamper_rec.jsonl");
+    {
+        let log =
+            ExecutionReceiptLog::open(&rec_path, NodeKeypair::from_bytes(&host_kp.to_bytes()))
+                .unwrap();
+        log.append(ReceiptInput {
+            ts_unix_s: now_s(),
+            origin_node_id: client_kp.id().0,
+            tool_name: "t".into(),
+            schema_hash: [1u8; 32],
+            args_hash: [2u8; 32],
+            approver_pk: None,
+            ticket_id: None,
+            pre_state_hash: None,
+            post_state_hash: None,
+            result_hash: [3u8; 32],
+        })
+        .unwrap();
+    }
+    let raw_rec = std::fs::read_to_string(&rec_path).unwrap();
+    let mut rec_val: Value = serde_json::from_str(raw_rec.trim()).unwrap();
+    rec_val["host_sig"] = json!("00".repeat(64));
+    skidact_auth::write_secret_file(&rec_path, format!("{}\n", rec_val).as_bytes()).unwrap();
+    assert!(
+        ExecutionReceiptLog::open(&rec_path, NodeKeypair::from_bytes(&host_kp.to_bytes())).is_err()
+    );
+
+    let mut reg = ToolRegistry::new();
+    reg.register(Arc::new(FailExecuteMutateTool(
+        ToolDef::new(
+            "fail_mut",
+            "f",
+            json!({"type":"object"}),
+            ToolRisk::Mutating,
+        )
+        .unwrap(),
+    )))
+    .unwrap();
+    reg.register(Arc::new(EchoArgsMutateTool(
+        ToolDef::new(
+            "echo_mut",
+            "e",
+            json!({"type":"object"}),
+            ToolRisk::Mutating,
+        )
+        .unwrap(),
+    )))
+    .unwrap();
+    let rev = Arc::new(RevocationSet::with_wal(tmp.path().join("rev.wal")).unwrap());
+    let leases = Arc::new(CapabilityLeaseWal::open(tmp.path().join("leases.wal")).unwrap());
+    let receipts = Arc::new(
+        ExecutionReceiptLog::open(
+            tmp.path().join("rec_ok.jsonl"),
+            NodeKeypair::from_bytes(&host_kp.to_bytes()),
+        )
+        .unwrap(),
+    );
+    let host = Arc::new(McpHost::new(
+        McpHostConfig { approval_ttl_s: 1 },
+        reg,
+        Arc::new(ApprovalVerifier::new(vec![approver_kp.id().0], rev)),
+        leases,
+        receipts,
+        None,
+    ));
+    let mut cli_ext = [0u8; 34];
+    encode_origin_tlv(&client_kp.id().0, &mut cli_ext);
+    let mut app_ext = [0u8; 34];
+    encode_origin_tlv(&approver_kp.id().0, &mut app_ext);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        // 3. PollApproval on expired approval MUST return Expired
+        let call_raw = serde_json::to_vec(&mod_mcp::McpRpcReq::Call {
+            name: "fail_mut".into(),
+            arguments: json!({"a": 1}),
+            lease_id: None,
+            requested_lease_uses: None,
+        })
+        .unwrap();
+        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_exp } = serde_json::from_slice(
+            &host
+                .handle_mcp_rpc_frame(&cli_ext, &call_raw)
+                .await
+                .unwrap(),
+        )
+        .unwrap() else {
+            panic!("expected pending");
+        };
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(1200), rx.changed()).await;
+        drop(tx);
+        let poll_raw = serde_json::to_vec(&mod_mcp::McpRpcReq::PollApproval {
+            approval_id: ch_exp.approval_id,
+        })
+        .unwrap();
+        let poll_res: mod_mcp::McpRpcRes = serde_json::from_slice(
+            &host
+                .handle_mcp_rpc_frame(&cli_ext, &poll_raw)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                poll_res,
+                mod_mcp::McpRpcRes::Poll {
+                    state: mod_mcp::ApprovalPollState::Expired
+                }
+            ),
+            "expected Expired, got {poll_res:?}"
+        );
+
+        // 4. Post-burn execute failure MUST free the Executing slot
+        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_fail } = serde_json::from_slice(
+            &host
+                .handle_mcp_rpc_frame(&cli_ext, &call_raw)
+                .await
+                .unwrap(),
+        )
+        .unwrap() else {
+            panic!("expected pending 2");
+        };
+        let now = now_s();
+        let tik = UnverifiedTicket::issue(
+            &approver_kp,
+            client_kp.id().0,
+            random_ticket_id(),
+            now,
+            now + 60,
+            FLAG_ONE_TIME,
+            vec![ch_fail.action_topic],
+            vec![],
+        )
+        .unwrap();
+        let sub_raw = serde_json::to_vec(&ApprovalRpcReq::SubmitDecision {
+            approval_id: ch_fail.approval_id.clone(),
+            decision: ApprovalDecision::ApproveAction {
+                ticket_hex: encode_hex(&tik),
+            },
+        })
+        .unwrap();
+        let ApprovalRpcRes::DecisionAccepted = serde_json::from_slice(
+            &host
+                .handle_approval_rpc_frame(&app_ext, &sub_raw)
+                .await
+                .unwrap(),
+        )
+        .unwrap() else {
+            panic!("expected accepted");
+        };
+        let exec_raw = serde_json::to_vec(&mod_mcp::McpRpcReq::ExecuteApproved {
+            approval_id: ch_fail.approval_id.clone(),
+        })
+        .unwrap();
+        let exec_res: mod_mcp::McpRpcRes = serde_json::from_slice(
+            &host
+                .handle_mcp_rpc_frame(&cli_ext, &exec_raw)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(exec_res, mod_mcp::McpRpcRes::Err { .. }));
+        let poll_after: mod_mcp::McpRpcRes = serde_json::from_slice(
+            &host
+                .handle_mcp_rpc_frame(
+                    &cli_ext,
+                    &serde_json::to_vec(&mod_mcp::McpRpcReq::PollApproval {
+                        approval_id: ch_fail.approval_id,
+                    })
+                    .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            matches!(poll_after, mod_mcp::McpRpcRes::Err { .. }),
+            "Executing slot leaked: {poll_after:?}"
+        );
+
+        // 5. _skidact_lease_id MUST be stripped from arguments passed to handler
+        let lease_call = serde_json::to_vec(&mod_mcp::McpRpcReq::Call {
+            name: "echo_mut".into(),
+            arguments: json!({"x": 1}),
+            lease_id: None,
+            requested_lease_uses: Some(2),
+        })
+        .unwrap();
+        let mod_mcp::McpRpcRes::PendingApproval { challenge: ch_l } = serde_json::from_slice(
+            &host
+                .handle_mcp_rpc_frame(&cli_ext, &lease_call)
+                .await
+                .unwrap(),
+        )
+        .unwrap() else {
+            panic!("expected pending lease");
+        };
+        let ltopic = ch_l.lease_topic.unwrap();
+        let ltik = UnverifiedTicket::issue(
+            &approver_kp,
+            client_kp.id().0,
+            random_ticket_id(),
+            now,
+            now + 60,
+            FLAG_ONE_TIME,
+            vec![ltopic],
+            vec![],
+        )
+        .unwrap();
+        let sub_l = serde_json::to_vec(&ApprovalRpcReq::SubmitDecision {
+            approval_id: ch_l.approval_id.clone(),
+            decision: ApprovalDecision::ApproveLease {
+                ticket_hex: encode_hex(&ltik),
+                max_uses: 2,
+                lease_exp_unix_s: ch_l.expires_at_unix_s,
+            },
+        })
+        .unwrap();
+        let ApprovalRpcRes::DecisionAccepted = serde_json::from_slice(
+            &host
+                .handle_approval_rpc_frame(&app_ext, &sub_l)
+                .await
+                .unwrap(),
+        )
+        .unwrap() else {
+            panic!("expected lease decision");
+        };
+        let mod_mcp::McpRpcRes::Ok {
+            lease_id: Some(lid),
+            ..
+        } = serde_json::from_slice(
+            &host
+                .handle_mcp_rpc_frame(
+                    &cli_ext,
+                    &serde_json::to_vec(&mod_mcp::McpRpcReq::ExecuteApproved {
+                        approval_id: ch_l.approval_id,
+                    })
+                    .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+        else {
+            panic!("expected lease_id");
+        };
+        let backend = Arc::new(LocalMcpBackend::new(Arc::clone(&host), client_kp.id()));
+        let (c_in, s_in) = tokio::io::duplex(32 * 1024);
+        let (s_out, c_out) = tokio::io::duplex(32 * 1024);
+        let srv = tokio::spawn(async move {
+            let _ = serve_mcp_stdio(BufReader::new(s_in), s_out, backend).await;
+        });
+        let mut w = c_in;
+        let mut r = BufReader::new(c_out);
+        let _ = rpc_send(
+            &mut w,
+            &mut r,
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+        )
+        .await;
+        let call2 = rpc_send(
+            &mut w,
+            &mut r,
+            json!({
+                "jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"echo_mut","arguments":{"_skidact_lease_id": lid, "x": 42}}
+            }),
+        )
+        .await;
+        let text = call2["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            !text.contains("_skidact_lease_id"),
+            "_skidact_lease_id leaked to tool: {text}"
+        );
+        drop(w);
+        let _ = srv.await;
+    });
+}
+
+proptest::proptest! {
+    #[test]
+    fn prop_jcs_canonicalize_idempotent(k in "[a-z]{1,8}", n in -1000i64..1000, s in "\\PC{0,32}") {
+        let v = json!({ k: [n, s, true, null] });
+        let c1 = canonicalize_jcs(&v).unwrap();
+        let parsed = parse_strict_jcs_json(&c1).unwrap();
+        let c2 = canonicalize_jcs(&parsed).unwrap();
+        proptest::prop_assert_eq!(c1, c2);
+    }
 }

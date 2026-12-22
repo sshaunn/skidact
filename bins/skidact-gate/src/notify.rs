@@ -57,12 +57,16 @@ impl HookNotifier {
                 let Ok(mut child) = cmd.spawn() else {
                     continue;
                 };
-                if let Some(mut stdin) = child.stdin.take() {
-                    let payload = format_opaque_payload(&ch);
-                    let _ = stdin.write_all(&payload).await;
-                    let _ = stdin.shutdown().await;
-                }
-                let _ = tokio::time::timeout(HOOK_TIMEOUT, child.wait()).await;
+                let _ = tokio::time::timeout(HOOK_TIMEOUT, async {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let payload = format_opaque_payload(&ch);
+                        let _ = stdin.write_all(&payload).await;
+                        let _ = stdin.shutdown().await;
+                        drop(stdin);
+                    }
+                    let _ = child.wait().await;
+                })
+                .await;
             }
         });
         Ok(Self { tx })

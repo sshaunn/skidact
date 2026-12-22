@@ -144,8 +144,15 @@ impl McpHost {
                             message: "AuthDenied: approval peer mismatch".into(),
                         };
                     }
+                    let now_s = Self::now_s();
                     let state = match p.status {
+                        ApprovalStatus::Pending if now_s >= p.expires_at_unix_s => {
+                            ApprovalPollState::Expired
+                        }
                         ApprovalStatus::Pending => ApprovalPollState::Pending,
+                        ApprovalStatus::Approved { .. } if now_s >= p.expires_at_unix_s => {
+                            ApprovalPollState::Expired
+                        }
                         ApprovalStatus::Approved { .. } => ApprovalPollState::Approved,
                         ApprovalStatus::Executing => ApprovalPollState::Executing,
                         ApprovalStatus::Denied => ApprovalPollState::Denied,
@@ -211,9 +218,10 @@ impl McpHost {
                     message: format!("PreconditionFailed: {e}"),
                 };
             }
+            let consume_now = Self::now_s();
             if let Err(e) = self
                 .leases
-                .consume(&lid, &origin, &name, &def.schema_hash, now_s)
+                .consume(&lid, &origin, &name, &def.schema_hash, consume_now)
             {
                 return McpRpcRes::Err { message: e };
             }
@@ -225,7 +233,7 @@ impl McpHost {
                     None,
                     arguments,
                     &jcs_args,
-                    now_s,
+                    consume_now,
                     Some(lid),
                 )
                 .await;

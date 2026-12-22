@@ -77,6 +77,10 @@ fn canonical_json_is_key_order_and_null_normalized() {
         "tok=[REDACTED_TOKEN]"
     );
     assert_eq!(
+        sanitize_text("AXStaticText", "sk-foo real=sk-1234567890abcdef", 128),
+        "sk-foo real=[REDACTED_TOKEN]"
+    );
+    assert_eq!(
         sanitize_text("AXStaticText", "-----BEGIN PRIVATE KEY-----", 64),
         "[REDACTED]"
     );

@@ -1,4 +1,4 @@
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, Metadata, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -6,6 +6,8 @@ use std::path::Path;
 use zeroize::Zeroizing;
 
 use crate::{AuthError, NodeKeypair};
+
+const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
 
 #[cfg(target_os = "macos")]
 const O_NOFOLLOW: i32 = 0x0100;
@@ -35,6 +37,34 @@ compile_error!("unsupported unix target for O_NOFOLLOW");
 const O_NONBLOCK: i32 = 0x0004;
 #[cfg(target_os = "linux")]
 const O_NONBLOCK: i32 = 0x0800;
+
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+fn check_secure_meta(
+    meta: &Metadata,
+    expected_uid: Option<u32>,
+    expected_len: Option<u64>,
+) -> Result<(), AuthError> {
+    if !meta.is_file() || (meta.mode() & 0o7777) != 0o600 || meta.nlink() != 1 {
+        return Err(AuthError::InsecurePermissions);
+    }
+    if let Some(uid) = expected_uid {
+        if meta.uid() != uid {
+            return Err(AuthError::InsecurePermissions);
+        }
+    }
+    if let Some(len) = expected_len {
+        if meta.len() != len {
+            return Err(AuthError::InsecurePermissions);
+        }
+    }
+    Ok(())
+}
 
 /// Ensures `dir` exists with strict `0700` permissions, rejecting symlinks (`O_NOFOLLOW`),
 /// and returns the directory owner's UID. Requires non-root execution for POSIX DAC.
@@ -83,7 +113,7 @@ pub fn load_or_create_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
 
 /// Atomically writes secret bytes (`0600` + `O_NOFOLLOW`) via a temp file + rename.
 pub fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
-    let parent = path.parent().ok_or(AuthError::BadFormat)?;
+    let parent = parent_dir(path);
     if !parent.exists() {
         DirBuilder::new().mode(0o700).create(parent)?;
     }
@@ -110,9 +140,9 @@ pub fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
     res
 }
 
-/// Reads a `0600` regular non-symlink secret file into a `Zeroizing<String>`.
+/// Reads a `0600` regular non-symlink secret file (`<= 64 KiB`) into a `Zeroizing<String>`.
 pub fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, AuthError> {
-    let parent = path.parent().ok_or(AuthError::BadFormat)?;
+    let parent = parent_dir(path);
     let dir_meta = OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
@@ -123,16 +153,27 @@ pub fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, AuthError> {
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(path)?;
     let meta = f.metadata()?;
-    if !meta.is_file()
-        || (meta.mode() & 0o7777) != 0o600
-        || meta.nlink() != 1
-        || meta.uid() != dir_meta.uid()
-    {
-        return Err(AuthError::InsecurePermissions);
+    let expected_uid = ((dir_meta.mode() & 0o1000) == 0).then_some(dir_meta.uid());
+    check_secure_meta(&meta, expected_uid, None)?;
+    if meta.len() > MAX_SECRET_FILE_BYTES as u64 {
+        return Err(AuthError::BadFormat);
     }
-    let mut buf = Zeroizing::new(String::new());
-    f.read_to_string(&mut buf)?;
-    Ok(buf)
+    let mut raw = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = f.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        if raw.len().saturating_add(n) > MAX_SECRET_FILE_BYTES {
+            return Err(AuthError::BadFormat);
+        }
+        if let Some(slice) = chunk.get(..n) {
+            raw.extend_from_slice(slice);
+        }
+    }
+    let text = String::from_utf8(std::mem::take(&mut *raw)).map_err(|_| AuthError::BadFormat)?;
+    Ok(Zeroizing::new(text))
 }
 
 /// Loads `node.key` after verifying via `fstat` (`fd.metadata()`) that it is a regular
@@ -143,15 +184,7 @@ pub fn load_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(dir.join("node.key"))?;
-    let meta = f.metadata()?;
-    if !meta.is_file()
-        || (meta.mode() & 0o7777) != 0o600
-        || meta.nlink() != 1
-        || meta.uid() != dir_uid
-        || meta.len() != 32
-    {
-        return Err(AuthError::InsecurePermissions);
-    }
+    check_secure_meta(&f.metadata()?, Some(dir_uid), Some(32))?;
     let mut seed = Zeroizing::new([0u8; 32]);
     f.read_exact(&mut *seed)?;
     Ok(NodeKeypair::from_bytes(&seed))
@@ -159,7 +192,7 @@ pub fn load_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
 
 /// Opens or creates a `0600` append-only WAL file with `O_NOFOLLOW` inside a `0700` directory.
 pub fn open_wal_file(path: &Path) -> Result<std::fs::File, AuthError> {
-    let parent = path.parent().ok_or(AuthError::BadFormat)?;
+    let parent = parent_dir(path);
     let dir_uid = ensure_secure_dir(parent)?;
     let f = OpenOptions::new()
         .read(true)
@@ -168,20 +201,13 @@ pub fn open_wal_file(path: &Path) -> Result<std::fs::File, AuthError> {
         .mode(0o600)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(path)?;
-    let meta = f.metadata()?;
-    if !meta.is_file()
-        || (meta.mode() & 0o7777) != 0o600
-        || meta.nlink() != 1
-        || meta.uid() != dir_uid
-    {
-        return Err(AuthError::InsecurePermissions);
-    }
+    check_secure_meta(&f.metadata()?, Some(dir_uid), None)?;
     Ok(f)
 }
 
 /// Fsyncs the parent directory of `path` using `O_NOFOLLOW` (zero unsafe).
 pub fn sync_parent_dir(path: &Path) -> Result<(), AuthError> {
-    let parent = path.parent().ok_or(AuthError::BadFormat)?;
+    let parent = parent_dir(path);
     let dir = OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)

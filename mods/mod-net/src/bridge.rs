@@ -19,6 +19,7 @@ use crate::{DisconnectReason, NetConfig, NetError, PeerSlotGuard};
 const CLOSE_NORMAL: u8 = 0;
 const CLOSE_WRITE_STALL: u8 = 1;
 const CLOSE_PROTOCOL: u8 = 2;
+const CLOSE_LAGGED: u8 = 3;
 
 pub(crate) struct BridgeCtx {
     pub local_id: NodeId,
@@ -182,7 +183,7 @@ async fn pump_outbound(
         let f = match ev {
             RecvEvent::Frame(f) => f,
             RecvEvent::Lagged(_) => {
-                close_local(&conn, &close_reason, 503, CLOSE_PROTOCOL, b"control lagged");
+                close_local(&conn, &close_reason, 429, CLOSE_LAGGED, b"control lagged");
                 break;
             }
         };
@@ -295,6 +296,7 @@ async fn supervise(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let exp_unix_s = vt.expires_at_unix_s();
+    let iat_unix_s = vt.iat_unix_s();
     let exp = Instant::now() + Duration::from_secs(exp_unix_s.saturating_sub(now_s));
     let tid = vt.ticket_id();
     let mut last_epoch = ctx.revocations.epoch();
@@ -305,7 +307,8 @@ async fn supervise(
             let ep = ctx.revocations.epoch();
             if ep != last_epoch {
                 last_epoch = ep;
-                if ctx.revocations.is_revoked(&tid) {
+                if iat_unix_s < ctx.revocations.min_iat_unix_s() || ctx.revocations.is_revoked(&tid)
+                {
                     return DisconnectReason::Revoked;
                 }
             }

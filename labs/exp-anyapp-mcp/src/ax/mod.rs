@@ -115,15 +115,18 @@ pub fn sanitize_text(role: &str, raw: &str, max_bytes: usize) -> String {
 fn redact_token_prefixes(s: &str) -> String {
     let mut out = s.to_string();
     for prefix in ["sk-", "ghp_", "AKIA"] {
-        while let Some(pos) = out.find(prefix) {
+        let mut search_from = 0usize;
+        while let Some(rel) = out.get(search_from..).and_then(|sub| sub.find(prefix)) {
+            let pos = search_from + rel;
             let tail = out.get(pos..).unwrap_or("");
             let end = tail
                 .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
                 .unwrap_or(tail.len());
             if end >= prefix.len() + 10 {
                 out.replace_range(pos..pos + end, "[REDACTED_TOKEN]");
+                search_from = pos + "[REDACTED_TOKEN]".len();
             } else {
-                break;
+                search_from = pos + prefix.len();
             }
         }
     }
