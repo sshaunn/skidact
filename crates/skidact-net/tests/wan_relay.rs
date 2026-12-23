@@ -13,7 +13,7 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
     let Ok(relay_url) = std::env::var("SKIDACT_RELAY_URL") else {
         return;
     };
-    let _token = std::env::var("SKIDACT_RELAY_TOKEN").ok();
+    let token = std::env::var("SKIDACT_RELAY_TOKEN").ok();
 
     let host_kp = NodeKeypair::generate();
     let client_kp = NodeKeypair::generate();
@@ -24,9 +24,11 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_relay_urls(vec![relay_url.clone()])
+                .with_relay_auth_token(token.clone())
                 .with_transport_mode(TransportMode::RelayOnly)
                 .with_allow_peers(vec![client_kp.id()])
                 .with_ticket_issuer(host_kp.id().0)
+                .with_max_uni_streams(8)
                 .with_io_timeout(Duration::from_secs(15)),
         )
         .await
@@ -39,9 +41,11 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_relay_urls(vec![relay_url])
+                .with_relay_auth_token(token)
                 .with_transport_mode(TransportMode::RelayOnly)
                 .with_allow_peers(vec![host_kp.id()])
                 .with_ticket_issuer(host_kp.id().0)
+                .with_max_uni_streams(8)
                 .with_io_timeout(Duration::from_secs(15)),
         )
         .await
