@@ -1,0 +1,21 @@
+[package]
+name = "skidact-os"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["doctor", "ax"]
+doctor = []
+ax = []
+foreground-input = []
+
+[dependencies]
+skidact-core = { path = "../skidact-core" }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cidre = { version = "0.30", default-features = false, features = ["ax", "cg"] }

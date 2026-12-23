@@ -1,0 +1,312 @@
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+use crate::mcp::registry::{ToolRegistry, ToolRisk};
+use crate::mcp::strict_json::{action_digest, action_topic, canonicalize_json, parse_strict_json};
+use crate::mcp::wire::{
+    ApprovalChallenge, ApprovalDecision, ApprovalInspect, ApprovalRpcReq, ApprovalRpcRes,
+    McpRpcReq, McpRpcRes, ToolDefWire,
+};
+use skidact_core::auth::{decode_hex, encode_hex, NodeId};
+use skidact_core::gate::{
+    ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore, MAX_APPROVAL_TTL_S,
+};
+
+#[derive(Debug, Clone)]
+pub struct McpApprovalMeta {
+    pub input_schema_canon: String,
+    pub canon_args: String,
+    pub args_value: Value,
+}
+
+pub type OnPendingCb = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+pub struct McpHost {
+    registry: ToolRegistry,
+    verifier: Arc<ApprovalVerifier>,
+    pending: PendingApprovalStore<McpApprovalMeta>,
+    on_pending: Option<OnPendingCb>,
+}
+
+impl McpHost {
+    pub fn new(
+        registry: ToolRegistry,
+        verifier: Arc<ApprovalVerifier>,
+        on_pending: Option<OnPendingCb>,
+    ) -> Self {
+        Self {
+            registry,
+            verifier,
+            pending: PendingApprovalStore::default(),
+            on_pending,
+        }
+    }
+
+    fn now_s() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+
+    pub async fn handle_mcp_rpc(&self, origin: NodeId, body: &[u8]) -> Result<Vec<u8>, String> {
+        let body_str = core::str::from_utf8(body).map_err(|_| "non-utf8 rpc body".to_string())?;
+        let val = parse_strict_json(body_str).map_err(|e| format!("strict json: {e}"))?;
+        let req: McpRpcReq =
+            serde_json::from_value(val).map_err(|e| format!("bad mcp rpc request: {e}"))?;
+        let res = match req {
+            McpRpcReq::ListTools => McpRpcRes::Tools {
+                tools: self
+                    .registry
+                    .defs()
+                    .map(|d| ToolDefWire {
+                        name: d.name.clone(),
+                        description: d.description.clone(),
+                        input_schema: d.input_schema.clone(),
+                    })
+                    .collect(),
+            },
+            McpRpcReq::Call { name, arguments } => self.handle_call(origin, name, arguments).await,
+            McpRpcReq::ExecuteApproved { approval_id } => {
+                self.handle_execute_approved(origin, &approval_id).await
+            }
+        };
+        serde_json::to_vec(&res).map_err(|e| e.to_string())
+    }
+
+    pub async fn handle_approval_rpc(
+        &self,
+        origin: NodeId,
+        body: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        if !self.verifier.is_approver(&origin.0) {
+            let res = ApprovalRpcRes::Err {
+                message: "AuthDenied: origin is not a registered approver_pk".into(),
+            };
+            return serde_json::to_vec(&res).map_err(|e| e.to_string());
+        }
+        let body_str = core::str::from_utf8(body).map_err(|_| "non-utf8 rpc body".to_string())?;
+        let val = parse_strict_json(body_str).map_err(|e| format!("strict json: {e}"))?;
+        let req: ApprovalRpcReq =
+            serde_json::from_value(val).map_err(|e| format!("bad approval req: {e}"))?;
+        let now_s = Self::now_s();
+        let res = match req {
+            ApprovalRpcReq::ListPending => ApprovalRpcRes::PendingList {
+                items: self
+                    .pending
+                    .list_pending(now_s)
+                    .into_iter()
+                    .map(to_inspect)
+                    .collect(),
+            },
+            ApprovalRpcReq::Inspect { approval_id } => {
+                match self.pending.get(&approval_id, now_s) {
+                    Some(p) => ApprovalRpcRes::Inspect {
+                        item: to_inspect(p),
+                    },
+                    None => ApprovalRpcRes::Err {
+                        message: "ApprovalNotFound".into(),
+                    },
+                }
+            }
+            ApprovalRpcReq::SubmitDecision {
+                approval_id,
+                decision,
+            } => self.submit_decision(&approval_id, decision, now_s),
+        };
+        serde_json::to_vec(&res).map_err(|e| e.to_string())
+    }
+
+    fn submit_decision(
+        &self,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        now_s: u64,
+    ) -> ApprovalRpcRes {
+        let Some(p) = self.pending.get(approval_id, now_s) else {
+            return ApprovalRpcRes::Err {
+                message: "ApprovalNotFound".into(),
+            };
+        };
+        match decision {
+            ApprovalDecision::Deny => match self.pending.set_denied(approval_id, now_s) {
+                Ok(()) => ApprovalRpcRes::DecisionAccepted,
+                Err(e) => ApprovalRpcRes::Err {
+                    message: e.to_string(),
+                },
+            },
+            ApprovalDecision::Approve { ticket_hex } => {
+                let Ok(raw) = decode_hex(&ticket_hex) else {
+                    return ApprovalRpcRes::Err {
+                        message: "bad ticket_hex".into(),
+                    };
+                };
+                let d = action_digest(
+                    &p.peer_id,
+                    &p.action_name,
+                    &p.schema_hash,
+                    &p.meta.canon_args,
+                    &p.approval_id,
+                );
+                let topic = action_topic(&d);
+                match self
+                    .verifier
+                    .dry_run_verify(&raw, &p.peer_id, &topic, now_s)
+                {
+                    Ok((pk, _)) => match self.pending.set_approved(approval_id, raw, pk, now_s) {
+                        Ok(()) => ApprovalRpcRes::DecisionAccepted,
+                        Err(e) => ApprovalRpcRes::Err {
+                            message: e.to_string(),
+                        },
+                    },
+                    Err(e) => ApprovalRpcRes::Err {
+                        message: e.to_string(),
+                    },
+                }
+            }
+        }
+    }
+
+    async fn handle_call(&self, origin: NodeId, name: String, arguments: Value) -> McpRpcRes {
+        let Some(handler) = self.registry.get(&name).cloned() else {
+            return McpRpcRes::Err {
+                message: format!("UnknownTool: {name}"),
+            };
+        };
+        let canon_args = match canonicalize_json(&arguments) {
+            Ok(s) => s,
+            Err(e) => {
+                return McpRpcRes::Err {
+                    message: format!("StrictJsonError: {e}"),
+                }
+            }
+        };
+        let def = handler.def().clone();
+        if def.risk == ToolRisk::ReadOnly {
+            if let Err(e) = handler.check_preconditions(&arguments).await {
+                return McpRpcRes::Err {
+                    message: format!("PreconditionFailed: {e}"),
+                };
+            }
+            return match handler.execute(arguments).await {
+                Ok(result) => McpRpcRes::Ok { result },
+                Err(message) => McpRpcRes::Err { message },
+            };
+        }
+
+        let now_s = Self::now_s();
+        let approval_id = PendingApprovalStore::<McpApprovalMeta>::new_approval_id();
+        let expires_at = now_s.saturating_add(MAX_APPROVAL_TTL_S);
+        let digest = action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id);
+        let challenge = ApprovalChallenge {
+            approval_id: approval_id.clone(),
+            tool_name: name.clone(),
+            action_digest_hex: encode_hex(&digest),
+            expires_at_unix_s: expires_at,
+        };
+        let item = PendingApproval {
+            approval_id: approval_id.clone(),
+            peer_id: origin,
+            action_name: name.clone(),
+            schema_hash: def.schema_hash,
+            expires_at_unix_s: expires_at,
+            meta: McpApprovalMeta {
+                input_schema_canon: def.input_schema_canon,
+                canon_args,
+                args_value: arguments,
+            },
+            status: ApprovalStatus::Pending,
+        };
+        if let Err(e) = self.pending.insert(item, now_s) {
+            return McpRpcRes::Err {
+                message: e.to_string(),
+            };
+        }
+        if let Some(ref cb) = self.on_pending {
+            cb(&approval_id, &name);
+        }
+        McpRpcRes::PendingApproval { challenge }
+    }
+
+    async fn handle_execute_approved(&self, origin: NodeId, approval_id: &str) -> McpRpcRes {
+        let now_s = Self::now_s();
+        let (item, ticket_bytes, approver_pk) =
+            match self.pending.try_begin_execute(approval_id, &origin, now_s) {
+                Ok(v) => v,
+                Err(e) => {
+                    return McpRpcRes::Err {
+                        message: e.to_string(),
+                    }
+                }
+            };
+        let Some(handler) = self.registry.get(&item.action_name).cloned() else {
+            self.pending
+                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
+            return McpRpcRes::Err {
+                message: "UnknownTool".into(),
+            };
+        };
+        if handler.def().schema_hash != item.schema_hash {
+            self.pending
+                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
+            return McpRpcRes::Err {
+                message: "SchemaMismatch: tool schema changed after approval".into(),
+            };
+        }
+        let d = action_digest(
+            &item.peer_id,
+            &item.action_name,
+            &item.schema_hash,
+            &item.meta.canon_args,
+            &item.approval_id,
+        );
+        let expected_topic = action_topic(&d);
+        if let Err(e) =
+            self.verifier
+                .dry_run_verify(&ticket_bytes, &item.peer_id, &expected_topic, now_s)
+        {
+            self.pending
+                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
+            return McpRpcRes::Err {
+                message: e.to_string(),
+            };
+        }
+        if let Err(e) = handler.check_preconditions(&item.meta.args_value).await {
+            self.pending
+                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
+            return McpRpcRes::Err {
+                message: format!("PreconditionFailed: {e}"),
+            };
+        }
+        let burn_now = Self::now_s();
+        if let Err(e) =
+            self.verifier
+                .verify_and_burn(&ticket_bytes, &item.peer_id, &expected_topic, burn_now)
+        {
+            self.pending
+                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
+            return McpRpcRes::Err {
+                message: e.to_string(),
+            };
+        }
+        let res = match handler.execute(item.meta.args_value).await {
+            Ok(result) => McpRpcRes::Ok { result },
+            Err(message) => McpRpcRes::Err { message },
+        };
+        self.pending.remove_completed(approval_id);
+        res
+    }
+}
+
+fn to_inspect(p: PendingApproval<McpApprovalMeta>) -> ApprovalInspect {
+    ApprovalInspect {
+        approval_id: p.approval_id,
+        peer_id_hex: p.peer_id.to_hex(),
+        tool_name: p.action_name,
+        schema_hash_hex: encode_hex(&p.schema_hash),
+        input_schema_canon: p.meta.input_schema_canon,
+        canon_args: p.meta.canon_args,
+        expires_at_unix_s: p.expires_at_unix_s,
+    }
+}

@@ -1,0 +1,107 @@
+use std::sync::{Arc, Mutex};
+
+use crate::error::{OsError, PermissionKind};
+use crate::input::{ForegroundInputBackend, KeyCode, MouseButton};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecordedInputEvent {
+    KeyDown(KeyCode),
+    KeyUp(KeyCode),
+    MouseMove { x: f64, y: f64 },
+    MouseDown { button: MouseButton, x: f64, y: f64 },
+    MouseUp { button: MouseButton, x: f64, y: f64 },
+    Scroll { dx: i32, dy: i32 },
+}
+
+#[derive(Debug)]
+struct State {
+    permitted: bool,
+    fail_events: bool,
+    events: Vec<RecordedInputEvent>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MockInputBackend {
+    state: Arc<Mutex<State>>,
+}
+
+impl Default for MockInputBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MockInputBackend {
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                permitted: true,
+                fail_events: false,
+                events: Vec::new(),
+            })),
+        }
+    }
+
+    pub fn set_permitted(&self, permitted: bool) {
+        if let Ok(mut g) = self.state.lock() {
+            g.permitted = permitted;
+        }
+    }
+
+    pub fn set_fail_events(&self, fail: bool) {
+        if let Ok(mut g) = self.state.lock() {
+            g.fail_events = fail;
+        }
+    }
+
+    pub fn events(&self) -> Vec<RecordedInputEvent> {
+        self.state
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.events.clone())
+    }
+
+    fn push(&self, ev: RecordedInputEvent) -> Result<(), OsError> {
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| OsError::ActionFailed("mock input lock poisoned".into()))?;
+        if !g.permitted {
+            return Err(OsError::PermissionDenied(PermissionKind::InputPost));
+        }
+        if g.fail_events {
+            return Err(OsError::ActionFailed("injected input fault".into()));
+        }
+        g.events.push(ev);
+        Ok(())
+    }
+}
+
+impl ForegroundInputBackend for MockInputBackend {
+    fn is_permitted(&self) -> bool {
+        self.state.lock().is_ok_and(|g| g.permitted)
+    }
+
+    fn key_down(&self, key: KeyCode) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::KeyDown(key))
+    }
+
+    fn key_up(&self, key: KeyCode) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::KeyUp(key))
+    }
+
+    fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::MouseMove { x, y })
+    }
+
+    fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::MouseDown { button, x, y })
+    }
+
+    fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::MouseUp { button, x, y })
+    }
+
+    fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::Scroll { dx, dy })
+    }
+}

@@ -240,6 +240,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cidre"
+version = "0.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a31df9862aee137e845dbf34e8313fa6e21924c7ce0f5ad3f5c1ae0ebb1df1a"
+dependencies = [
+ "cc",
+ "cidre-macros",
+]
+
+[[package]]
+name = "cidre-macros"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56b92320953196d3eb4f45718f278b002dc40e12bcb85604d74291e6b4fc157d"
+
+[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2565,18 +2581,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "skidact"
+name = "skidact-core"
 version = "0.7.0"
 dependencies = [
  "blake3",
- "data-encoding",
  "ed25519-dalek 2.2.0",
- "iroh",
  "rand_core 0.6.4",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "skidact-net"
+version = "0.7.0"
+dependencies = [
+ "data-encoding",
+ "iroh",
  "serde",
  "serde_json",
+ "skidact-core",
  "tokio",
- "zeroize",
+]
+
+[[package]]
+name = "skidact-os"
+version = "0.7.0"
+dependencies = [
+ "cidre",
+ "serde",
+ "skidact-core",
 ]
 
 [[package]]

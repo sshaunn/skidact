@@ -1,0 +1,14 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+disallowed-methods = [
+  { path = "std::thread::sleep", reason = "use virtual time or observable state" },
+  { path = "tokio::time::sleep", reason = "use virtual time or observable state" },
+  { path = "tokio::time::sleep_until", reason = "use virtual time or observable state" },
+  { path = "std::fs::File::set_len", reason = "use crash-atomic tmp+fsync+rename compaction instead" },
+  { path = "std::io::Read::read_to_string", reason = "use bounded chunked reading or streaming BufReader" },
+  { path = "std::io::Read::read_to_end", reason = "use bounded chunked reading or streaming BufReader" },
+  { path = "std::io::stdin", reason = "use tokio::io::stdin or spawn_blocking inside async runtimes" },
+]
