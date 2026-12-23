@@ -1,0 +1,209 @@
+#[cfg(feature = "ax")]
+mod ax;
+#[cfg(feature = "foreground-input")]
+pub mod input;
+
+#[cfg(feature = "foreground-input")]
+pub use input::{MockInputBackend, RecordedInputEvent};
+
+#[cfg(feature = "ax")]
+use std::collections::HashMap;
+#[cfg(any(feature = "ax", feature = "doctor"))]
+use std::sync::{Arc, Mutex};
+
+#[cfg(feature = "ax")]
+use crate::ax::{AxNode, WindowId, WindowInfo};
+#[cfg(feature = "doctor")]
+use crate::doctor::{DoctorReport, OsDoctor, PermissionStatus};
+
+#[cfg(feature = "ax")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedAxAction {
+    Press { handle: String },
+    SetValue { handle: String, value: String },
+}
+
+#[cfg(feature = "ax")]
+#[derive(Debug, Clone)]
+pub(crate) struct MockNodeTemplate {
+    pub role: String,
+    pub title: Option<String>,
+    pub value: Option<String>,
+    pub actions: Vec<String>,
+    pub children: Vec<MockNodeTemplate>,
+}
+
+#[cfg(feature = "ax")]
+impl MockNodeTemplate {
+    pub(crate) fn new(role: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            title: None,
+            value: None,
+            actions: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "ax")]
+#[derive(Debug, Clone)]
+pub(crate) struct MockHandle {
+    pub expected_role: String,
+    pub expected_title: Option<String>,
+    pub max_text_bytes: usize,
+    pub live_role: String,
+    pub live_title: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct MockOsState {
+    #[cfg(feature = "doctor")]
+    pub report: DoctorReport,
+    #[cfg(feature = "ax")]
+    pub trusted: bool,
+    #[cfg(feature = "ax")]
+    pub focused_pid: Option<i32>,
+    #[cfg(feature = "ax")]
+    pub windows: Vec<WindowInfo>,
+    #[cfg(feature = "ax")]
+    pub trees: HashMap<WindowId, MockNodeTemplate>,
+    #[cfg(feature = "ax")]
+    pub epoch: u64,
+    #[cfg(feature = "ax")]
+    pub handles: HashMap<String, MockHandle>,
+    #[cfg(feature = "ax")]
+    pub action_log: Vec<RecordedAxAction>,
+    #[cfg(feature = "ax")]
+    pub fail_list_windows: bool,
+    #[cfg(feature = "ax")]
+    pub fail_perform: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MockOs {
+    #[cfg(any(feature = "ax", feature = "doctor"))]
+    pub(crate) state: Arc<Mutex<MockOsState>>,
+    #[cfg(not(any(feature = "ax", feature = "doctor")))]
+    _state: core::marker::PhantomData<MockOsState>,
+}
+
+impl Default for MockOs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MockOs {
+    pub fn new() -> Self {
+        let state = MockOsState {
+            #[cfg(feature = "doctor")]
+            report: DoctorReport {
+                accessibility: PermissionStatus::Granted,
+                screen_capture: PermissionStatus::Granted,
+                input_post: PermissionStatus::Granted,
+                input_listen: PermissionStatus::Granted,
+            },
+            #[cfg(feature = "ax")]
+            trusted: true,
+            #[cfg(feature = "ax")]
+            focused_pid: None,
+            #[cfg(feature = "ax")]
+            windows: Vec::new(),
+            #[cfg(feature = "ax")]
+            trees: HashMap::new(),
+            #[cfg(feature = "ax")]
+            epoch: 0,
+            #[cfg(feature = "ax")]
+            handles: HashMap::new(),
+            #[cfg(feature = "ax")]
+            action_log: Vec::new(),
+            #[cfg(feature = "ax")]
+            fail_list_windows: false,
+            #[cfg(feature = "ax")]
+            fail_perform: false,
+        };
+        #[cfg(any(feature = "ax", feature = "doctor"))]
+        {
+            Self {
+                state: Arc::new(Mutex::new(state)),
+            }
+        }
+        #[cfg(not(any(feature = "ax", feature = "doctor")))]
+        {
+            let _ = state;
+            Self {
+                _state: core::marker::PhantomData,
+            }
+        }
+    }
+
+    #[cfg(feature = "doctor")]
+    pub fn set_doctor_report(&self, report: DoctorReport) {
+        if let Ok(mut g) = self.state.lock() {
+            g.report = report;
+        }
+    }
+
+    #[cfg(feature = "ax")]
+    pub fn set_trusted(&self, trusted: bool) {
+        if let Ok(mut g) = self.state.lock() {
+            g.trusted = trusted;
+        }
+    }
+
+    #[cfg(feature = "ax")]
+    pub fn set_focused_pid(&self, pid: Option<i32>) {
+        if let Ok(mut g) = self.state.lock() {
+            g.focused_pid = pid;
+        }
+    }
+
+    #[cfg(feature = "ax")]
+    pub fn set_fault_flags(&self, fail_list_windows: bool, fail_perform: bool) {
+        if let Ok(mut g) = self.state.lock() {
+            g.fail_list_windows = fail_list_windows;
+            g.fail_perform = fail_perform;
+        }
+    }
+
+    #[cfg(feature = "ax")]
+    pub fn add_window(&self, info: WindowInfo, root: AxNode) {
+        if let Ok(mut g) = self.state.lock() {
+            let id = info.id;
+            g.windows.push(info);
+            g.trees.insert(id, ax::template_from_node(&root));
+        }
+    }
+
+    #[cfg(feature = "ax")]
+    pub fn mutate_live_title(&self, handle: &str, new_title: Option<String>) {
+        if let Ok(mut g) = self.state.lock() {
+            if let Some(ent) = g.handles.get_mut(handle) {
+                ent.live_title = new_title;
+            }
+        }
+    }
+
+    #[cfg(feature = "ax")]
+    pub fn action_log(&self) -> Vec<RecordedAxAction> {
+        self.state
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.action_log.clone())
+    }
+}
+
+#[cfg(feature = "doctor")]
+impl OsDoctor for MockOs {
+    fn check(&self) -> DoctorReport {
+        self.state.lock().map_or(
+            DoctorReport {
+                accessibility: PermissionStatus::Denied,
+                screen_capture: PermissionStatus::Denied,
+                input_post: PermissionStatus::Denied,
+                input_listen: PermissionStatus::Denied,
+            },
+            |g| g.report.clone(),
+        )
+    }
+}

@@ -6,3 +6,4 @@
 .DS_Store
 labs/*/target
 labs/*/Cargo.lock
+target/

@@ -11,7 +11,6 @@ env:
 
 jobs:
   fast-gate:
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -33,4 +32,4 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: cargo llvm-cov --fail-under-lines 80
+      - run: cargo llvm-cov --workspace --all-features --fail-under-lines 80
