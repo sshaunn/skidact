@@ -214,3 +214,37 @@ impl Clipboard for MacOsClipboard {
         })?
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_marks_multi_item_pasteboard_incomplete() {
+        let cb = MacOsClipboard::unique_ephemeral();
+        let PasteboardKind::Named { ref name, .. } = cb.kind else {
+            panic!("expected named ephemeral pasteboard");
+        };
+        let script = format!(
+            "ObjC.import('AppKit'); var pb = $.NSPasteboard.pasteboardWithName({name:?}); pb.clearContents; pb.writeObjects($(['item-one', 'item-two']));"
+        );
+        let out = std::process::Command::new("osascript")
+            .arg("-l")
+            .arg("JavaScript")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .expect("invoke osascript");
+        assert!(
+            out.status.success(),
+            "osascript failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let snap = cb.snapshot(64 * 1024).expect("snapshot");
+        assert!(
+            !snap.complete,
+            "multi-item pasteboard snapshot must set complete = false"
+        );
+    }
+}

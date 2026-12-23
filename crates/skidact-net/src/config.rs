@@ -59,10 +59,11 @@ impl From<AuthError> for NetError {
 }
 
 /// Minimal transport configuration for `NetNode`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct NetConfig {
     pub relay_urls: Vec<String>,
+    pub relay_auth_token: Option<String>,
     pub transport_mode: TransportMode,
     pub allow_peers: Vec<NodeId>,
     pub ticket_issuer: [u8; 32],
@@ -74,10 +75,32 @@ pub struct NetConfig {
     pub max_uni_bytes: usize,
 }
 
+impl fmt::Debug for NetConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NetConfig")
+            .field("relay_urls", &self.relay_urls)
+            .field(
+                "relay_auth_token",
+                &self.relay_auth_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("transport_mode", &self.transport_mode)
+            .field("allow_peers", &self.allow_peers)
+            .field("ticket_issuer", &self.ticket_issuer)
+            .field("max_peers", &self.max_peers)
+            .field("max_per_peer", &self.max_per_peer)
+            .field("io_timeout", &self.io_timeout)
+            .field("stream_timeout", &self.stream_timeout)
+            .field("max_uni_streams", &self.max_uni_streams)
+            .field("max_uni_bytes", &self.max_uni_bytes)
+            .finish()
+    }
+}
+
 impl Default for NetConfig {
     fn default() -> Self {
         Self {
             relay_urls: Vec::new(),
+            relay_auth_token: None,
             transport_mode: TransportMode::DirectAndRelay,
             allow_peers: Vec::new(),
             ticket_issuer: [0u8; 32],
@@ -113,6 +136,12 @@ impl NetConfig {
     #[must_use]
     pub fn with_relay_urls(mut self, relay_urls: Vec<String>) -> Self {
         self.relay_urls = relay_urls;
+        self
+    }
+
+    #[must_use]
+    pub fn with_relay_auth_token(mut self, token: Option<String>) -> Self {
+        self.relay_auth_token = token.filter(|s| !s.is_empty());
         self
     }
 
@@ -163,7 +192,9 @@ impl NetConfig {
             }
             let url: RelayUrl = raw.parse().map_err(|_| NetError::InvalidRelayUrl)?;
             crate::invite::validate_relay_url_safe(&url)?;
-            cfgs.push(RelayConfig::from(url));
+            let mut relay_cfg = RelayConfig::from(url);
+            relay_cfg.auth_token = self.relay_auth_token.clone();
+            cfgs.push(relay_cfg);
         }
         Ok(RelayMode::Custom(RelayMap::from_iter(cfgs)))
     }
@@ -199,5 +230,24 @@ impl NetConfig {
     pub(crate) fn client_transport(&self) -> QuicTransportConfig {
         // Asymmetric mTLS: client forbids server-initiated bidirectional streams.
         self.build_transport(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn net_config_debug_redacts_relay_auth_token() {
+        let cfg = NetConfig::default().with_relay_auth_token(Some("super-secret-token".into()));
+        let dbg = format!("{cfg:?}");
+        assert!(
+            !dbg.contains("super-secret-token"),
+            "Debug output must redact relay_auth_token"
+        );
+        assert!(dbg.contains("<redacted>"));
+
+        let empty_cfg = NetConfig::default().with_relay_auth_token(Some(String::new()));
+        assert!(empty_cfg.relay_auth_token.is_none());
     }
 }
