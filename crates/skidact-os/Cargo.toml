@@ -19,3 +19,8 @@ serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cidre = { version = "0.30", default-features = false, features = ["ax", "cg"], optional = true }
+
+[[bench]]
+name = "os_perf"
+harness = false
+required-features = ["doctor", "ax", "foreground-input"]

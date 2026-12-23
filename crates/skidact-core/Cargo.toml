@@ -17,3 +17,8 @@ blake3 = { version = "1", optional = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "core_perf"
+harness = false
+required-features = ["canonical"]

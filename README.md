@@ -12,6 +12,7 @@ Zero-trust QUIC + capability-gated automation workspace (`skidact-core`, `skidac
 ```sh
 make verify       # fmt + clippy (all feature slices) + workspace & adapter tests + >=80% line coverage
 make verify-live  # live macOS TCC e2e tests (requires SKIDACT_REQUIRE_LIVE_TCC=1 permissions)
+make bench        # release p50/p95/p99/p99.95 benchmarks across core, net, and os
 ```
 
 > On macOS, `Makefile` sets `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk` when present so `ring` and `swiftc` build cleanly without Xcode.

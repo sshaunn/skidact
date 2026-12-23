@@ -1,4 +1,4 @@
-.PHONY: dev verify-fast verify verify-live
+.PHONY: dev verify-fast verify verify-live bench
 
 ifeq ($(shell uname -s),Darwin)
   ifeq ($(wildcard /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk),/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk)
@@ -28,3 +28,6 @@ verify: verify-fast
 
 verify-live:
 	SKIDACT_REQUIRE_LIVE_TCC=1 $(CARGO) test -p skidact-os --all-features --test live_macos -- --nocapture
+
+bench:
+	$(CARGO) bench --workspace --all-features
