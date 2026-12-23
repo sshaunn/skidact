@@ -1163,3 +1163,60 @@ async fn rpc_64b_non_starvation_under_uni_saturation() {
         h.close().await;
     }
 }
+
+#[tokio::test]
+async fn drop_oldest_concurrent_topics_do_not_drop_each_other() {
+    let (host, client, csess, mut hsess) = setup_uni_pair(
+        NetConfig::default().with_max_uni_streams(16),
+        NetConfig::default().with_max_uni_streams(16),
+        vec!["topic.a".into(), "topic.b".into()],
+    )
+    .await
+    .unwrap();
+
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 64 });
+    let csess = Arc::new(csess);
+    let s1 = Arc::clone(&csess);
+    let s2 = Arc::clone(&csess);
+
+    let t1 = tokio::spawn(async move {
+        for i in 0..10u8 {
+            s1.send_uni("topic.a", vec![0xA0, i]).await.unwrap();
+        }
+    });
+    let t2 = tokio::spawn(async move {
+        for i in 0..10u8 {
+            s2.send_uni("topic.b", vec![0xB0, i]).await.unwrap();
+        }
+    });
+    t1.await.unwrap();
+    t2.await.unwrap();
+
+    let mut got_a = 0usize;
+    let mut got_b = 0usize;
+    for _ in 0..20 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("recv timeout")
+            .expect("uni frame");
+        match frame.topic.as_str() {
+            "topic.a" => got_a += 1,
+            "topic.b" => got_b += 1,
+            other => unreachable!("unexpected topic {other}"),
+        }
+    }
+    assert_eq!(got_a, 10);
+    assert_eq!(got_b, 10);
+    assert_eq!(rx.dropped_count(), 0);
+
+    if let Ok(mut s) = Arc::try_unwrap(csess) {
+        s.shutdown().await;
+    }
+    hsess.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}

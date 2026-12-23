@@ -73,6 +73,13 @@ impl Clipboard for MockClipboard {
     }
 
     fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError> {
+        if text.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
+            return Err(OsError::InvalidInput(format!(
+                "clipboard text size {} exceeds max {}",
+                text.len(),
+                crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES
+            )));
+        }
         let mut g = self
             .state
             .lock()
@@ -90,10 +97,16 @@ impl Clipboard for MockClipboard {
                 uti: TRANSIENT_UTI.to_string(),
                 data: Vec::new(),
             }),
-            ClipboardSensitivity::Concealed => g.entries.push(ClipboardEntry {
-                uti: CONCEALED_UTI.to_string(),
-                data: Vec::new(),
-            }),
+            ClipboardSensitivity::Concealed => {
+                g.entries.push(ClipboardEntry {
+                    uti: CONCEALED_UTI.to_string(),
+                    data: Vec::new(),
+                });
+                g.entries.push(ClipboardEntry {
+                    uti: TRANSIENT_UTI.to_string(),
+                    data: Vec::new(),
+                });
+            }
         }
         Ok(g.change_count)
     }

@@ -1,0 +1,159 @@
+use std::time::Instant;
+
+use skidact_core::auth::{random_ticket_id, NodeKeypair, RevocationSet, UnverifiedTicket};
+
+struct XorShift64(u64);
+
+impl XorShift64 {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn next_usize(&mut self, bound: usize) -> usize {
+        if bound == 0 {
+            return 0;
+        }
+        (self.next_u64() as usize) % bound
+    }
+
+    fn fill_bytes(&mut self, buf: &mut [u8]) {
+        for b in buf.iter_mut() {
+            *b = (self.next_u64() >> 56) as u8;
+        }
+    }
+}
+
+#[test]
+fn fuzz_unverified_ticket_decode_and_verify() {
+    let t0 = Instant::now();
+    let mut rng = XorShift64(0x5EED_C0DE_0001_0001);
+    let issuer = NodeKeypair::generate();
+    let peer = NodeKeypair::generate();
+    let rev = RevocationSet::new();
+
+    let valid_raw = UnverifiedTicket::issue(
+        &issuer,
+        peer.id().0,
+        random_ticket_id(),
+        1_700_000_000,
+        1_700_000_600,
+        0,
+        vec!["mcp".into()],
+    );
+    assert!(valid_raw.is_ok());
+    let valid_bytes = valid_raw.unwrap_or_default();
+
+    let mut buf = Vec::with_capacity(512);
+    for i in 0..12_000usize {
+        buf.clear();
+        if i % 4 == 0 && !valid_bytes.is_empty() {
+            buf.extend_from_slice(&valid_bytes);
+            let flips = 1 + rng.next_usize(4);
+            for _ in 0..flips {
+                let idx = rng.next_usize(buf.len());
+                if let Some(slot) = buf.get_mut(idx) {
+                    *slot ^= (rng.next_u64() as u8) | 1;
+                }
+            }
+        } else {
+            let len = rng.next_usize(384);
+            buf.resize(len, 0);
+            rng.fill_bytes(&mut buf);
+        }
+
+        if let Ok(unverified) = UnverifiedTicket::decode(&buf) {
+            let _ = unverified.verify(
+                &issuer.id().0,
+                &peer.id().0,
+                1_700_000_000,
+                true,
+                &rev,
+                false,
+            );
+        }
+    }
+
+    assert!(t0.elapsed().as_secs() < 5, "ticket fuzz exceeded budget");
+}
+
+#[cfg(feature = "canonical")]
+#[test]
+fn fuzz_strict_json_and_canonicalize() {
+    use skidact_core::canonical::{canonicalize_json, parse_strict_json};
+
+    let t0 = Instant::now();
+    let mut rng = XorShift64(0x5EED_C0DE_0002_0002);
+
+    let corpus: &[&str] = &[
+        r#"{"a":1,"b":[true,false,null,"中文🚀"]}"#,
+        r#"{"dup":1,"dup":2}"#,
+        r#"{"surrogate":"\uD800"}"#,
+        r#"{"low_surrogate":"\uDFFF"}"#,
+        r#"{"pair":"\uD83D\uDE00"}"#,
+        r#"{"bad_esc":"\x41"}"#,
+        r#"{"short_u":"\u12"}"#,
+        r#"{"hex_u":"\uZZZZ"}"#,
+        r#"{"big":9007199254740992}"#,
+        r#"{"neg":-9007199254740992}"#,
+        r#"{"exp":1e30}"#,
+        r#"{"cjk":"日本語テスト한국어"}"#,
+    ];
+
+    let deep_open = "[".repeat(80) + "1" + &"]".repeat(80);
+    assert!(parse_strict_json(&deep_open).is_err());
+
+    let mut mutated = String::with_capacity(256);
+    for i in 0..12_000usize {
+        mutated.clear();
+        let base = corpus.get(i % corpus.len()).copied().unwrap_or("{}");
+        if i % 3 == 0 {
+            mutated.push_str(base);
+        } else {
+            let len = rng.next_usize(128);
+            for _ in 0..len {
+                let pick = rng.next_usize(20);
+                let ch = match pick {
+                    0 => '{',
+                    1 => '}',
+                    2 => '[',
+                    3 => ']',
+                    4 => '"',
+                    5 => ':',
+                    6 => ',',
+                    7 => '\\',
+                    8 => 'u',
+                    9 => 'D',
+                    10 => '8',
+                    11 => '0',
+                    12 => '-',
+                    13 => 'e',
+                    14 => '中',
+                    15 => '🚀',
+                    16 => '\n',
+                    17 => ' ',
+                    18 => '1',
+                    _ => 'a',
+                };
+                mutated.push(ch);
+            }
+        }
+
+        if let Ok(val) = parse_strict_json(&mutated) {
+            let canon = canonicalize_json(&val);
+            if let Ok(canon_str) = canon {
+                let reparsed = parse_strict_json(&canon_str);
+                assert!(reparsed.is_ok(), "canonical JSON must re-parse");
+            }
+        }
+    }
+
+    assert!(
+        t0.elapsed().as_secs() < 5,
+        "strict json fuzz exceeded budget"
+    );
+}

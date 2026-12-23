@@ -750,6 +750,9 @@ app.run()
             .iter()
             .find(|d| d.is_primary)
             .unwrap_or(&displays[0]);
+        assert!(primary.width_px >= primary.bounds_points.width);
+        assert!(primary.height_px >= primary.bounds_points.height);
+        assert!(primary.scale_factor_milli >= 1000);
 
         let frame = cap
             .capture(
@@ -836,7 +839,9 @@ app.run()
 mod clipboard_e2e {
     use skidact_os::clipboard::{
         Clipboard, ClipboardSensitivity, ClipboardWriteOptions, MacOsClipboard,
+        DEFAULT_MAX_CLIPBOARD_BYTES,
     };
+    use skidact_os::error::OsError;
 
     use super::LIVE_LOCK;
 
@@ -844,6 +849,12 @@ mod clipboard_e2e {
     fn live_macos_ephemeral_clipboard_roundtrip_and_cas() {
         let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cb = MacOsClipboard::unique_ephemeral();
+
+        let oversized = "a".repeat(DEFAULT_MAX_CLIPBOARD_BYTES + 1);
+        assert!(matches!(
+            cb.write_text(&oversized, ClipboardWriteOptions::default()),
+            Err(OsError::InvalidInput(_))
+        ));
 
         let c1 = cb
             .write_text("skidact-ephemeral", ClipboardWriteOptions::default())
@@ -874,6 +885,25 @@ mod clipboard_e2e {
         assert!(!cb
             .restore_if_unchanged(&snap)
             .expect("restore_if_unchanged rejects stale"));
+
+        let c3 = cb
+            .write_text(
+                "concealed-secret",
+                ClipboardWriteOptions {
+                    sensitivity: ClipboardSensitivity::Concealed,
+                },
+            )
+            .expect("write concealed");
+        assert!(c3 > c2);
+        let snap_concealed = cb.snapshot(64 * 1024).expect("snapshot concealed");
+        assert!(snap_concealed
+            .entries
+            .iter()
+            .any(|e| e.uti == "org.nspasteboard.ConcealedType"));
+        assert!(snap_concealed
+            .entries
+            .iter()
+            .any(|e| e.uti == "org.nspasteboard.TransientType"));
 
         let _ = cb.clear().expect("clear");
         assert_eq!(cb.read_text().expect("read after clear"), None);

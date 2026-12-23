@@ -1,5 +1,5 @@
 use core::fmt;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -23,9 +23,12 @@ pub enum UniBackpressure {
     DropNewest { capacity: usize },
 }
 
+const MAX_TRACKED_TOPICS: usize = 256;
+
 struct UniQueueInner {
     buf: VecDeque<UniFrame>,
-    max_seen: Option<u64>,
+    max_seen: HashMap<String, u64>,
+    topic_order: VecDeque<String>,
     closed: bool,
 }
 
@@ -47,7 +50,8 @@ impl UniQueue {
         Self {
             inner: Mutex::new(UniQueueInner {
                 buf: VecDeque::with_capacity(capacity.min(256)),
-                max_seen: None,
+                max_seen: HashMap::new(),
+                topic_order: VecDeque::new(),
                 closed: false,
             }),
             backpressure,
@@ -78,11 +82,24 @@ impl UniQueue {
         }
         match self.backpressure {
             UniBackpressure::DropOldest { .. } => {
-                if g.max_seen.is_some_and(|m| frame.seq <= m) {
+                if g.max_seen
+                    .get(&frame.topic)
+                    .is_some_and(|&m| frame.seq <= m)
+                {
                     self.inc_dropped();
                     return true;
                 }
-                g.max_seen = Some(frame.seq);
+                if let Some(prev) = g.max_seen.get_mut(&frame.topic) {
+                    *prev = frame.seq;
+                } else {
+                    if g.max_seen.len() >= MAX_TRACKED_TOPICS {
+                        if let Some(oldest) = g.topic_order.pop_front() {
+                            g.max_seen.remove(&oldest);
+                        }
+                    }
+                    g.topic_order.push_back(frame.topic.clone());
+                    g.max_seen.insert(frame.topic.clone(), frame.seq);
+                }
                 if g.buf.len() >= self.capacity {
                     let _ = g.buf.pop_front();
                     self.inc_dropped();
@@ -151,5 +168,60 @@ impl UniReceiver {
 
     pub fn dropped_count(&self) -> u64 {
         self.queue.dropped_count.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_frame(topic: &str, seq: u64) -> UniFrame {
+        UniFrame {
+            peer_id: NodeId([1u8; 32]),
+            topic: topic.to_string(),
+            seq,
+            payload: vec![seq as u8],
+        }
+    }
+
+    #[test]
+    fn drop_oldest_tracks_max_seen_per_topic() {
+        let q = Arc::new(UniQueue::new(UniBackpressure::DropOldest { capacity: 16 }));
+        let mut rx = UniReceiver {
+            queue: Arc::clone(&q),
+        };
+
+        assert!(q.push(mk_frame("topic.b", 2)));
+        // Topic A's seq=1 must NOT be dropped even though topic B already saw seq=2.
+        assert!(q.push(mk_frame("topic.a", 1)));
+        // Duplicate/stale seq on topic A IS dropped.
+        assert!(q.push(mk_frame("topic.a", 1)));
+        assert_eq!(rx.dropped_count(), 1);
+
+        let f1 = rx.try_recv();
+        let f2 = rx.try_recv();
+        assert_eq!(
+            f1.as_ref().map(|f| (f.topic.as_str(), f.seq)),
+            Some(("topic.b", 2))
+        );
+        assert_eq!(
+            f2.as_ref().map(|f| (f.topic.as_str(), f.seq)),
+            Some(("topic.a", 1))
+        );
+        assert!(rx.try_recv().is_none());
+    }
+
+    #[test]
+    fn drop_oldest_topic_map_is_bounded() {
+        let q = Arc::new(UniQueue::new(UniBackpressure::DropOldest { capacity: 512 }));
+        for i in 0..300usize {
+            assert!(q.push(mk_frame(&format!("t.{i}"), 10)));
+        }
+        // Evicted topic "t.0" can be accepted again with seq=1 without panicking or unbounded growth.
+        assert!(q.push(mk_frame("t.0", 1)));
+        let g = q.inner.lock().ok();
+        assert!(g
+            .as_ref()
+            .is_some_and(|inner| inner.max_seen.len() <= MAX_TRACKED_TOPICS));
     }
 }
