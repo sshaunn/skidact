@@ -194,7 +194,34 @@ impl Clipboard for MacOsClipboard {
         })
     }
 
+    fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
+        self.with_locked_pb(|pb| {
+            let ns_uti = ns::String::with_str(uti);
+            pb.data_for_type(&ns_uti).map(|d| d.as_slice().to_vec())
+        })
+    }
+
+    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<i64, OsError> {
+        self.with_locked_pb(|pb| {
+            let _ = pb.clear_contents();
+            for entry in entries {
+                let uti = ns::String::with_str(&entry.uti);
+                let data = ns::Data::with_bytes(&entry.data);
+                if !pb.set_data_for_type(Some(&data), &uti) {
+                    return Err(OsError::ActionFailed(format!(
+                        "NSPasteboard write_entries failed for UTI {}",
+                        entry.uti
+                    )));
+                }
+            }
+            Ok(pb.change_count() as i64)
+        })?
+    }
+
     fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
+        if !snapshot.complete {
+            return Ok(false);
+        }
         self.with_locked_pb(|pb| {
             if (pb.change_count() as i64) != snapshot.change_count {
                 return Ok(false);

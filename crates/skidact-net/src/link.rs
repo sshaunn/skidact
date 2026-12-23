@@ -1,4 +1,5 @@
 use core::fmt;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,14 +8,19 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::{DisconnectReason, Invite, NetError, NetNode, PeerSession, RpcCallError, UniSendError};
+use crate::uni_queue::UniQueue;
+use crate::{
+    DisconnectReason, Invite, NetError, NetNode, PeerAddr, PeerSession, RpcCallError,
+    TransportStats, UniBackpressure, UniReceiver, UniSendError,
+};
 
 const BACKOFF_INITIAL: Duration = Duration::from_millis(200);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const HEALTHY_RESET: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum LinkState {
+#[non_exhaustive]
+pub enum LinkState {
     Connecting,
     Connected,
     Terminal(NetError),
@@ -24,6 +30,7 @@ enum LinkState {
 /// Auto-reconnecting peer link with fail-closed termination on auth/expiry errors.
 pub struct PeerLink {
     session_rx: watch::Receiver<Option<Arc<PeerSession>>>,
+    state_rx: watch::Receiver<LinkState>,
     shutdown_tx: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
 }
@@ -56,13 +63,29 @@ async fn wait_backoff_or_cancel(delay: Duration, rx: &mut watch::Receiver<bool>)
 impl PeerLink {
     /// Connects to an `Invite` and waits until the initial session is established.
     pub async fn dial_invite(node: Arc<NetNode>, invite: &Invite) -> Result<Self, NetError> {
+        let ticket = invite.ticket().to_vec();
+        Self::dial_with_refresh(node, invite.peer_addr().clone(), move || {
+            let t = ticket.clone();
+            async move { Ok(t) }
+        })
+        .await
+    }
+
+    /// Connects to `addr` using a caller-supplied ticket refresher on each dial/reconnect.
+    pub async fn dial_with_refresh<F, Fut>(
+        node: Arc<NetNode>,
+        addr: PeerAddr,
+        mut refresh: F,
+    ) -> Result<Self, NetError>
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Vec<u8>, NetError>> + Send,
+    {
         let dial_timeout = node
             .cfg
             .io_timeout
             .saturating_add(Duration::from_millis(250));
-        let addr = invite.peer_addr().clone();
-        let ticket = invite.ticket().to_vec();
-        let (state_tx, mut state_rx) = watch::channel(LinkState::Connecting);
+        let (state_tx, state_rx) = watch::channel(LinkState::Connecting);
         let (session_tx, session_rx) = watch::channel(None);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
@@ -74,10 +97,21 @@ impl PeerLink {
                 }
                 attempt = attempt.saturating_add(1);
                 let _ = state_tx.send(LinkState::Connecting);
+                let ticket = match tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => break,
+                    r = refresh() => r,
+                } {
+                    Ok(t) => t,
+                    Err(err) => {
+                        let _ = state_tx.send(LinkState::Terminal(err));
+                        return;
+                    }
+                };
                 let res = tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => break,
-                    r = node.connect_peer(&addr, ticket.clone()) => r,
+                    r = node.connect_peer(&addr, ticket) => r,
                 };
                 match res {
                     Ok(session) => {
@@ -130,20 +164,22 @@ impl PeerLink {
             let _ = state_tx.send(LinkState::Stopped);
         });
 
+        let mut wait_rx = state_rx.clone();
         let link = Self {
             session_rx,
+            state_rx,
             shutdown_tx,
             task: Some(task),
         };
         let wait_fut = async {
             loop {
-                match &*state_rx.borrow() {
+                match &*wait_rx.borrow() {
                     LinkState::Connected => return Ok(()),
                     LinkState::Terminal(err) => return Err(err.clone()),
                     LinkState::Stopped => return Err(NetError::Transport("link stopped".into())),
                     LinkState::Connecting => {}
                 }
-                if state_rx.changed().await.is_err() {
+                if wait_rx.changed().await.is_err() {
                     return Err(NetError::Transport("link closed".into()));
                 }
             }
@@ -152,6 +188,76 @@ impl PeerLink {
             .await
             .map_err(|_| NetError::Timeout)??;
         Ok(link)
+    }
+
+    pub fn state(&self) -> LinkState {
+        self.state_rx.borrow().clone()
+    }
+
+    pub fn watch_state(&self) -> watch::Receiver<LinkState> {
+        self.state_rx.clone()
+    }
+
+    pub fn path_rtt(&self) -> Option<Duration> {
+        self.session_rx.borrow().as_ref().and_then(|s| s.path_rtt())
+    }
+
+    pub fn transport_stats(&self) -> Option<TransportStats> {
+        self.session_rx
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.transport_stats())
+    }
+
+    /// Sends one unreliable QUIC datagram over the active session.
+    pub fn send_datagram(&self, topic: &str, payload: &[u8]) -> Result<(), UniSendError> {
+        let Some(sess) = self.session_rx.borrow().clone() else {
+            return Err(UniSendError::NotSent("link not connected".into()));
+        };
+        sess.send_datagram(topic, payload)
+    }
+
+    /// Opens a `UniReceiver` that automatically rebinds across `PeerLink` reconnects.
+    pub fn open_uni_receiver(&self, backpressure: UniBackpressure) -> UniReceiver {
+        let queue = Arc::new(UniQueue::new(backpressure));
+        let mut session_rx = self.session_rx.clone();
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
+        let q_clone = Arc::clone(&queue);
+        tokio::spawn(async move {
+            loop {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                let sess_opt = session_rx.borrow_and_update().clone();
+                if let Some(sess) = sess_opt {
+                    q_clone.reset_seq_tracking();
+                    let mut rx = sess.open_uni_receiver(backpressure);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = shutdown_rx.changed() => {
+                                q_clone.close();
+                                return;
+                            }
+                            _ = session_rx.changed() => break,
+                            maybe_frame = rx.recv() => {
+                                let Some(frame) = maybe_frame else { break; };
+                                let _ = q_clone.push(frame);
+                            }
+                        }
+                    }
+                }
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => break,
+                    res = session_rx.changed() => {
+                        if res.is_err() { break; }
+                    }
+                }
+            }
+            q_clone.close();
+        });
+        UniReceiver { queue }
     }
 
     /// Sends one RPC over the active session; NEVER auto-retries after write starts.

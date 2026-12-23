@@ -6,7 +6,7 @@ use tokio::sync::{watch, OwnedSemaphorePermit};
 use tokio::time::timeout;
 
 use crate::config::MAX_RPC_BYTES;
-use crate::node::PeerSlotGuard;
+use crate::node_access::PeerSlotGuard;
 use crate::DisconnectReason;
 use skidact_core::auth::{validate_topic_name, MAX_TOPIC_LEN};
 

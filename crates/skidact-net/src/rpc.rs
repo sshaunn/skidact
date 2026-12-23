@@ -15,7 +15,7 @@ use crate::codec::{
 };
 use crate::config::{MAX_CONCURRENT_STREAMS, MAX_RPC_BYTES};
 use crate::handshake::{client_handshake, host_handshake};
-use crate::node::PeerSlotGuard;
+use crate::node_access::PeerSlotGuard;
 use crate::{DisconnectReason, NetConfig, NetError};
 use skidact_core::auth::{validate_topic_name, NodeId, RevocationSet, VerifiedTicket};
 
@@ -60,8 +60,9 @@ pub struct PeerSession {
     pub(crate) state: Arc<SessionState>,
     shutdown_tx: watch::Sender<bool>,
     ttl_task: Option<JoinHandle<()>>,
-    serve_task: Mutex<Option<JoinHandle<()>>>,
+    pub(crate) serve_task: Mutex<Option<JoinHandle<()>>>,
     pub(crate) uni_task: Mutex<Option<JoinHandle<()>>>,
+    pub(crate) datagram_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for PeerSession {
@@ -104,20 +105,13 @@ impl PeerSession {
     pub(crate) async fn start_host(
         revocations: Arc<RevocationSet>,
         cfg: NetConfig,
+        issuers: &[[u8; 32]],
         peer_id: NodeId,
         conn: Connection,
         permit: OwnedSemaphorePermit,
         slot: PeerSlotGuard,
     ) -> Result<Self, NetError> {
-        let vt = match host_handshake(
-            &conn,
-            &cfg.ticket_issuer,
-            peer_id,
-            &revocations,
-            cfg.io_timeout,
-        )
-        .await
-        {
+        let vt = match host_handshake(&conn, issuers, peer_id, &revocations, cfg.io_timeout).await {
             Ok(v) => v,
             Err(e) => {
                 conn.close(401u32.into(), b"unauthorized");
@@ -173,6 +167,7 @@ impl PeerSession {
             ttl_task: Some(ttl_task),
             serve_task: Mutex::new(None),
             uni_task: Mutex::new(None),
+            datagram_task: Mutex::new(None),
         }
     }
 
@@ -258,6 +253,11 @@ impl PeerSession {
                 t.abort();
             }
         }
+        if let Ok(mut guard) = self.datagram_task.lock() {
+            if let Some(t) = guard.take() {
+                t.abort();
+            }
+        }
         if let Some(t) = self.ttl_task.take() {
             let _ = t.await;
         }
@@ -278,6 +278,11 @@ impl Drop for PeerSession {
             }
         }
         if let Ok(mut guard) = self.uni_task.lock() {
+            if let Some(t) = guard.take() {
+                t.abort();
+            }
+        }
+        if let Ok(mut guard) = self.datagram_task.lock() {
             if let Some(t) = guard.take() {
                 t.abort();
             }
@@ -326,6 +331,10 @@ async fn handle_stream(
         let eff_now = now_unix_s().max(st.revocations.high_water_unix_s());
         if eff_now >= vt.expires_at_unix_s() {
             return write_response(&mut send, 1, b"ticket expired").await;
+        }
+        if st.revocations.is_revoked(&vt.ticket_id()) {
+            st.conn.close(401u32.into(), b"revoked");
+            return write_response(&mut send, 1, b"ticket revoked").await;
         }
         if !vt.can_pub(&service) {
             return write_response(&mut send, 1, b"unauthorized service").await;

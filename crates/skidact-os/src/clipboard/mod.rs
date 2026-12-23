@@ -53,7 +53,9 @@ pub struct ClipboardSnapshot {
 pub trait Clipboard: Send + Sync {
     fn change_count(&self) -> Result<i64, OsError>;
     fn read_text(&self) -> Result<Option<String>, OsError>;
+    fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError>;
     fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError>;
+    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<i64, OsError>;
     fn clear(&self) -> Result<i64, OsError>;
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError>;
     fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError>;

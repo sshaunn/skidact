@@ -1,8 +1,11 @@
 #[cfg(target_os = "macos")]
-mod macos_win;
-
-#[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_actions;
+#[cfg(target_os = "macos")]
+mod macos_walk;
+#[cfg(target_os = "macos")]
+mod macos_win;
 mod sanitize;
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +17,7 @@ pub use macos::NativeAx;
 pub use sanitize::sanitize_text;
 
 pub const MAX_HANDLES: usize = 512;
+pub const MAX_HANDLES_PER_WINDOW: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WindowId {
@@ -57,14 +61,31 @@ impl Default for AxBounds {
 impl AxBounds {
     pub fn clamp(self) -> Self {
         Self {
-            max_depth: self.max_depth.clamp(1, 16),
+            max_depth: self.max_depth.clamp(1, 32),
             max_nodes: self.max_nodes.clamp(1, MAX_HANDLES),
             max_text_bytes: self.max_text_bytes.clamp(16, 4096),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AxValue {
+    Text(String),
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AxFilter {
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub interactive_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AxNode {
     pub handle: String,
     pub role: String,
@@ -72,13 +93,25 @@ pub struct AxNode {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub typed_value: Option<AxValue>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bounds: Option<WindowBounds>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub subrole: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub identifier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub selected: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub actions: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub children: Vec<AxNode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AxSnapshot {
     pub window: WindowId,
     pub epoch: u64,
@@ -91,12 +124,27 @@ pub struct AxSnapshot {
 pub enum AxAction {
     Press,
     SetValue(String),
+    SetBool(bool),
+    Increment,
+    Decrement,
+    Confirm,
+    Cancel,
+    ShowMenu,
+    Pick,
+    ScrollToVisible,
 }
 
 pub trait BackgroundAx: Send + Sync {
     fn is_trusted(&self) -> bool;
     fn list_windows(&self, pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError>;
     fn snapshot(&self, window: WindowId, bounds: AxBounds) -> Result<AxSnapshot, OsError>;
+    fn snapshot_subtree(&self, handle: &str, bounds: AxBounds) -> Result<AxSnapshot, OsError>;
+    fn snapshot_filtered(
+        &self,
+        window: WindowId,
+        bounds: AxBounds,
+        filter: &AxFilter,
+    ) -> Result<AxSnapshot, OsError>;
     fn perform(&self, handle: &str, action: AxAction) -> Result<(), OsError>;
     fn focused_app_pid(&self) -> Result<Option<i32>, OsError>;
 }

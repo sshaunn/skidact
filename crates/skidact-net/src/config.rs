@@ -67,12 +67,17 @@ pub struct NetConfig {
     pub transport_mode: TransportMode,
     pub allow_peers: Vec<NodeId>,
     pub ticket_issuer: [u8; 32],
+    pub ticket_issuers: Vec<[u8; 32]>,
+    pub allow_private_relays: bool,
     pub max_peers: usize,
     pub max_per_peer: usize,
     pub io_timeout: Duration,
     pub stream_timeout: Duration,
     pub max_uni_streams: u32,
     pub max_uni_bytes: usize,
+    pub datagram_buffer_bytes: Option<usize>,
+    pub send_window_bytes: Option<u64>,
+    pub receive_window_bytes: Option<u32>,
 }
 
 impl fmt::Debug for NetConfig {
@@ -86,12 +91,17 @@ impl fmt::Debug for NetConfig {
             .field("transport_mode", &self.transport_mode)
             .field("allow_peers", &self.allow_peers)
             .field("ticket_issuer", &self.ticket_issuer)
+            .field("ticket_issuers", &self.ticket_issuers.len())
+            .field("allow_private_relays", &self.allow_private_relays)
             .field("max_peers", &self.max_peers)
             .field("max_per_peer", &self.max_per_peer)
             .field("io_timeout", &self.io_timeout)
             .field("stream_timeout", &self.stream_timeout)
             .field("max_uni_streams", &self.max_uni_streams)
             .field("max_uni_bytes", &self.max_uni_bytes)
+            .field("datagram_buffer_bytes", &self.datagram_buffer_bytes)
+            .field("send_window_bytes", &self.send_window_bytes)
+            .field("receive_window_bytes", &self.receive_window_bytes)
             .finish()
     }
 }
@@ -104,12 +114,17 @@ impl Default for NetConfig {
             transport_mode: TransportMode::DirectAndRelay,
             allow_peers: Vec::new(),
             ticket_issuer: [0u8; 32],
+            ticket_issuers: Vec::new(),
+            allow_private_relays: false,
             max_peers: MAX_PEERS,
             max_per_peer: 1,
             io_timeout: Duration::from_secs(10),
             stream_timeout: Duration::from_secs(15),
             max_uni_streams: 0,
             max_uni_bytes: DEFAULT_MAX_UNI_BYTES,
+            datagram_buffer_bytes: Some(1024 * 1024),
+            send_window_bytes: None,
+            receive_window_bytes: None,
         }
     }
 }
@@ -181,6 +196,49 @@ impl NetConfig {
         self
     }
 
+    #[must_use]
+    pub fn with_ticket_issuers(mut self, issuers: Vec<[u8; 32]>) -> Self {
+        self.ticket_issuers = issuers;
+        self
+    }
+
+    #[must_use]
+    pub fn with_allow_private_relays(mut self, allow: bool) -> Self {
+        self.allow_private_relays = allow;
+        self
+    }
+
+    #[must_use]
+    pub fn with_datagram_buffer_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.datagram_buffer_bytes = bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_send_window_bytes(mut self, bytes: Option<u64>) -> Self {
+        self.send_window_bytes = bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_receive_window_bytes(mut self, bytes: Option<u32>) -> Self {
+        self.receive_window_bytes = bytes;
+        self
+    }
+
+    pub(crate) fn effective_issuers(&self) -> Vec<[u8; 32]> {
+        let mut out = Vec::new();
+        if self.ticket_issuer != [0u8; 32] || self.ticket_issuers.is_empty() {
+            out.push(self.ticket_issuer);
+        }
+        for issuer in &self.ticket_issuers {
+            if !out.contains(issuer) {
+                out.push(*issuer);
+            }
+        }
+        out
+    }
+
     pub(crate) fn build_relay_mode(&self) -> Result<RelayMode, NetError> {
         if self.relay_urls.is_empty() {
             return Ok(RelayMode::Disabled);
@@ -191,7 +249,9 @@ impl NetConfig {
                 return Err(NetError::InvalidRelayUrl);
             }
             let url: RelayUrl = raw.parse().map_err(|_| NetError::InvalidRelayUrl)?;
-            crate::invite::validate_relay_url_safe(&url)?;
+            if !self.allow_private_relays {
+                crate::invite::validate_relay_url_safe(&url)?;
+            }
             let mut relay_cfg = RelayConfig::from(url);
             relay_cfg.auth_token = self.relay_auth_token.clone();
             cfgs.push(relay_cfg);
@@ -201,7 +261,7 @@ impl NetConfig {
 
     fn build_transport(&self, max_bidi: u32) -> QuicTransportConfig {
         let uni = self.max_uni_streams.min(MAX_CONCURRENT_STREAMS);
-        let (send_win, recv_win, stream_recv_win) = if uni > 0 {
+        let (default_send, default_recv, stream_recv_win) = if uni > 0 {
             (
                 UNI_SEND_WINDOW_BYTES,
                 UNI_RECEIVE_WINDOW_BYTES,
@@ -214,13 +274,18 @@ impl NetConfig {
                 STREAM_RECEIVE_WINDOW_BYTES,
             )
         };
-        QuicTransportConfig::builder()
+        let send_win = self.send_window_bytes.unwrap_or(default_send);
+        let recv_win = self.receive_window_bytes.unwrap_or(default_recv);
+        let mut builder = QuicTransportConfig::builder()
             .send_window(send_win)
             .receive_window(VarInt::from_u32(recv_win))
             .stream_receive_window(VarInt::from_u32(stream_recv_win))
             .max_concurrent_bidi_streams(VarInt::from_u32(max_bidi))
-            .max_concurrent_uni_streams(VarInt::from_u32(uni))
-            .build()
+            .max_concurrent_uni_streams(VarInt::from_u32(uni));
+        if let Some(bytes) = self.datagram_buffer_bytes {
+            builder = builder.datagram_receive_buffer_size(Some(bytes));
+        }
+        builder.build()
     }
 
     pub(crate) fn server_transport(&self) -> QuicTransportConfig {

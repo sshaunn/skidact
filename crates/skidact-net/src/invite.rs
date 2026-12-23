@@ -87,9 +87,17 @@ impl Invite {
 
     /// Encodes a sanitized `skinv2_<base64url>` pairing string.
     pub fn encode(&self) -> Result<String, NetError> {
+        self.encode_with_options(false)
+    }
+
+    /// Encodes a sanitized `skinv2_<base64url>` pairing string, optionally permitting private
+    /// relay URLs.
+    pub fn encode_with_options(&self, allow_private_relays: bool) -> Result<String, NetError> {
         let clean = sanitize_addr(self.addr.0.clone());
-        for url in clean.relay_urls() {
-            validate_relay_url_safe(url)?;
+        if !allow_private_relays {
+            for url in clean.relay_urls() {
+                validate_relay_url_safe(url)?;
+            }
         }
         let relays: Vec<String> = clean.relay_urls().map(ToString::to_string).collect();
         let addrs: Vec<String> = clean.ip_addrs().map(ToString::to_string).collect();
@@ -118,6 +126,12 @@ impl Invite {
 
     /// Decodes, structurally validates, and sanitizes a `skinv2_...` pairing string.
     pub fn decode(raw: &str) -> Result<Self, NetError> {
+        Self::decode_with_options(raw, false)
+    }
+
+    /// Decodes, structurally validates, and sanitizes a `skinv2_...` pairing string, optionally
+    /// permitting private relay URLs.
+    pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let b64 = raw
             .trim()
             .strip_prefix(INVITE_PREFIX)
@@ -145,7 +159,9 @@ impl Invite {
                 return Err(NetError::InvalidRelayUrl);
             }
             let url: RelayUrl = raw_url.parse().map_err(|_| NetError::InvalidRelayUrl)?;
-            validate_relay_url_safe(&url)?;
+            if !allow_private_relays {
+                validate_relay_url_safe(&url)?;
+            }
             addrs.push(TransportAddr::Relay(url));
         }
         for raw_sa in wire.addrs {

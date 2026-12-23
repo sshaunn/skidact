@@ -72,6 +72,32 @@ impl Clipboard for MockClipboard {
             .and_then(|e| String::from_utf8(e.data.clone()).ok()))
     }
 
+    fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
+        let g = self
+            .state
+            .lock()
+            .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
+        Ok(g.entries
+            .iter()
+            .find(|e| e.uti == uti)
+            .map(|e| e.data.clone()))
+    }
+
+    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<i64, OsError> {
+        let total: usize = entries.iter().map(|e| e.data.len()).sum();
+        if total > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
+            return Err(OsError::InvalidInput("clipboard entries exceed max".into()));
+        }
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
+        g.change_count = g.change_count.saturating_add(1);
+        g.entries = entries.to_vec();
+        g.has_promise = false;
+        Ok(g.change_count)
+    }
+
     fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError> {
         if text.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
             return Err(OsError::InvalidInput(format!(
@@ -148,6 +174,9 @@ impl Clipboard for MockClipboard {
     }
 
     fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
+        if !snapshot.complete {
+            return Ok(false);
+        }
         let mut g = self
             .state
             .lock()

@@ -23,12 +23,25 @@ struct WalFile {
     wal_records: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct RevocationState {
+    capacity: usize,
     high_water_unix_s: u64,
     entries: Vec<([u8; 16], u64)>,
     #[cfg(target_os = "macos")]
     wal: Option<WalFile>,
+}
+
+impl Default for RevocationState {
+    fn default() -> Self {
+        Self {
+            capacity: MAX_REVOCATIONS,
+            high_water_unix_s: 0,
+            entries: Vec::new(),
+            #[cfg(target_os = "macos")]
+            wal: None,
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -72,6 +85,16 @@ impl RevocationSet {
         Self::default()
     }
 
+    /// Creates an in-memory replay/revocation cache with an explicit entry capacity.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            state: Mutex::new(RevocationState {
+                capacity,
+                ..RevocationState::default()
+            }),
+        }
+    }
+
     /// Creates or reloads a `0600` persistent WAL-backed replay cache (fsync-before-burn),
     /// atomically compacting expired burns on reload.
     #[cfg(target_os = "macos")]
@@ -79,13 +102,34 @@ impl RevocationSet {
         Self::with_wal_at(path, wall_now_s())
     }
 
+    /// Creates or reloads a `0600` persistent WAL-backed replay cache with an explicit entry
+    /// capacity, atomically compacting expired burns on reload.
+    #[cfg(target_os = "macos")]
+    pub fn with_wal_capacity(path: impl Into<PathBuf>, capacity: usize) -> Result<Self, AuthError> {
+        Self::with_wal_at_capacity(path, wall_now_s(), capacity)
+    }
+
     /// Creates or reloads a `0600` persistent WAL-backed replay cache at an explicit wall-clock
     /// timestamp `now_unix_s`, atomically compacting expired burns on reload.
     #[cfg(target_os = "macos")]
     pub fn with_wal_at(path: impl Into<PathBuf>, now_unix_s: u64) -> Result<Self, AuthError> {
+        Self::with_wal_at_capacity(path, now_unix_s, MAX_REVOCATIONS)
+    }
+
+    /// Creates or reloads a `0600` persistent WAL-backed replay cache at `now_unix_s` with an
+    /// explicit entry capacity, atomically compacting expired burns on reload.
+    #[cfg(target_os = "macos")]
+    pub fn with_wal_at_capacity(
+        path: impl Into<PathBuf>,
+        now_unix_s: u64,
+        capacity: usize,
+    ) -> Result<Self, AuthError> {
         let path = path.into();
         let mut file = open_wal_rw(&path)?;
         let (entries, saw_expired, records_read) = stream_wal_records(&file, now_unix_s)?;
+        if entries.len() > capacity {
+            return Err(AuthError::RevocationFull);
+        }
         let mut wal_records = records_read;
 
         if saw_expired {
@@ -98,6 +142,7 @@ impl RevocationSet {
 
         Ok(Self {
             state: Mutex::new(RevocationState {
+                capacity,
                 high_water_unix_s: now_unix_s,
                 entries,
                 wal: Some(WalFile {
@@ -123,6 +168,19 @@ impl RevocationSet {
         })
     }
 
+    /// Explicitly revokes `ticket_id` until `exp_unix_s` (idempotent if already revoked).
+    pub fn revoke(
+        &self,
+        ticket_id: [u8; 16],
+        exp_unix_s: u64,
+        now_unix_s: u64,
+    ) -> Result<(), AuthError> {
+        match self.record_burn(ticket_id, exp_unix_s, now_unix_s, 0) {
+            Ok(()) | Err(AuthError::RevokedOrReplayed) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     pub(crate) fn record_burn(
         &self,
         ticket_id: [u8; 16],
@@ -141,7 +199,7 @@ impl RevocationSet {
         if guard.entries.iter().any(|(id, _)| *id == ticket_id) {
             return Err(AuthError::RevokedOrReplayed);
         }
-        if guard.entries.len() >= MAX_REVOCATIONS {
+        if guard.entries.len() >= guard.capacity {
             return Err(AuthError::RevocationFull);
         }
         #[cfg(target_os = "macos")]
@@ -149,7 +207,7 @@ impl RevocationSet {
             let needs_compact = guard
                 .wal
                 .as_ref()
-                .is_some_and(|w| w.wal_records >= 2 * MAX_REVOCATIONS);
+                .is_some_and(|w| w.wal_records >= guard.capacity.saturating_mul(2));
             let compacted = if needs_compact {
                 Some(encode_wal_entries(&guard.entries))
             } else {

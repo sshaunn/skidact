@@ -1,17 +1,34 @@
 use std::sync::{Arc, Mutex};
 
 use crate::error::{OsError, PermissionKind};
-use crate::input::{ForegroundInputBackend, KeyCode, MouseButton};
+use crate::input::{ForegroundInputBackend, KeyCode, MouseButton, ScrollUnit};
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecordedInputEvent {
     KeyDown(KeyCode),
     KeyUp(KeyCode),
-    MouseMove { x: f64, y: f64 },
-    MouseDown { button: MouseButton, x: f64, y: f64 },
-    MouseUp { button: MouseButton, x: f64, y: f64 },
-    Scroll { dx: i32, dy: i32 },
+    MouseMove {
+        x: f64,
+        y: f64,
+    },
+    MouseDown {
+        button: MouseButton,
+        x: f64,
+        y: f64,
+        click_count: u32,
+    },
+    MouseUp {
+        button: MouseButton,
+        x: f64,
+        y: f64,
+    },
+    Scroll {
+        dx: i32,
+        dy: i32,
+        unit: ScrollUnit,
+    },
+    TypeText(String),
 }
 
 #[derive(Debug)]
@@ -95,7 +112,22 @@ impl ForegroundInputBackend for MockInputBackend {
     }
 
     fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
-        self.push(RecordedInputEvent::MouseDown { button, x, y })
+        self.mouse_down_with_clicks(button, x, y, 1)
+    }
+
+    fn mouse_down_with_clicks(
+        &self,
+        button: MouseButton,
+        x: f64,
+        y: f64,
+        click_count: u32,
+    ) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::MouseDown {
+            button,
+            x,
+            y,
+            click_count,
+        })
     }
 
     fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
@@ -103,6 +135,36 @@ impl ForegroundInputBackend for MockInputBackend {
     }
 
     fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError> {
-        self.push(RecordedInputEvent::Scroll { dx, dy })
+        self.scroll_with_unit(dx, dy, ScrollUnit::Pixel)
+    }
+
+    fn scroll_with_unit(&self, dx: i32, dy: i32, unit: ScrollUnit) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::Scroll { dx, dy, unit })
+    }
+
+    fn type_text(&self, text: &str) -> Result<(), OsError> {
+        if text.contains('\0') || text.len() > 4096 {
+            return Err(OsError::InvalidInput("invalid type_text".into()));
+        }
+        self.push(RecordedInputEvent::TypeText(text.to_string()))
+    }
+
+    fn cursor_position(&self) -> Result<(f64, f64), OsError> {
+        let g = self
+            .state
+            .lock()
+            .map_err(|_| OsError::ActionFailed("mock input lock poisoned".into()))?;
+        if !g.permitted {
+            return Err(OsError::PermissionDenied(PermissionKind::InputPost));
+        }
+        for ev in g.events.iter().rev() {
+            match *ev {
+                RecordedInputEvent::MouseMove { x, y }
+                | RecordedInputEvent::MouseDown { x, y, .. }
+                | RecordedInputEvent::MouseUp { x, y, .. } => return Ok((x, y)),
+                _ => {}
+            }
+        }
+        Ok((0.0, 0.0))
     }
 }

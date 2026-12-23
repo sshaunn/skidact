@@ -1,69 +1,19 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{mpsc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use cidre::{arc, ax, cf};
+use cidre::ax;
 
-use crate::ax::macos_win::{
-    cg_list_windows, read_label, read_role, read_str_attr, resolve_ax_window,
-};
-use crate::ax::sanitize::sanitize_text;
-use crate::ax::{
-    AxAction, AxBounds, AxNode, AxSnapshot, BackgroundAx, WindowId, WindowInfo, MAX_HANDLES,
-};
+use crate::ax::macos_actions::handle_perform;
+use crate::ax::macos_walk::{handle_snapshot, handle_snapshot_subtree, WorkerState};
+use crate::ax::macos_win::cg_list_windows;
+use crate::ax::{AxAction, AxBounds, AxFilter, AxSnapshot, BackgroundAx, WindowId, WindowInfo};
 use crate::error::OsError;
 
 const WORKER_QUEUE_CAP: usize = 32;
 const WORKER_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
-const WALK_DEADLINE: Duration = Duration::from_secs(2);
-
-struct HandleEntry {
-    elem: arc::R<ax::UiElement>,
-    expected_role: String,
-    expected_raw_title: Option<String>,
-}
-
-struct WindowHandles {
-    window: WindowId,
-    handles: HashMap<String, HandleEntry>,
-}
-
-struct WorkerState {
-    epoch: u64,
-    windows: VecDeque<WindowHandles>,
-}
-
-impl WorkerState {
-    fn total_handles(&self) -> usize {
-        self.windows.iter().map(|w| w.handles.len()).sum()
-    }
-
-    fn insert_window(&mut self, window: WindowId, handles: HashMap<String, HandleEntry>) {
-        self.windows.retain(|w| w.window != window);
-        while !self.windows.is_empty() && self.total_handles() + handles.len() > MAX_HANDLES {
-            self.windows.pop_front();
-        }
-        self.windows.push_back(WindowHandles { window, handles });
-    }
-
-    fn get_handle(&self, handle: &str) -> Option<&HandleEntry> {
-        self.windows
-            .iter()
-            .rev()
-            .find_map(|w| w.handles.get(handle))
-    }
-}
-
-struct WalkCtx {
-    bounds: AxBounds,
-    epoch: u64,
-    deadline: Instant,
-    next_id: usize,
-    table: HashMap<String, HandleEntry>,
-    truncated: bool,
-}
 
 enum AxCmd {
     ListWindows {
@@ -72,6 +22,12 @@ enum AxCmd {
     },
     Snapshot {
         window: WindowId,
+        bounds: AxBounds,
+        filter: Option<AxFilter>,
+        reply: mpsc::SyncSender<Result<AxSnapshot, OsError>>,
+    },
+    SnapshotSubtree {
+        handle: String,
         bounds: AxBounds,
         reply: mpsc::SyncSender<Result<AxSnapshot, OsError>>,
     },
@@ -169,6 +125,31 @@ impl BackgroundAx for NativeAx {
         self.call(|reply| AxCmd::Snapshot {
             window,
             bounds,
+            filter: None,
+            reply,
+        })
+    }
+
+    fn snapshot_subtree(&self, handle: &str, bounds: AxBounds) -> Result<AxSnapshot, OsError> {
+        let handle = handle.to_string();
+        self.call(|reply| AxCmd::SnapshotSubtree {
+            handle,
+            bounds,
+            reply,
+        })
+    }
+
+    fn snapshot_filtered(
+        &self,
+        window: WindowId,
+        bounds: AxBounds,
+        filter: &AxFilter,
+    ) -> Result<AxSnapshot, OsError> {
+        let filter = Some(filter.clone());
+        self.call(|reply| AxCmd::Snapshot {
+            window,
+            bounds,
+            filter,
             reply,
         })
     }
@@ -205,9 +186,17 @@ fn worker_loop(rx: mpsc::Receiver<AxCmd>) {
             AxCmd::Snapshot {
                 window,
                 bounds,
+                filter,
                 reply,
             } => {
-                let _ = reply.send(handle_snapshot(&mut state, window, bounds));
+                let _ = reply.send(handle_snapshot(&mut state, window, bounds, filter.as_ref()));
+            }
+            AxCmd::SnapshotSubtree {
+                handle,
+                bounds,
+                reply,
+            } => {
+                let _ = reply.send(handle_snapshot_subtree(&mut state, &handle, bounds));
             }
             AxCmd::Perform {
                 handle,
@@ -244,117 +233,5 @@ fn handle_focused_app_pid() -> Result<Option<i32>, OsError> {
             .map_err(|e| OsError::ActionFailed(format!("focused_app pid: {e:?}"))),
         Err(err) if err == ax::err::NO_VALUE => Ok(None),
         Err(err) => Err(OsError::ActionFailed(format!("focused_app: {err:?}"))),
-    }
-}
-
-fn handle_snapshot(
-    state: &mut WorkerState,
-    window: WindowId,
-    bounds: AxBounds,
-) -> Result<AxSnapshot, OsError> {
-    if !ax::is_process_trusted() {
-        return Err(OsError::NotTrusted);
-    }
-    let bounds = bounds.clamp();
-    let win_elem = resolve_ax_window(window)?;
-    state.epoch = state.epoch.saturating_add(1);
-    let epoch = state.epoch;
-
-    let mut ctx = WalkCtx {
-        bounds,
-        epoch,
-        deadline: Instant::now() + WALK_DEADLINE,
-        next_id: 0,
-        table: HashMap::new(),
-        truncated: false,
-    };
-    let root = walk_ax(&win_elem, 1, &mut ctx);
-    state.insert_window(window, ctx.table);
-    Ok(AxSnapshot {
-        window,
-        epoch,
-        truncated: ctx.truncated,
-        root,
-    })
-}
-
-fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx) -> AxNode {
-    let _ = elem.set_messaging_timeout_secs(0.5);
-    let role = read_role(elem);
-    let raw_title = read_label(elem);
-    let title = raw_title
-        .as_deref()
-        .map(|s| sanitize_text(&role, s, ctx.bounds.max_text_bytes));
-    let value = read_str_attr(elem, ax::attr::value())
-        .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
-    let actions = elem
-        .actions()
-        .map(|arr| arr.iter().map(|a| a.to_string()).collect())
-        .unwrap_or_default();
-
-    let id = ctx.next_id;
-    ctx.next_id = ctx.next_id.saturating_add(1);
-    let handle = format!("e{}:n{id}", ctx.epoch);
-    if ctx.table.len() < MAX_HANDLES {
-        ctx.table.insert(
-            handle.clone(),
-            HandleEntry {
-                elem: elem.retained(),
-                expected_role: role.clone(),
-                expected_raw_title: raw_title,
-            },
-        );
-    }
-
-    let mut children = Vec::new();
-    if depth < ctx.bounds.max_depth {
-        if let Ok(arr) = elem.children() {
-            for ch in arr.iter() {
-                if ctx.next_id >= ctx.bounds.max_nodes
-                    || ctx.table.len() >= MAX_HANDLES
-                    || Instant::now() >= ctx.deadline
-                {
-                    ctx.truncated = true;
-                    break;
-                }
-                children.push(walk_ax(ch, depth + 1, ctx));
-            }
-        }
-    } else if elem.children().is_ok_and(|a| !a.is_empty()) {
-        ctx.truncated = true;
-    }
-
-    AxNode {
-        handle,
-        role,
-        title,
-        value,
-        actions,
-        children,
-    }
-}
-
-fn handle_perform(state: &WorkerState, handle: &str, action: AxAction) -> Result<(), OsError> {
-    if !ax::is_process_trusted() {
-        return Err(OsError::NotTrusted);
-    }
-    let ent = state.get_handle(handle).ok_or(OsError::StaleHandle)?;
-    let mut elem = ent.elem.retained();
-    let _ = elem.set_messaging_timeout_secs(0.5);
-    if read_role(&elem) != ent.expected_role {
-        return Err(OsError::StaleHandle);
-    }
-    if read_label(&elem) != ent.expected_raw_title {
-        return Err(OsError::StaleHandle);
-    }
-    match action {
-        AxAction::Press => elem
-            .perform_action(ax::action::press())
-            .map_err(|e| OsError::ActionFailed(format!("{e:?}"))),
-        AxAction::SetValue(val) => {
-            let cf_val = cf::String::from_str(&val);
-            elem.set_attr(ax::attr::value(), &cf_val)
-                .map_err(|e| OsError::ActionFailed(format!("{e:?}")))
-        }
     }
 }
