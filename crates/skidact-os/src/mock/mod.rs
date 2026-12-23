@@ -20,7 +20,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "ax")]
-use crate::ax::{AxNode, WindowId, WindowInfo};
+use crate::ax::{AxNode, AxValue, WindowBounds, WindowId, WindowInfo};
 #[cfg(feature = "doctor")]
 use crate::doctor::{DoctorReport, OsDoctor, PermissionStatus};
 
@@ -30,6 +30,7 @@ use crate::doctor::{DoctorReport, OsDoctor, PermissionStatus};
 pub enum RecordedAxAction {
     Press { handle: String },
     SetValue { handle: String, value: String },
+    Other { handle: String, action: String },
 }
 
 #[cfg(feature = "ax")]
@@ -38,6 +39,12 @@ pub(crate) struct MockNodeTemplate {
     pub role: String,
     pub title: Option<String>,
     pub value: Option<String>,
+    pub typed_value: Option<AxValue>,
+    pub bounds: Option<WindowBounds>,
+    pub subrole: Option<String>,
+    pub identifier: Option<String>,
+    pub enabled: Option<bool>,
+    pub selected: Option<bool>,
     pub actions: Vec<String>,
     pub children: Vec<MockNodeTemplate>,
 }
@@ -49,6 +56,12 @@ impl MockNodeTemplate {
             role: role.into(),
             title: None,
             value: None,
+            typed_value: None,
+            bounds: None,
+            subrole: None,
+            identifier: None,
+            enabled: None,
+            selected: None,
             actions: Vec::new(),
             children: Vec::new(),
         }
@@ -58,6 +71,8 @@ impl MockNodeTemplate {
 #[cfg(feature = "ax")]
 #[derive(Debug, Clone)]
 pub(crate) struct MockHandle {
+    pub window: WindowId,
+    pub tpl: MockNodeTemplate,
     pub expected_role: String,
     pub expected_raw_title: Option<String>,
     pub live_role: String,

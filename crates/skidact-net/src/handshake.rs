@@ -61,7 +61,7 @@ pub(crate) async fn client_handshake(
 /// Host-side stream-#0 verification of the client's `SKTK` capability ticket with 1-byte ACK.
 pub(crate) async fn host_handshake(
     conn: &Connection,
-    issuer: &[u8; 32],
+    issuers: &[[u8; 32]],
     peer_id: NodeId,
     revocations: &RevocationSet,
     io_timeout: Duration,
@@ -97,7 +97,23 @@ pub(crate) async fn host_handshake(
                 return Err(NetError::Auth(e));
             }
         };
-        match uv.verify(issuer, &peer_id.0, now_s, false, revocations, true) {
+        let mut res = Err(AuthError::BadSignature);
+        for issuer in issuers {
+            match uv.verify(issuer, &peer_id.0, now_s, false, revocations, true) {
+                Ok(vt) => {
+                    res = Ok(vt);
+                    break;
+                }
+                Err(e @ (AuthError::WrongIssuer | AuthError::BadSignature)) => {
+                    res = Err(e);
+                }
+                Err(e) => {
+                    res = Err(e);
+                    break;
+                }
+            }
+        }
+        match res {
             Ok(vt) => {
                 s0.write_all(&[ACK_OK])
                     .await

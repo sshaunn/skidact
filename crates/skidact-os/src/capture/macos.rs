@@ -93,9 +93,6 @@ fn build_filter(
                         && w.owning_app().is_some_and(|app| app.process_id() == pid)
                 })
                 .ok_or(OsError::WindowNotFound)?;
-            if !win.is_on_screen() {
-                return Err(OsError::WindowNotFound);
-            }
             Ok(sc::ContentFilter::with_desktop_independent_window(win))
         }
     }
@@ -104,19 +101,30 @@ fn build_filter(
 fn compute_capture_dimensions(
     filter: &sc::ContentFilter,
     opts: &CaptureOptions,
-) -> (u32, u32, bool) {
+) -> (u32, u32, bool, DisplayBounds, u32) {
     let info = sc::ShareableContent::info_for_filter(filter);
     let rect = info.content_rect();
     let scale = f64::from(info.point_pixel_scale().max(1.0));
-    let raw_w = (rect.size.width * scale).round().max(1.0) as u32;
-    let raw_h = (rect.size.height * scale).round().max(1.0) as u32;
+    let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
+    let target_rect = opts.source_rect.unwrap_or(DisplayBounds {
+        x: rect.origin.x.round() as i32,
+        y: rect.origin.y.round() as i32,
+        width: rect.size.width.max(1.0).round() as u32,
+        height: rect.size.height.max(1.0).round() as u32,
+    });
+    let raw_w = (f64::from(target_rect.width.max(1)) * scale)
+        .round()
+        .max(1.0) as u32;
+    let raw_h = (f64::from(target_rect.height.max(1)) * scale)
+        .round()
+        .max(1.0) as u32;
 
     let scale_w = (opts.max_width as f64) / (raw_w as f64);
     let scale_h = (opts.max_height as f64) / (raw_h as f64);
     let k = scale_w.min(scale_h).min(1.0);
     let cap_w = ((raw_w as f64) * k).round().max(1.0) as u32;
     let cap_h = ((raw_h as f64) * k).round().max(1.0) as u32;
-    (cap_w, cap_h, k < 1.0)
+    (cap_w, cap_h, k < 1.0, target_rect, scale_factor_milli)
 }
 
 fn resolve_cg_color_space(cs: ColorSpace) -> Result<arc::R<cg::ColorSpace>, OsError> {
@@ -141,7 +149,12 @@ fn bitmap_info_for(format: PixelFormat) -> cg::BitmapInfo {
     }
 }
 
-fn rasterize_cg_image(image: &cg::Image, opts: &CaptureOptions) -> Result<RawFrame, OsError> {
+fn rasterize_cg_image(
+    image: &cg::Image,
+    opts: &CaptureOptions,
+    content_rect: DisplayBounds,
+    scale_factor_milli: u32,
+) -> Result<RawFrame, OsError> {
     let raw_w = u32::try_from(image.width())
         .map_err(|_| OsError::ActionFailed("captured image width overflow".into()))?;
     let raw_h = u32::try_from(image.height())
@@ -196,6 +209,8 @@ fn rasterize_cg_image(image: &cg::Image, opts: &CaptureOptions) -> Result<RawFra
         bytes_per_row,
         pixel_format: opts.pixel_format,
         color_space: opts.color_space,
+        content_rect_points: Some(content_rect),
+        scale_factor_milli,
         data,
     })
 }
@@ -228,6 +243,10 @@ impl ScreenCapture for NativeScreenCapture {
             let width_px = (rect.size.width.max(0.0) * scale).round().max(0.0) as u32;
             let height_px = (rect.size.height.max(0.0) * scale).round().max(0.0) as u32;
             let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
+            let refresh_hz = core_graphics::display::CGDisplay::new(id.0)
+                .display_mode()
+                .map(|m| m.refresh_rate().round() as u32)
+                .filter(|&hz| hz > 0);
             out.push(DisplayInfo {
                 id,
                 bounds_points: DisplayBounds {
@@ -239,6 +258,7 @@ impl ScreenCapture for NativeScreenCapture {
                 width_px,
                 height_px,
                 scale_factor_milli,
+                refresh_hz,
                 is_primary: id.0 == main_id,
             });
         }
@@ -253,7 +273,8 @@ impl ScreenCapture for NativeScreenCapture {
         let opts = options.clamp();
         let content = fetch_shareable_content(opts.timeout_ms)?;
         let filter = build_filter(&content, target)?;
-        let (cap_w, cap_h, scaled_down) = compute_capture_dimensions(&filter, &opts);
+        let (cap_w, cap_h, scaled_down, content_rect, scale_factor_milli) =
+            compute_capture_dimensions(&filter, &opts);
 
         let mut cfg = sc::StreamCfg::new();
         cfg.set_width(cap_w as usize);
@@ -262,11 +283,19 @@ impl ScreenCapture for NativeScreenCapture {
         cfg.set_shows_cursor(opts.include_cursor);
         cfg.set_should_be_opaque(true);
         cfg.set_capture_resolution(sc::CaptureResolution::Best);
+        if let Some(src) = opts.source_rect {
+            cfg.set_src_rect(cg::Rect::new(
+                f64::from(src.x),
+                f64::from(src.y),
+                f64::from(src.width.max(1)),
+                f64::from(src.height.max(1)),
+            ));
+        }
 
         let image = await_result_ch(opts.timeout_ms, "capture_image", |block| {
             sc::ScreenshotManager::capture_image_ch(&filter, &cfg, Some(block));
         })?;
 
-        rasterize_cg_image(&image, &opts)
+        rasterize_cg_image(&image, &opts, content_rect, scale_factor_milli)
     }
 }

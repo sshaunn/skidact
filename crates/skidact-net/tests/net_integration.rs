@@ -1220,3 +1220,316 @@ async fn drop_oldest_concurrent_topics_do_not_drop_each_other() {
         h.close().await;
     }
 }
+
+#[tokio::test]
+async fn datagram_send_recv_filtered_and_peer_link() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_datagram_buffer_bytes(Some(256 * 1024))
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = Invite::decode(
+        &host
+            .mint_invite(
+                &host_kp,
+                client_kp.id(),
+                60,
+                vec!["dgram.ok".into(), "dgram.skip".into()],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+
+    let h_acc = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    let link = PeerLink::dial_invite(Arc::clone(&client), &inv)
+        .await
+        .unwrap();
+    let mut hsess = h_acc.await.unwrap();
+
+    let mut drx = hsess.open_datagram_receiver(8, Some(vec!["dgram.ok".into()]));
+    assert!(hsess.max_datagram_size().is_some());
+    link.send_datagram("dgram.skip", b"ignored").unwrap();
+    link.send_datagram("dgram.ok", b"ping-dgram").unwrap();
+
+    let frame = tokio::time::timeout(Duration::from_secs(2), drx.recv())
+        .await
+        .expect("datagram recv timeout")
+        .expect("datagram frame");
+    assert_eq!(frame.topic, "dgram.ok");
+    assert_eq!(frame.payload, b"ping-dgram");
+
+    assert!(link.send_datagram("dgram.ok", &[0u8; 65536]).is_err());
+
+    hsess.shutdown().await;
+    link.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
+    let host_kp = NodeKeypair::generate();
+    let issuer2 = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let revocations = Arc::new(RevocationSet::new());
+
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::clone(&revocations),
+            NetConfig::default()
+                .with_ticket_issuers(vec![host_kp.id().0])
+                .with_max_uni_streams(4)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tid = skidact_core::auth::random_ticket_id();
+    let tik = skidact_core::auth::UnverifiedTicket::issue(
+        &issuer2,
+        client_kp.id().0,
+        tid,
+        now - 5,
+        now + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    let inv2 = Invite::new(inv.peer_addr().clone(), tik);
+
+    host.allow_peer(client_kp.id());
+    host.add_ticket_issuer(issuer2.id().0);
+
+    let h_acc = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move {
+            let s = h.accept_peer().await.unwrap();
+            s.serve(|_id, _svc, body| async move { Ok(body) });
+            s
+        }
+    });
+    let mut csess = client.connect_invite(&inv2).await.unwrap();
+    let mut hsess = h_acc.await.unwrap();
+    assert_eq!(csess.call("mcp", b"ok".to_vec()).await.unwrap(), b"ok");
+
+    revocations.revoke(tid, now + 60, now).unwrap();
+    let after_revoke = csess.call("mcp", b"blocked".to_vec()).await;
+    assert!(after_revoke.is_err());
+
+    host.revoke_peer(&client_kp.id());
+    host.remove_ticket_issuer(&issuer2.id().0);
+    assert!(client.connect_invite(&inv2).await.is_err());
+
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
+    use skidact_net::LinkState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_per_peer(2)
+                .with_max_uni_streams(4)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_max_uni_streams(4)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 60, vec!["u.stream".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    let addr = inv.peer_addr().clone();
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let refreshes_c = Arc::clone(&refreshes);
+    let host_kp_bytes = host_kp.to_bytes();
+    let client_id = client_kp.id().0;
+
+    let acc1 = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    let link = PeerLink::dial_with_refresh(Arc::clone(&client), addr, move || {
+        let count = refreshes_c.fetch_add(1, Ordering::Relaxed);
+        let kp = NodeKeypair::from_bytes(&host_kp_bytes);
+        async move {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let tik = skidact_core::auth::UnverifiedTicket::issue(
+                &kp,
+                client_id,
+                skidact_core::auth::random_ticket_id(),
+                now - 5,
+                now + 60 + count as u64,
+                0,
+                vec!["u.stream".into()],
+            )?;
+            Ok(tik)
+        }
+    })
+    .await
+    .unwrap();
+    let mut sess1 = acc1.await.unwrap();
+
+    assert_eq!(link.state(), LinkState::Connected);
+    let _watch = link.watch_state();
+    assert!(link.path_rtt().is_some());
+    let mut lrx = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+    sess1
+        .send_uni_with_priority("u.stream", b"one".to_vec(), 5)
+        .await
+        .unwrap();
+    let f1 = tokio::time::timeout(Duration::from_secs(2), lrx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(f1.payload, b"one");
+    let stats = link.transport_stats().unwrap();
+    assert!(stats.sent_packets > 0);
+
+    let acc2 = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    sess1.shutdown().await;
+    let mut sess2 = acc2.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while link.state() != LinkState::Connected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(refreshes.load(Ordering::Relaxed) >= 2);
+    sess2.send_uni("u.stream", b"two".to_vec()).await.unwrap();
+    let f2 = tokio::time::timeout(Duration::from_secs(2), lrx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(f2.payload, b"two");
+
+    sess2.shutdown().await;
+    link.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn private_relay_config_window_overrides_and_network_change() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    // Private relay URL fails without allow_private_relays, succeeds with it.
+    let private_cfg = NetConfig::default()
+        .with_relay_urls(vec!["https://127.0.0.1:8443".into()])
+        .with_allow_peers(vec![client_kp.id()]);
+    assert!(
+        NetNode::bind(&host_kp, Arc::new(RevocationSet::new()), private_cfg)
+            .await
+            .is_err()
+    );
+
+    let cfg = NetConfig::default()
+        .with_relay_urls(vec!["https://127.0.0.1:8443".into()])
+        .with_allow_private_relays(true)
+        .with_send_window_bytes(Some(8 * 1024 * 1024))
+        .with_receive_window_bytes(Some(8 * 1024 * 1024))
+        .with_allow_peers(vec![client_kp.id()]);
+    let host = NetNode::bind(&host_kp, Arc::new(RevocationSet::new()), cfg)
+        .await
+        .unwrap();
+    host.network_change().await;
+    let raw = host
+        .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+        .unwrap();
+    assert!(Invite::decode_with_options(&raw, true).is_ok());
+    host.close().await;
+}

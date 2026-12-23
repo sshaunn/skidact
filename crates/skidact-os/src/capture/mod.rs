@@ -38,6 +38,7 @@ pub struct DisplayInfo {
     pub width_px: u32,
     pub height_px: u32,
     pub scale_factor_milli: u32,
+    pub refresh_hz: Option<u32>,
     pub is_primary: bool,
 }
 
@@ -82,6 +83,7 @@ pub struct CaptureOptions {
     pub pixel_format: PixelFormat,
     pub color_space: ColorSpace,
     pub include_cursor: bool,
+    pub source_rect: Option<DisplayBounds>,
     pub max_width: u32,
     pub max_height: u32,
     pub max_bytes: usize,
@@ -94,6 +96,7 @@ impl Default for CaptureOptions {
             pixel_format: PixelFormat::Rgba8,
             color_space: ColorSpace::Srgb,
             include_cursor: false,
+            source_rect: None,
             max_width: DEFAULT_MAX_CAPTURE_WIDTH,
             max_height: DEFAULT_MAX_CAPTURE_HEIGHT,
             max_bytes: DEFAULT_MAX_CAPTURE_BYTES,
@@ -109,6 +112,7 @@ impl CaptureOptions {
             pixel_format: self.pixel_format,
             color_space: self.color_space,
             include_cursor: self.include_cursor,
+            source_rect: self.source_rect,
             max_width: self.max_width.clamp(1, 8192),
             max_height: self.max_height.clamp(1, 8192),
             max_bytes: self.max_bytes.clamp(4, 128 * 1024 * 1024),
@@ -125,6 +129,8 @@ pub struct RawFrame {
     pub bytes_per_row: u32,
     pub pixel_format: PixelFormat,
     pub color_space: ColorSpace,
+    pub content_rect_points: Option<DisplayBounds>,
+    pub scale_factor_milli: u32,
     pub data: Vec<u8>,
 }
 

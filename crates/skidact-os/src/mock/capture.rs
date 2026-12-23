@@ -40,6 +40,7 @@ impl MockCapture {
             width_px: 1920,
             height_px: 1080,
             scale_factor_milli: 1000,
+            refresh_hz: Some(60),
             is_primary: true,
         };
         Self {
@@ -113,25 +114,40 @@ impl ScreenCapture for MockCapture {
         }
 
         let opts = options.clamp();
-        let (raw_w, raw_h) = match target {
+        let (raw_w, raw_h, scale_factor_milli) = match target {
             CaptureTarget::Display(did) => g
                 .displays
                 .iter()
                 .find(|d| d.id == did)
-                .map(|d| (d.width_px, d.height_px))
+                .map(|d| (d.width_px, d.height_px, d.scale_factor_milli))
                 .ok_or_else(|| OsError::InvalidInput(format!("display {} not found", did.0)))?,
             CaptureTarget::Window { pid, os_window_id } => g
                 .windows
                 .get(&(pid, os_window_id))
                 .copied()
+                .map(|(w, h)| (w, h, 1000))
                 .ok_or(OsError::WindowNotFound)?,
         };
+        let (eff_w, eff_h, content_rect_points) = if let Some(src) = opts.source_rect {
+            (src.width.max(1), src.height.max(1), Some(src))
+        } else {
+            (
+                raw_w,
+                raw_h,
+                Some(DisplayBounds {
+                    x: 0,
+                    y: 0,
+                    width: raw_w,
+                    height: raw_h,
+                }),
+            )
+        };
 
-        let scale_w = (opts.max_width as f64) / (raw_w.max(1) as f64);
-        let scale_h = (opts.max_height as f64) / (raw_h.max(1) as f64);
+        let scale_w = (opts.max_width as f64) / (eff_w.max(1) as f64);
+        let scale_h = (opts.max_height as f64) / (eff_h.max(1) as f64);
         let k = scale_w.min(scale_h).min(1.0);
-        let width = ((raw_w.max(1) as f64) * k).round().max(1.0) as u32;
-        let height = ((raw_h.max(1) as f64) * k).round().max(1.0) as u32;
+        let width = ((eff_w.max(1) as f64) * k).round().max(1.0) as u32;
+        let height = ((eff_h.max(1) as f64) * k).round().max(1.0) as u32;
 
         let bytes_per_row = width
             .checked_mul(4)
@@ -152,6 +168,8 @@ impl ScreenCapture for MockCapture {
             bytes_per_row,
             pixel_format: opts.pixel_format,
             color_space: opts.color_space,
+            content_rect_points,
+            scale_factor_milli,
             data: vec![g.fill_byte; total_bytes],
         })
     }

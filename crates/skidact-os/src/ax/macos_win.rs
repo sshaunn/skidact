@@ -85,7 +85,7 @@ pub(crate) fn cg_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>
     Ok(out)
 }
 
-fn read_bounds(elem: &ax::UiElement) -> Option<WindowBounds> {
+pub(crate) fn read_bounds(elem: &ax::UiElement) -> Option<WindowBounds> {
     let pt = elem.pos().ok()?.cg_point()?;
     let sz = elem.size().ok()?.cg_size()?;
     if !pt.x.is_finite() || !pt.y.is_finite() || !sz.width.is_finite() || !sz.height.is_finite() {
@@ -107,12 +107,14 @@ fn bounds_match(a: WindowBounds, b: WindowBounds) -> bool {
         && (i64::from(a.height) - i64::from(b.height)).abs() <= TOL
 }
 
-fn select_matching_index(
+pub(crate) fn select_matching_index(
     target_title: &str,
     target_bounds: WindowBounds,
     candidates: &[(String, Option<WindowBounds>)],
 ) -> Result<usize, OsError> {
-    let mut matched = None;
+    let mut exact = None;
+    let mut by_bounds = None;
+    let mut bounds_count = 0usize;
     for (idx, (title, bounds)) in candidates.iter().enumerate() {
         let Some(b) = bounds else {
             continue;
@@ -120,15 +122,24 @@ fn select_matching_index(
         if !bounds_match(*b, target_bounds) {
             continue;
         }
-        if !target_title.is_empty() && title != target_title {
-            continue;
+        bounds_count += 1;
+        by_bounds = Some(idx);
+        if !target_title.is_empty() && title == target_title {
+            if exact.is_some() {
+                return Err(OsError::WindowNotFound);
+            }
+            exact = Some(idx);
         }
-        if matched.is_some() {
-            return Err(OsError::WindowNotFound);
-        }
-        matched = Some(idx);
     }
-    matched.ok_or(OsError::WindowNotFound)
+    if let Some(idx) = exact {
+        return Ok(idx);
+    }
+    if bounds_count == 1 {
+        if let Some(idx) = by_bounds {
+            return Ok(idx);
+        }
+    }
+    Err(OsError::WindowNotFound)
 }
 
 pub(crate) fn resolve_ax_window(window: WindowId) -> Result<arc::R<ax::UiElement>, OsError> {

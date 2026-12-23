@@ -127,7 +127,9 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
                 value: None,
                 actions: vec!["AXPress".to_string()],
                 children: Vec::new(),
+                ..AxNode::default()
             }],
+            ..AxNode::default()
         },
     );
     bench_loop(out, "mock_ax_snapshot_perform", 500, 20_000, |_| {

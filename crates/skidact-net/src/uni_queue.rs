@@ -82,15 +82,14 @@ impl UniQueue {
         }
         match self.backpressure {
             UniBackpressure::DropOldest { .. } => {
-                if g.max_seen
-                    .get(&frame.topic)
-                    .is_some_and(|&m| frame.seq <= m)
-                {
+                if g.max_seen.get(&frame.topic).is_some_and(|&m| {
+                    frame.seq == m || (frame.seq < m && g.buf.len() >= self.capacity)
+                }) {
                     self.inc_dropped();
                     return true;
                 }
                 if let Some(prev) = g.max_seen.get_mut(&frame.topic) {
-                    *prev = frame.seq;
+                    *prev = (*prev).max(frame.seq);
                 } else {
                     if g.max_seen.len() >= MAX_TRACKED_TOPICS {
                         if let Some(oldest) = g.topic_order.pop_front() {
@@ -119,6 +118,13 @@ impl UniQueue {
                 self.notify.notify_one();
                 true
             }
+        }
+    }
+
+    pub(crate) fn reset_seq_tracking(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.max_seen.clear();
+            g.topic_order.clear();
         }
     }
 
@@ -223,5 +229,18 @@ mod tests {
         assert!(g
             .as_ref()
             .is_some_and(|inner| inner.max_seen.len() <= MAX_TRACKED_TOPICS));
+    }
+
+    #[test]
+    fn drop_oldest_accepts_out_of_order_earlier_frame_when_capacity_allows() {
+        let q = Arc::new(UniQueue::new(UniBackpressure::DropOldest { capacity: 4 }));
+        let mut rx = UniReceiver {
+            queue: Arc::clone(&q),
+        };
+        assert!(q.push(mk_frame("v.frame", 2)));
+        assert!(q.push(mk_frame("v.frame", 1)));
+        assert_eq!(rx.dropped_count(), 0);
+        assert_eq!(rx.try_recv().map(|f| f.seq), Some(2));
+        assert_eq!(rx.try_recv().map(|f| f.seq), Some(1));
     }
 }

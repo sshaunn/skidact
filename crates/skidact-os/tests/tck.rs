@@ -148,6 +148,7 @@ fn tck_ax_untrusted_rejected_everywhere() {
             value: None,
             actions: vec![],
             children: vec![],
+            ..AxNode::default()
         },
     );
     mock.set_trusted(false);
@@ -177,6 +178,7 @@ fn tck_ax_list_windows_and_fault_injection() {
             value: None,
             actions: vec![],
             children: vec![],
+            ..AxNode::default()
         },
     );
     mock.add_window(
@@ -188,6 +190,7 @@ fn tck_ax_list_windows_and_fault_injection() {
             value: None,
             actions: vec![],
             children: vec![],
+            ..AxNode::default()
         },
     );
 
@@ -238,6 +241,7 @@ fn tck_ax_snapshot_bounds_clamping_and_truncation() {
                     value: None,
                     actions: vec!["AXPress".into()],
                     children: vec![],
+                    ..AxNode::default()
                 },
                 AxNode {
                     handle: String::new(),
@@ -246,8 +250,10 @@ fn tck_ax_snapshot_bounds_clamping_and_truncation() {
                     value: None,
                     actions: vec!["AXPress".into()],
                     children: vec![],
+                    ..AxNode::default()
                 },
             ],
+            ..AxNode::default()
         },
     );
 
@@ -374,6 +380,7 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
                     value: None,
                     actions: vec!["AXPress".into()],
                     children: vec![],
+                    ..AxNode::default()
                 },
                 AxNode {
                     handle: String::new(),
@@ -382,8 +389,10 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
                     value: Some("old".into()),
                     actions: vec![],
                     children: vec![],
+                    ..AxNode::default()
                 },
             ],
+            ..AxNode::default()
         },
     );
 
@@ -462,7 +471,9 @@ fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
                 value: None,
                 actions: vec!["AXPress".into()],
                 children: vec![],
+                ..AxNode::default()
             }],
+            ..AxNode::default()
         },
     );
     mock.add_window(
@@ -480,7 +491,9 @@ fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
                 value: None,
                 actions: vec!["AXPress".into()],
                 children: vec![],
+                ..AxNode::default()
             }],
+            ..AxNode::default()
         },
     );
 
@@ -761,6 +774,7 @@ mod capture_tck {
             max_height: 99_999,
             max_bytes: 1,
             timeout_ms: 1,
+            ..CaptureOptions::default()
         }
         .clamp();
         assert_eq!(clamped.max_width, 1);
@@ -937,5 +951,212 @@ mod clipboard_tck {
 
         let _ = cb.clear().expect("clear");
         assert_eq!(cb.read_text().expect("after clear"), None);
+    }
+}
+
+#[cfg(all(feature = "foreground-input", feature = "mock"))]
+mod m4_input_tck {
+    use skidact_core::clock::FakeClock;
+    use skidact_os::error::OsError;
+    use skidact_os::input::{
+        ForegroundFocusConsent, InputSession, KeyCode, MouseButton, ScrollUnit,
+    };
+    use skidact_os::mock::{MockInputBackend, RecordedInputEvent};
+    use std::sync::Arc;
+
+    #[test]
+    fn tck_m4_drag_watchdog_clicks_scroll_unit_type_text_and_cursor() {
+        let backend = MockInputBackend::new();
+        let clock = Arc::new(FakeClock::new(1000, 0));
+        let mut sess = InputSession::open(
+            backend.clone(),
+            Arc::clone(&clock),
+            ForegroundFocusConsent::acknowledge_focus_steal(),
+            500,
+        )
+        .unwrap();
+
+        sess.mouse_down_with_clicks(MouseButton::Left, 10.0, 20.0, 2)
+            .unwrap();
+        clock.advance_ms(400);
+        // Dragging refreshes watchdog deadline so sweep_stuck at 600ms does NOT release.
+        sess.mouse_move(50.0, 60.0).unwrap();
+        clock.advance_ms(200);
+        let (_, released) = sess.sweep_stuck();
+        assert!(released.is_empty());
+        assert_eq!(sess.held_button_count(), 1);
+        assert_eq!(sess.cursor_position().unwrap(), (50.0, 60.0));
+
+        sess.mouse_up(MouseButton::Left, 50.0, 60.0).unwrap();
+        sess.scroll_with_unit(1, -3, ScrollUnit::Line).unwrap();
+        sess.type_text("Hello 世界!").unwrap();
+        assert!(matches!(
+            sess.type_text("bad\0nul"),
+            Err(OsError::InvalidInput(_))
+        ));
+        sess.key_down(KeyCode::F5).unwrap();
+        sess.key_up(KeyCode::F5).unwrap();
+
+        let evs = backend.events();
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, RecordedInputEvent::MouseDown { click_count: 2, .. })));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            RecordedInputEvent::Scroll {
+                unit: ScrollUnit::Line,
+                ..
+            }
+        )));
+        assert!(evs.contains(&RecordedInputEvent::TypeText("Hello 世界!".into())));
+    }
+}
+
+#[cfg(all(feature = "ax", feature = "mock"))]
+mod m4_ax_tck {
+    use skidact_os::ax::{
+        sanitize_text, AxAction, AxBounds, AxFilter, AxNode, AxValue, BackgroundAx, WindowBounds,
+        WindowId, WindowInfo, MAX_HANDLES_PER_WINDOW,
+    };
+    use skidact_os::mock::MockOs;
+
+    #[test]
+    fn tck_m4_ax_metadata_subtree_filtered_actions_and_sanitize() {
+        let mock = MockOs::new();
+        let win = WindowInfo {
+            id: WindowId {
+                pid: 77,
+                os_window_id: 999,
+            },
+            title: "M4".into(),
+            app_name: "App".into(),
+            bounds: WindowBounds {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+        };
+        mock.add_window(
+            win.clone(),
+            AxNode {
+                role: "AXWindow".into(),
+                children: vec![
+                    AxNode {
+                        role: "AXGroup".into(),
+                        identifier: Some("grp.1".into()),
+                        children: vec![AxNode {
+                            role: "AXCheckBox".into(),
+                            title: Some("Enable".into()),
+                            typed_value: Some(AxValue::Bool(true)),
+                            enabled: Some(true),
+                            selected: Some(false),
+                            actions: vec!["AXPress".into()],
+                            ..AxNode::default()
+                        }],
+                        ..AxNode::default()
+                    },
+                    AxNode {
+                        role: "AXStaticText".into(),
+                        title: Some("sk-short".into()),
+                        ..AxNode::default()
+                    },
+                ],
+                ..AxNode::default()
+            },
+        );
+
+        assert_eq!(
+            AxBounds {
+                max_depth: 64,
+                ..AxBounds::default()
+            }
+            .clamp()
+            .max_depth,
+            32
+        );
+        let filtered = mock
+            .snapshot_filtered(
+                win.id,
+                AxBounds::default(),
+                &AxFilter {
+                    roles: vec!["AXCheckBox".into()],
+                    interactive_only: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered.root.children.len(), 1);
+        assert_eq!(
+            filtered.root.children[0].children[0].typed_value,
+            Some(AxValue::Bool(true))
+        );
+
+        let sub = mock
+            .snapshot_subtree(&filtered.root.children[0].handle, AxBounds::default())
+            .unwrap();
+        assert_eq!(sub.root.identifier.as_deref(), Some("grp.1"));
+        mock.perform(&sub.root.children[0].handle, AxAction::SetBool(false))
+            .unwrap();
+        mock.perform(&sub.root.children[0].handle, AxAction::ScrollToVisible)
+            .unwrap();
+
+        // >= 12-char secret tail redacts; short "sk-short" is preserved.
+        assert_eq!(sanitize_text("AXStaticText", "sk-short", 64), "sk-short");
+        assert_eq!(
+            sanitize_text("AXStaticText", "sk-1234567890ab", 64),
+            "[REDACTED]"
+        );
+        let _ = MAX_HANDLES_PER_WINDOW;
+    }
+}
+
+#[cfg(all(feature = "capture", feature = "clipboard", feature = "mock"))]
+mod m4_capture_clipboard_tck {
+    use skidact_os::capture::{CaptureOptions, CaptureTarget, DisplayBounds, ScreenCapture};
+    use skidact_os::clipboard::{Clipboard, ClipboardEntry};
+    use skidact_os::mock::{MockCapture, MockClipboard};
+
+    #[test]
+    fn tck_m4_capture_crop_and_clipboard_uti_and_incomplete_guard() {
+        let cap = MockCapture::new();
+        let d = &cap.list_displays().unwrap()[0];
+        assert_eq!(d.refresh_hz, Some(60));
+
+        let crop = DisplayBounds {
+            x: 10,
+            y: 20,
+            width: 320,
+            height: 240,
+        };
+        let frame = cap
+            .capture(
+                CaptureTarget::Display(d.id),
+                CaptureOptions {
+                    source_rect: Some(crop),
+                    ..CaptureOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(frame.width, 320);
+        assert_eq!(frame.height, 240);
+        assert_eq!(frame.content_rect_points, Some(crop));
+        assert_eq!(frame.scale_factor_milli, 1000);
+
+        let cb = MockClipboard::new();
+        let _ = cb
+            .write_entries(&[ClipboardEntry {
+                uti: "public.utf8-plain-text".into(),
+                data: b"uti-bytes".to_vec(),
+            }])
+            .unwrap();
+        assert_eq!(
+            cb.read_uti("public.utf8-plain-text").unwrap(),
+            Some(b"uti-bytes".to_vec())
+        );
+
+        cb.set_has_promise(true);
+        let incomplete = cb.snapshot(4096).unwrap();
+        assert!(!incomplete.complete);
+        assert!(!cb.restore_if_unchanged(&incomplete).unwrap());
     }
 }

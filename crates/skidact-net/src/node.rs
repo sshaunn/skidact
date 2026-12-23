@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaph
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::config::MAX_PEERS;
+use crate::node_access::{acquire_peer_guards, AcceptorCtx, AccessPolicy};
 use crate::{Invite, NetConfig, NetError, PeerAddr, PeerSession, TransportMode};
 
 const SKIDACT_ALPN: &[u8] = b"skidact/net/2";
@@ -40,96 +41,57 @@ pub(crate) fn sanitize_addr(addr: EndpointAddr) -> EndpointAddr {
     EndpointAddr::new(addr.id).with_addrs(clean)
 }
 
-pub(crate) struct PeerSlotGuard {
-    peer_id: NodeId,
-    counts: Arc<Mutex<HashMap<NodeId, usize>>>,
-}
-
-impl Drop for PeerSlotGuard {
-    fn drop(&mut self) {
-        if let Ok(mut g) = self.counts.lock() {
-            if let Some(c) = g.get_mut(&self.peer_id) {
-                *c = c.saturating_sub(1);
-                if *c == 0 {
-                    g.remove(&self.peer_id);
-                }
-            }
-        }
-    }
-}
-
-fn acquire_peer_guards(
-    peer_sem: &Arc<Semaphore>,
-    peer_counts: &Arc<Mutex<HashMap<NodeId, usize>>>,
-    max_per_peer: usize,
-    peer_id: NodeId,
-) -> Result<(PeerSlotGuard, OwnedSemaphorePermit), NetError> {
-    // Acquire semaphore permit first so any failure cannot leak or deadlock peer_counts.
-    let permit = Arc::clone(peer_sem)
-        .try_acquire_owned()
-        .map_err(|_| NetError::CapacityExceeded)?;
-    let mut g = peer_counts.lock().map_err(|_| NetError::CapacityExceeded)?;
-    let cur = g.get(&peer_id).copied().unwrap_or(0);
-    if cur >= max_per_peer.max(1) {
-        return Err(NetError::CapacityExceeded);
-    }
-    g.insert(peer_id, cur + 1);
-    drop(g);
-    let slot = PeerSlotGuard {
-        peer_id,
-        counts: Arc::clone(peer_counts),
-    };
-    Ok((slot, permit))
-}
-
-async fn process_incoming(
-    incoming: Incoming,
-    revocations: Arc<RevocationSet>,
-    peer_sem: Arc<Semaphore>,
-    peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
-    cfg: NetConfig,
-    accept_tx: mpsc::Sender<Result<PeerSession, NetError>>,
-    _hs_permit: OwnedSemaphorePermit,
-) {
-    let conn: Connection = match tokio::time::timeout(cfg.io_timeout, incoming).await {
+async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: OwnedSemaphorePermit) {
+    let conn: Connection = match tokio::time::timeout(ctx.cfg.io_timeout, incoming).await {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => {
-            let _ = accept_tx
+            let _ = ctx
+                .accept_tx
                 .send(Err(NetError::Transport(e.to_string())))
                 .await;
             return;
         }
         Err(_) => {
-            let _ = accept_tx.send(Err(NetError::Timeout)).await;
+            let _ = ctx.accept_tx.send(Err(NetError::Timeout)).await;
             return;
         }
     };
     let peer_id = NodeId(*conn.remote_id().as_bytes());
-    if !cfg.allow_peers.contains(&peer_id) {
+    if !ctx.access.is_peer_allowed(&peer_id) {
         conn.close(403u32.into(), b"unauthorized");
-        let _ = accept_tx.send(Err(NetError::UnauthorizedPeer)).await;
+        let _ = ctx.accept_tx.send(Err(NetError::UnauthorizedPeer)).await;
         return;
     }
-    let (slot, permit) =
-        match acquire_peer_guards(&peer_sem, &peer_counts, cfg.max_per_peer, peer_id) {
-            Ok(v) => v,
-            Err(e) => {
-                conn.close(503u32.into(), b"capacity");
-                let _ = accept_tx.send(Err(e)).await;
-                return;
-            }
-        };
-    let res = PeerSession::start_host(revocations, cfg, peer_id, conn, permit, slot).await;
-    let _ = accept_tx.send(res).await;
+    let (slot, permit) = match acquire_peer_guards(
+        &ctx.peer_sem,
+        &ctx.peer_counts,
+        ctx.cfg.max_per_peer,
+        peer_id,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            conn.close(503u32.into(), b"capacity");
+            let _ = ctx.accept_tx.send(Err(e)).await;
+            return;
+        }
+    };
+    let issuers = ctx.access.issuers();
+    let res = PeerSession::start_host(
+        ctx.revocations,
+        ctx.cfg,
+        &issuers,
+        peer_id,
+        conn,
+        permit,
+        slot,
+    )
+    .await;
+    let _ = ctx.accept_tx.send(res).await;
 }
 
 async fn run_acceptor(
     endpoint: Endpoint,
-    revocations: Arc<RevocationSet>,
-    peer_sem: Arc<Semaphore>,
-    peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
-    cfg: NetConfig,
-    accept_tx: mpsc::Sender<Result<PeerSession, NetError>>,
+    ctx: AcceptorCtx,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let hs_sem = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
@@ -145,15 +107,7 @@ async fn run_acceptor(
             maybe_inc = endpoint.accept() => {
                 let Some(incoming) = maybe_inc else { break; };
                 if let Ok(hs_permit) = Arc::clone(&hs_sem).try_acquire_owned() {
-                    in_flight.spawn(process_incoming(
-                        incoming,
-                        Arc::clone(&revocations),
-                        Arc::clone(&peer_sem),
-                        Arc::clone(&peer_counts),
-                        cfg.clone(),
-                        accept_tx.clone(),
-                        hs_permit,
-                    ));
+                    in_flight.spawn(process_incoming(incoming, ctx.clone(), hs_permit));
                 }
             }
         }
@@ -166,6 +120,7 @@ async fn run_acceptor(
 pub struct NetNode {
     endpoint: Endpoint,
     revocations: Arc<RevocationSet>,
+    access: AccessPolicy,
     peer_sem: Arc<Semaphore>,
     peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
     accept_rx: AsyncMutex<mpsc::Receiver<Result<PeerSession, NetError>>>,
@@ -215,22 +170,27 @@ impl NetNode {
             .bind()
             .await
             .map_err(|e| NetError::Transport(e.to_string()))?;
+        let access = AccessPolicy::from_config(&cfg);
         let peer_sem = Arc::new(Semaphore::new(max_peers));
         let peer_counts = Arc::new(Mutex::new(HashMap::new()));
         let (accept_tx, accept_rx) = mpsc::channel(MAX_PENDING_HANDSHAKES);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let accept_task = tokio::spawn(run_acceptor(
             endpoint.clone(),
-            Arc::clone(&revocations),
-            Arc::clone(&peer_sem),
-            Arc::clone(&peer_counts),
-            cfg.clone(),
-            accept_tx,
+            AcceptorCtx {
+                revocations: Arc::clone(&revocations),
+                access: access.clone(),
+                peer_sem: Arc::clone(&peer_sem),
+                peer_counts: Arc::clone(&peer_counts),
+                cfg: cfg.clone(),
+                accept_tx,
+            },
             shutdown_rx,
         ));
         Ok(Self {
             endpoint,
             revocations,
+            access,
             peer_sem,
             peer_counts,
             accept_rx: AsyncMutex::new(accept_rx),
@@ -238,6 +198,27 @@ impl NetNode {
             accept_task: Some(accept_task),
             cfg,
         })
+    }
+
+    pub fn allow_peer(&self, peer_id: NodeId) {
+        self.access.allow_peer(peer_id);
+    }
+
+    pub fn revoke_peer(&self, peer_id: &NodeId) {
+        self.access.revoke_peer(peer_id);
+    }
+
+    pub fn add_ticket_issuer(&self, issuer: [u8; 32]) {
+        self.access.add_issuer(issuer);
+    }
+
+    pub fn remove_ticket_issuer(&self, issuer: &[u8; 32]) {
+        self.access.remove_issuer(issuer);
+    }
+
+    /// Signals the underlying QUIC endpoint that the host's network interfaces changed.
+    pub async fn network_change(&self) {
+        self.endpoint.network_change().await;
     }
 
     pub fn node_id(&self) -> NodeId {
@@ -297,7 +278,7 @@ impl NetNode {
             PeerAddr(self.invite_addr(!self.cfg.relay_urls.is_empty())),
             ticket,
         )
-        .encode()
+        .encode_with_options(self.cfg.allow_private_relays)
     }
 
     pub async fn wait_online(&self, wait: Duration) -> Result<(), NetError> {
@@ -313,7 +294,7 @@ impl NetNode {
         local_ticket: Vec<u8>,
     ) -> Result<PeerSession, NetError> {
         let peer_id = addr.node_id();
-        if !self.cfg.allow_peers.contains(&peer_id) {
+        if !self.access.is_peer_allowed(&peer_id) {
             return Err(NetError::UnauthorizedPeer);
         }
         let (slot, permit) = acquire_peer_guards(

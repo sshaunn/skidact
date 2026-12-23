@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_keys;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -75,9 +77,42 @@ pub enum KeyCode {
     Up,
     Down,
     Shift,
+    RightShift,
     Control,
+    RightControl,
     Alt,
+    RightAlt,
     Meta,
+    RightMeta,
+    CapsLock,
+    ForwardDelete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Minus,
+    Equal,
+    LeftBracket,
+    RightBracket,
+    Backslash,
+    Semicolon,
+    Quote,
+    Comma,
+    Period,
+    Slash,
+    Grave,
     Raw(u16),
 }
 
@@ -87,6 +122,17 @@ pub enum MouseButton {
     Left,
     Right,
     Middle,
+    Back,
+    Forward,
+    Other(u32),
+}
+
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum ScrollUnit {
+    #[default]
+    Pixel,
+    Line,
 }
 
 pub trait ForegroundInputBackend: Send + Sync {
@@ -95,8 +141,24 @@ pub trait ForegroundInputBackend: Send + Sync {
     fn key_up(&self, key: KeyCode) -> Result<(), OsError>;
     fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError>;
     fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError>;
+    fn mouse_down_with_clicks(
+        &self,
+        button: MouseButton,
+        x: f64,
+        y: f64,
+        click_count: u32,
+    ) -> Result<(), OsError> {
+        let _ = click_count;
+        self.mouse_down(button, x, y)
+    }
     fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError>;
     fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError>;
+    fn scroll_with_unit(&self, dx: i32, dy: i32, unit: ScrollUnit) -> Result<(), OsError> {
+        let _ = unit;
+        self.scroll(dx, dy)
+    }
+    fn type_text(&self, text: &str) -> Result<(), OsError>;
+    fn cursor_position(&self) -> Result<(f64, f64), OsError>;
 }
 
 fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
@@ -180,12 +242,29 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         validate_coords(x, y)?;
         self.backend.mouse_move(x, y)?;
         self.last_pos = (x, y);
+        if !self.held_buttons.is_empty() {
+            let now = self.clock.now_ms();
+            for ts in self.held_buttons.values_mut() {
+                *ts = now;
+            }
+        }
         Ok(())
     }
 
     pub fn mouse_down(&mut self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
+        self.mouse_down_with_clicks(button, x, y, 1)
+    }
+
+    pub fn mouse_down_with_clicks(
+        &mut self,
+        button: MouseButton,
+        x: f64,
+        y: f64,
+        click_count: u32,
+    ) -> Result<(), OsError> {
         validate_coords(x, y)?;
-        self.backend.mouse_down(button, x, y)?;
+        self.backend
+            .mouse_down_with_clicks(button, x, y, click_count.max(1))?;
         self.last_pos = (x, y);
         self.held_buttons
             .entry(button)
@@ -203,6 +282,18 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
 
     pub fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), OsError> {
         self.backend.scroll(dx, dy)
+    }
+
+    pub fn scroll_with_unit(&mut self, dx: i32, dy: i32, unit: ScrollUnit) -> Result<(), OsError> {
+        self.backend.scroll_with_unit(dx, dy, unit)
+    }
+
+    pub fn type_text(&mut self, text: &str) -> Result<(), OsError> {
+        self.backend.type_text(text)
+    }
+
+    pub fn cursor_position(&self) -> Result<(f64, f64), OsError> {
+        self.backend.cursor_position()
     }
 
     pub fn held_key_count(&self) -> usize {

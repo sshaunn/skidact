@@ -907,5 +907,34 @@ mod clipboard_e2e {
 
         let _ = cb.clear().expect("clear");
         assert_eq!(cb.read_text().expect("read after clear"), None);
+
+        let _ = cb
+            .write_entries(&[skidact_os::clipboard::ClipboardEntry {
+                uti: "public.utf8-plain-text".into(),
+                data: b"m4-uti-entry".to_vec(),
+            }])
+            .expect("write_entries");
+        assert_eq!(
+            cb.read_uti("public.utf8-plain-text").expect("read_uti"),
+            Some(b"m4-uti-entry".to_vec())
+        );
+        let incomplete = cb.snapshot(2).expect("truncated snapshot");
+        assert!(!incomplete.complete);
+        assert!(!cb
+            .restore_if_unchanged(&incomplete)
+            .expect("incomplete restore returns false"));
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "foreground-input"))]
+mod m4_live_input_tests {
+    use skidact_os::input::{ForegroundFocusConsent, ForegroundInputBackend, MacOsInputBackend};
+
+    #[test]
+    fn live_macos_cursor_position_reads_without_posting() {
+        let consent = ForegroundFocusConsent::acknowledge_focus_steal();
+        let backend = MacOsInputBackend::new(&consent);
+        let (x, y) = backend.cursor_position().expect("cursor_position");
+        assert!(x.is_finite() && y.is_finite());
     }
 }

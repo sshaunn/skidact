@@ -49,6 +49,9 @@ pub struct TransportStats {
     pub lost_bytes: u64,
     pub sent_bytes: u64,
     pub congestion_events: u64,
+    pub bandwidth_estimate: Option<u64>,
+    pub lost_packets: u64,
+    pub sent_packets: u64,
 }
 
 struct ResetOnDrop(Option<SendStream>);
@@ -94,6 +97,7 @@ async fn send_uni_with_permits(
     st: Arc<SessionState>,
     topic: &str,
     payload: &[u8],
+    priority: i32,
     _stream_permit: OwnedSemaphorePermit,
     _bytes_permit: OwnedSemaphorePermit,
 ) -> Result<(), UniSendError> {
@@ -105,7 +109,7 @@ async fn send_uni_with_permits(
         Ok(Err(e)) => return Err(map_conn_err(e)),
         Err(_) => return Err(UniSendError::Timeout),
     };
-    let _ = send.set_priority(UNI_PRIORITY);
+    let _ = send.set_priority(priority);
     let mut guard = ResetOnDrop(Some(send));
     let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
     let Some(send_ref) = guard.0.as_mut() else {
@@ -134,6 +138,17 @@ async fn send_uni_with_permits(
 impl PeerSession {
     /// Sends one unidirectional frame with bounded stream and byte-budget backpressure.
     pub async fn send_uni(&self, topic: &str, payload: Vec<u8>) -> Result<(), UniSendError> {
+        self.send_uni_with_priority(topic, payload, UNI_PRIORITY)
+            .await
+    }
+
+    /// Sends one unidirectional frame with an explicit QUIC stream priority.
+    pub async fn send_uni_with_priority(
+        &self,
+        topic: &str,
+        payload: Vec<u8>,
+        priority: i32,
+    ) -> Result<(), UniSendError> {
         let budget = validate_send_args(&self.state, topic, &payload)?;
         let st = Arc::clone(&self.state);
         let mut closed_rx = st.closed_rx.clone();
@@ -152,7 +167,7 @@ impl PeerSession {
         })
         .await
         .map_err(|_| UniSendError::Timeout)??;
-        send_uni_with_permits(st, topic, &payload, sp, bp).await
+        send_uni_with_permits(st, topic, &payload, priority, sp, bp).await
     }
 
     /// Non-blocking unidirectional frame send; returns `Saturated` immediately if budget is full.
@@ -171,7 +186,7 @@ impl PeerSession {
         let st = Arc::clone(&self.state);
         let topic_owned = topic.to_owned();
         tokio::spawn(async move {
-            let _ = send_uni_with_permits(st, &topic_owned, &payload, sp, bp).await;
+            let _ = send_uni_with_permits(st, &topic_owned, &payload, UNI_PRIORITY, sp, bp).await;
         });
         Ok(())
     }
@@ -230,6 +245,9 @@ impl PeerSession {
             lost_bytes: ps.lost_bytes,
             sent_bytes: ps.sent_bytes,
             congestion_events: ps.congestion_events,
+            bandwidth_estimate: ps.bandwidth_estimate,
+            lost_packets: ps.lost_packets,
+            sent_packets: ps.sent_packets,
         })
     }
 }
@@ -291,7 +309,9 @@ async fn handle_uni_stream(
             Err(_) => return drop(recv.stop(400u32.into())),
         };
         if let Some(ref vt) = st.peer_vt {
-            if now_unix_s().max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
+            if now_unix_s().max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s()
+                || st.revocations.is_revoked(&vt.ticket_id())
+            {
                 st.conn.close(401u32.into(), b"expired");
                 return;
             }

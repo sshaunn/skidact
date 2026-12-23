@@ -3,18 +3,21 @@
 
 mod codec;
 mod config;
+mod datagram;
 mod handshake;
 mod invite;
 mod link;
 mod node;
+mod node_access;
 mod rpc;
 mod uni;
 mod uni_codec;
 mod uni_queue;
 
 pub use config::{DisconnectReason, NetConfig, NetError, TransportMode};
+pub use datagram::{DatagramFrame, DatagramReceiver};
 pub use invite::{Invite, PeerAddr};
-pub use link::PeerLink;
+pub use link::{LinkState, PeerLink};
 pub use node::NetNode;
 pub use rpc::{PeerSession, RpcCallError};
 pub use uni::{TransportStats, UniBackpressure, UniFrame, UniReceiver, UniSendError};

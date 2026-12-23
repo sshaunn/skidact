@@ -161,7 +161,7 @@ fn ticket_verify_burn_and_replay_rejection() {
         1000,
         1200,
         0,
-        vec!["mcp".into()],
+        vec!["a.deadbeef".into()],
     )
     .unwrap();
     assert_eq!(
@@ -431,4 +431,81 @@ fn wal_skew_retention_online_compaction_and_large_expired_history() {
     let rev_large = RevocationSet::with_wal_at(&wal_large, base_now).unwrap();
     assert!(!rev_large.is_revoked(&[0u8; 16]));
     assert_eq!(fs::metadata(&wal_large).unwrap().len(), 0);
+}
+
+#[test]
+fn revocation_with_capacity_and_explicit_revoke() {
+    let rev = RevocationSet::with_capacity(2);
+    let id1 = [1u8; 16];
+    let id2 = [2u8; 16];
+    let id3 = [3u8; 16];
+
+    rev.revoke(id1, 1000, 900).unwrap();
+    assert!(rev.is_revoked(&id1));
+    // Idempotent re-revoke succeeds even when another slot remains.
+    rev.revoke(id1, 1000, 900).unwrap();
+
+    rev.revoke(id2, 1000, 900).unwrap();
+    assert!(rev.is_revoked(&id2));
+
+    // At capacity: third active revocation fails closed.
+    assert_eq!(rev.revoke(id3, 1000, 900), Err(AuthError::RevocationFull));
+
+    // Advancing past expiration prunes old entries and frees capacity.
+    rev.revoke(id3, 1500, 1001).unwrap();
+    assert!(!rev.is_revoked(&id1));
+    assert!(rev.is_revoked(&id3));
+
+    // Verify a ticket signed for an explicit revoked id is rejected.
+    let issuer = NodeKeypair::generate();
+    let subject = NodeKeypair::generate();
+    let tik = UnverifiedTicket::issue(
+        &issuer,
+        subject.id().0,
+        id3,
+        1000,
+        1500,
+        0,
+        vec!["a.deadbeef".into()],
+    )
+    .unwrap();
+    assert_eq!(
+        UnverifiedTicket::decode(&tik)
+            .unwrap()
+            .verify(&issuer.id().0, &subject.id().0, 1100, false, &rev, false)
+            .unwrap_err(),
+        AuthError::RevokedOrReplayed
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn revocation_wal_capacity_enforced_and_persists() {
+    let tmp = TempDir::new("rev_cap");
+    let wal_path = tmp.path().join("cap.wal");
+    let id1 = [10u8; 16];
+    let id2 = [11u8; 16];
+    let id3 = [12u8; 16];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    {
+        let rev = RevocationSet::with_wal_capacity(&wal_path, 2).unwrap();
+        rev.revoke(id1, now + 100, now).unwrap();
+        rev.revoke(id2, now + 100, now).unwrap();
+        assert_eq!(
+            rev.revoke(id3, now + 100, now),
+            Err(AuthError::RevocationFull)
+        );
+    }
+
+    let reloaded = RevocationSet::with_wal_capacity(&wal_path, 2).unwrap();
+    assert!(reloaded.is_revoked(&id1));
+    assert!(reloaded.is_revoked(&id2));
+    assert_eq!(
+        RevocationSet::with_wal_capacity(&wal_path, 1).unwrap_err(),
+        AuthError::RevocationFull
+    );
 }

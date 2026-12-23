@@ -66,11 +66,11 @@ fn match_secret_prefix(rest: &str, prev_is_alnum: bool) -> Option<usize> {
         }
     }
 
-    for prefix in ["sk-", "ghp_", "AKIA"] {
+    for prefix in ["sk-", "ghp_", "AKIA", "xoxb-", "xoxp-", "glpat-"] {
         if rest.starts_with(prefix) {
             let after = rest.get(prefix.len()..)?;
             let tail_len = after.bytes().take_while(|b| is_token_char(*b)).count();
-            if tail_len > 0 {
+            if tail_len >= 12 {
                 return Some(prefix.len() + tail_len);
             }
         }
