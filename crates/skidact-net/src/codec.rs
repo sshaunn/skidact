@@ -1,4 +1,6 @@
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{
+    ApplicationClose, Connection, ConnectionError, RecvStream, SendStream, VarInt,
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{watch, OwnedSemaphorePermit};
 use tokio::time::timeout;
@@ -6,12 +8,22 @@ use tokio::time::timeout;
 use crate::config::MAX_RPC_BYTES;
 use crate::node::PeerSlotGuard;
 use crate::DisconnectReason;
-use skidact_core::auth::validate_topic_name;
+use skidact_core::auth::{validate_topic_name, MAX_TOPIC_LEN};
+
+const READ_CHUNK_BYTES: usize = 8192;
 
 pub(crate) fn now_unix_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+fn is_expired_close(err: &ConnectionError) -> bool {
+    matches!(
+        err,
+        ConnectionError::ApplicationClosed(ApplicationClose { error_code, .. })
+            if *error_code == VarInt::from_u32(401)
+    )
 }
 
 /// Zero-poll session lifecycle task: waits on `shutdown_rx`, `conn.closed()`, and single TTL timer.
@@ -30,11 +42,13 @@ pub(crate) async fn watch_session_ttl(
                 biased;
                 _ = shutdown_rx.changed() => DisconnectReason::Closed,
                 why = timeout(rem, conn.closed()) => {
-                    if why.is_err() {
-                        conn.close(401u32.into(), b"expired");
-                        DisconnectReason::Expired
-                    } else {
-                        DisconnectReason::Closed
+                    match why {
+                        Err(_) => {
+                            conn.close(401u32.into(), b"expired");
+                            DisconnectReason::Expired
+                        }
+                        Ok(err) if is_expired_close(&err) => DisconnectReason::Expired,
+                        Ok(_) => DisconnectReason::Closed,
                     }
                 }
             }
@@ -42,7 +56,13 @@ pub(crate) async fn watch_session_ttl(
         None => tokio::select! {
             biased;
             _ = shutdown_rx.changed() => DisconnectReason::Closed,
-            _ = conn.closed() => DisconnectReason::Closed,
+            err = conn.closed() => {
+                if is_expired_close(&err) {
+                    DisconnectReason::Expired
+                } else {
+                    DisconnectReason::Closed
+                }
+            }
         },
     };
     let _ = closed_tx.send(Some(reason));
@@ -51,6 +71,22 @@ pub(crate) async fn watch_session_ttl(
 pub(crate) fn abort_stream(send: &mut SendStream, recv: &mut RecvStream) {
     let _ = send.reset(408u32.into());
     let _ = recv.stop(408u32.into());
+}
+
+async fn read_bounded_payload(recv: &mut RecvStream, plen: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(plen.min(4096));
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    let mut remaining = plen;
+    while remaining > 0 {
+        let want = remaining.min(READ_CHUNK_BYTES);
+        let slice = chunk
+            .get_mut(..want)
+            .ok_or_else(|| "chunk bounds".to_string())?;
+        recv.read_exact(slice).await.map_err(|e| e.to_string())?;
+        out.extend_from_slice(slice);
+        remaining -= want;
+    }
+    Ok(out)
 }
 
 pub(crate) async fn write_request(
@@ -75,7 +111,7 @@ pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, Vec<u
         .await
         .map_err(|e| e.to_string())?;
     let slen = u16::from_le_bytes(slen_b) as usize;
-    if slen == 0 || slen > 68 {
+    if slen == 0 || slen > MAX_TOPIC_LEN {
         return Err("invalid service length".into());
     }
     let mut sbuf = vec![0u8; slen];
@@ -94,10 +130,7 @@ pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, Vec<u
     if plen > MAX_RPC_BYTES {
         return Err("request payload too large".into());
     }
-    let mut pbuf = vec![0u8; plen];
-    recv.read_exact(&mut pbuf)
-        .await
-        .map_err(|e| e.to_string())?;
+    let pbuf = read_bounded_payload(recv, plen).await?;
     Ok((svc, pbuf))
 }
 
@@ -106,6 +139,9 @@ pub(crate) async fn write_response(
     status: u8,
     payload: &[u8],
 ) -> Result<(), String> {
+    if payload.len() > MAX_RPC_BYTES {
+        return Err("response payload too large".into());
+    }
     let mut hdr = [0u8; 5];
     hdr[0] = status;
     hdr[1..5].copy_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -123,9 +159,6 @@ pub(crate) async fn read_response(recv: &mut RecvStream) -> Result<(u8, Vec<u8>)
     if plen > MAX_RPC_BYTES {
         return Err("response payload too large".into());
     }
-    let mut pbuf = vec![0u8; plen];
-    recv.read_exact(&mut pbuf)
-        .await
-        .map_err(|e| e.to_string())?;
+    let pbuf = read_bounded_payload(recv, plen).await?;
     Ok((status, pbuf))
 }

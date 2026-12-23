@@ -85,6 +85,52 @@ pub(crate) fn cg_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>
     Ok(out)
 }
 
+fn read_bounds(elem: &ax::UiElement) -> Option<WindowBounds> {
+    let pt = elem.pos().ok()?.cg_point()?;
+    let sz = elem.size().ok()?.cg_size()?;
+    if !pt.x.is_finite() || !pt.y.is_finite() || !sz.width.is_finite() || !sz.height.is_finite() {
+        return None;
+    }
+    Some(WindowBounds {
+        x: pt.x.round() as i32,
+        y: pt.y.round() as i32,
+        width: sz.width.max(0.0).round() as u32,
+        height: sz.height.max(0.0).round() as u32,
+    })
+}
+
+fn bounds_match(a: WindowBounds, b: WindowBounds) -> bool {
+    const TOL: i64 = 2;
+    (i64::from(a.x) - i64::from(b.x)).abs() <= TOL
+        && (i64::from(a.y) - i64::from(b.y)).abs() <= TOL
+        && (i64::from(a.width) - i64::from(b.width)).abs() <= TOL
+        && (i64::from(a.height) - i64::from(b.height)).abs() <= TOL
+}
+
+fn select_matching_index(
+    target_title: &str,
+    target_bounds: WindowBounds,
+    candidates: &[(String, Option<WindowBounds>)],
+) -> Result<usize, OsError> {
+    let mut matched = None;
+    for (idx, (title, bounds)) in candidates.iter().enumerate() {
+        let Some(b) = bounds else {
+            continue;
+        };
+        if !bounds_match(*b, target_bounds) {
+            continue;
+        }
+        if !target_title.is_empty() && title != target_title {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(OsError::WindowNotFound);
+        }
+        matched = Some(idx);
+    }
+    matched.ok_or(OsError::WindowNotFound)
+}
+
 pub(crate) fn resolve_ax_window(window: WindowId) -> Result<arc::R<ax::UiElement>, OsError> {
     let candidates = cg_list_windows(Some(window.pid))?;
     let target = candidates
@@ -99,27 +145,30 @@ pub(crate) fn resolve_ax_window(window: WindowId) -> Result<arc::R<ax::UiElement
 
     let children = app.children().map_err(|_| OsError::WindowNotFound)?;
     let mut ax_windows = Vec::new();
+    let mut meta = Vec::new();
     for ch in children.iter() {
         if read_role(ch) == "AXWindow" {
             let title = read_str_attr(ch, ax::attr::title()).unwrap_or_default();
-            ax_windows.push((ch.retained(), title));
+            let bounds = read_bounds(ch);
+            ax_windows.push(ch.retained());
+            meta.push((title, bounds));
         }
     }
-    if !target.title.is_empty() {
-        if let Some((win, _)) = ax_windows.iter().find(|(_, t)| t == &target.title) {
-            return Ok(win.retained());
-        }
-    }
+    let idx = select_matching_index(&target.title, target.bounds, &meta)?;
     ax_windows
         .into_iter()
-        .next()
-        .map(|(win, _)| win)
+        .nth(idx)
         .ok_or(OsError::WindowNotFound)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cg_list_windows, dict_bounds, dict_i32, dict_string, dict_u64};
+    use super::{
+        bounds_match, cg_list_windows, dict_bounds, dict_i32, dict_string, dict_u64,
+        select_matching_index,
+    };
+    use crate::ax::WindowBounds;
+    use crate::error::OsError;
     use cidre::{cf, cg};
 
     #[test]
@@ -138,5 +187,73 @@ mod tests {
         assert_eq!(dict_string(&empty, cg::window_keys::name()), "");
         let b = dict_bounds(&empty);
         assert_eq!((b.x, b.y, b.width, b.height), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn select_matching_index_fails_closed_on_unmatched_or_ambiguous() {
+        let target_bounds = WindowBounds {
+            x: 100,
+            y: 200,
+            width: 800,
+            height: 600,
+        };
+        assert!(bounds_match(
+            target_bounds,
+            WindowBounds {
+                x: 102,
+                y: 198,
+                width: 799,
+                height: 602,
+            }
+        ));
+        assert!(!bounds_match(
+            target_bounds,
+            WindowBounds {
+                x: 103,
+                y: 200,
+                width: 800,
+                height: 600,
+            }
+        ));
+
+        let candidates = vec![
+            ("Other".to_string(), Some(target_bounds)),
+            (
+                "Target".to_string(),
+                Some(WindowBounds {
+                    x: 101,
+                    y: 201,
+                    width: 800,
+                    height: 600,
+                }),
+            ),
+        ];
+        assert_eq!(
+            select_matching_index("Target", target_bounds, &candidates),
+            Ok(1)
+        );
+        assert_eq!(
+            select_matching_index("Missing", target_bounds, &candidates),
+            Err(OsError::WindowNotFound)
+        );
+
+        let ambiguous = vec![
+            ("Same".to_string(), Some(target_bounds)),
+            ("Same".to_string(), Some(target_bounds)),
+        ];
+        assert_eq!(
+            select_matching_index("Same", target_bounds, &ambiguous),
+            Err(OsError::WindowNotFound)
+        );
+        assert_eq!(
+            select_matching_index("", target_bounds, &ambiguous),
+            Err(OsError::WindowNotFound)
+        );
+
+        let no_bounds = vec![("Target".to_string(), None)];
+        assert_eq!(
+            select_matching_index("Target", target_bounds, &no_bounds),
+            Err(OsError::WindowNotFound)
+        );
     }
 }

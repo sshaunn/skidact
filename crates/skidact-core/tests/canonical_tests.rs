@@ -111,4 +111,57 @@ fn schema_hash_and_action_digest_are_deterministic() {
     let topic = action_topic(&d1);
     assert!(topic.starts_with("a."));
     assert_eq!(topic.len(), 2 + 64);
+
+    // P1 #13: length-prefixing prevents concatenation collisions ("ab","c") vs ("a","bc")
+    assert_ne!(
+        action_digest(&peer, "tool", &h1, "ab", "c"),
+        action_digest(&peer, "tool", &h1, "a", "bc")
+    );
+    assert_ne!(
+        action_digest(&peer, "ab", &h1, "c", "id"),
+        action_digest(&peer, "a", &h1, "bc", "id")
+    );
+}
+
+#[test]
+fn large_cjk_neg_zero_and_empty_depth_alignment() {
+    // P0 #1: 256 KiB CJK string parses cleanly in O(n) without scanning to EOF per char
+    let cjk = "汉字".repeat(43_691); // ~262 KiB UTF-8
+    assert!(cjk.len() >= 256 * 1024);
+    let raw = format!(r#"{{"text":"{cjk}"}}"#);
+    let parsed = parse_strict_json(&raw).unwrap();
+    let canon = canonicalize_json(&parsed).unwrap();
+    assert_eq!(canon, format!(r#"{{"text":"{cjk}"}}"#));
+
+    // P1 #17: -0.0 normalizes to 0 ("0")
+    let neg_zero = parse_strict_json("-0.0").unwrap();
+    assert_eq!(canonicalize_json(&neg_zero).unwrap(), "0");
+    assert_eq!(canonicalize_json(&json!(-0.0)).unwrap(), "0");
+
+    // P1 #17: empty array depth alignment at MAX_JSON_DEPTH vs MAX_JSON_DEPTH + 1
+    let exact_empty = format!(
+        "{}{}",
+        "[".repeat(MAX_JSON_DEPTH),
+        "]".repeat(MAX_JSON_DEPTH)
+    );
+    let parsed_exact = parse_strict_json(&exact_empty).unwrap();
+    assert!(canonicalize_json(&parsed_exact).is_ok());
+
+    let too_deep_empty = format!(
+        "{}{}",
+        "[".repeat(MAX_JSON_DEPTH + 1),
+        "]".repeat(MAX_JSON_DEPTH + 1)
+    );
+    assert_eq!(
+        parse_strict_json(&too_deep_empty),
+        Err(StrictJsonError::DepthExceeded)
+    );
+    let mut val_deep_empty = json!([]);
+    for _ in 0..MAX_JSON_DEPTH {
+        val_deep_empty = json!([val_deep_empty]);
+    }
+    assert_eq!(
+        canonicalize_json(&val_deep_empty),
+        Err(StrictJsonError::DepthExceeded)
+    );
 }

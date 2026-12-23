@@ -10,15 +10,18 @@ CARGO := PATH="$(HOME)/.cargo/bin:$(PATH)" cargo
 
 dev:
 	$(CARGO) fmt --all -- --check
+	$(CARGO) fmt --manifest-path adapters/skidact-mcp/Cargo.toml -- --check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 	$(CARGO) clippy --workspace --all-features --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features doctor --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features ax --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features mock --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features foreground-input --all-targets -- -D warnings
 	$(CARGO) clippy --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets -- -D warnings
 
 verify-fast: dev
+	$(CARGO) test --workspace
 	$(CARGO) test --workspace --all-features
 	$(CARGO) test --workspace --doc
 	$(CARGO) test --manifest-path adapters/skidact-mcp/Cargo.toml

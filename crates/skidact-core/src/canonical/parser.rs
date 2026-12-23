@@ -1,0 +1,268 @@
+use serde_json::{Map, Number, Value};
+
+use super::{StrictJsonError, MAX_JSON_DEPTH, MAX_SAFE_INT};
+
+fn err(msg: &str) -> StrictJsonError {
+    StrictJsonError::InvalidJson(msg.into())
+}
+
+pub(super) struct Parser<'a> {
+    raw: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    pub(super) fn new(raw: &'a str) -> Self {
+        Self {
+            raw,
+            bytes: raw.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    pub(super) fn is_eof(&self) -> bool {
+        self.pos == self.bytes.len()
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next_byte(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    pub(super) fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+    }
+
+    fn expect_bytes(&mut self, expected: &[u8]) -> Result<(), StrictJsonError> {
+        let end = self.pos.saturating_add(expected.len());
+        if self.bytes.get(self.pos..end) == Some(expected) {
+            self.pos = end;
+            Ok(())
+        } else {
+            Err(err("unexpected token"))
+        }
+    }
+
+    pub(super) fn parse_value(&mut self, depth: usize) -> Result<Value, StrictJsonError> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'n') => {
+                self.expect_bytes(b"null")?;
+                Ok(Value::Null)
+            }
+            Some(b't') => {
+                self.expect_bytes(b"true")?;
+                Ok(Value::Bool(true))
+            }
+            Some(b'f') => {
+                self.expect_bytes(b"false")?;
+                Ok(Value::Bool(false))
+            }
+            Some(b'"') => self.parse_string().map(Value::String),
+            Some(b'[') => self.parse_array(depth),
+            Some(b'{') => self.parse_object(depth),
+            Some(b'-' | b'0'..=b'9') => self.parse_number().map(Value::Number),
+            _ => Err(err("unexpected character")),
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, StrictJsonError> {
+        let mut val = 0u16;
+        for _ in 0..4 {
+            let b = self
+                .next_byte()
+                .ok_or_else(|| err("truncated unicode escape"))?;
+            let d = match b {
+                b'0'..=b'9' => u16::from(b - b'0'),
+                b'a'..=b'f' => u16::from(b - b'a' + 10),
+                b'A'..=b'F' => u16::from(b - b'A' + 10),
+                _ => return Err(err("invalid hex escape")),
+            };
+            val = (val << 4) | d;
+        }
+        Ok(val)
+    }
+
+    fn parse_string(&mut self) -> Result<String, StrictJsonError> {
+        if self.next_byte() != Some(b'"') {
+            return Err(err("expected '\"'"));
+        }
+        let mut out = String::new();
+        loop {
+            let b = self.next_byte().ok_or_else(|| err("unterminated string"))?;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let esc = self.next_byte().ok_or_else(|| err("unterminated escape"))?;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            let cp = if (0xD800..=0xDBFF).contains(&code) {
+                                self.expect_bytes(b"\\u")?;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(err("invalid surrogate pair"));
+                                }
+                                0x10000
+                                    + ((u32::from(code) - 0xD800) << 10)
+                                    + (u32::from(low) - 0xDC00)
+                            } else {
+                                u32::from(code)
+                            };
+                            let ch = char::from_u32(cp).ok_or_else(|| err("invalid codepoint"))?;
+                            out.push(ch);
+                        }
+                        _ => return Err(err("invalid escape")),
+                    }
+                }
+                0x00..=0x1F => return Err(err("unescaped control character")),
+                _ if b < 0x80 => out.push(char::from(b)),
+                _ => {
+                    let start = self.pos - 1;
+                    let ch = self
+                        .raw
+                        .get(start..)
+                        .and_then(|s| s.chars().next())
+                        .ok_or_else(|| err("invalid utf8"))?;
+                    self.pos = start + ch.len_utf8();
+                    out.push(ch);
+                }
+            }
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<Number, StrictJsonError> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err(err("leading zero"));
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(err("invalid number")),
+        }
+        let mut is_float = false;
+        if self.peek() == Some(b'.') {
+            is_float = true;
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(err("invalid fraction"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(err("invalid exponent"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let text = self
+            .raw
+            .get(start..self.pos)
+            .ok_or_else(|| err("number slice"))?;
+        if is_float {
+            let f: f64 = text.parse().map_err(|_| StrictJsonError::UnsafeNumber)?;
+            if !f.is_finite() || f.abs() > MAX_SAFE_INT as f64 {
+                return Err(StrictJsonError::UnsafeNumber);
+            }
+            if f == 0.0 && f.is_sign_negative() {
+                return Ok(Number::from(0));
+            }
+            Number::from_f64(f).ok_or(StrictJsonError::UnsafeNumber)
+        } else {
+            let i: i64 = text.parse().map_err(|_| StrictJsonError::UnsafeNumber)?;
+            if !(-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&i) {
+                return Err(StrictJsonError::UnsafeNumber);
+            }
+            Ok(Number::from(i))
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<Value, StrictJsonError> {
+        if depth >= MAX_JSON_DEPTH {
+            return Err(StrictJsonError::DepthExceeded);
+        }
+        self.pos += 1;
+        self.skip_ws();
+        let mut out = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Value::Array(out));
+        }
+        loop {
+            out.push(self.parse_value(depth + 1)?);
+            self.skip_ws();
+            match self.next_byte() {
+                Some(b',') => continue,
+                Some(b']') => return Ok(Value::Array(out)),
+                _ => return Err(err("expected ',' or ']'")),
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<Value, StrictJsonError> {
+        if depth >= MAX_JSON_DEPTH {
+            return Err(StrictJsonError::DepthExceeded);
+        }
+        self.pos += 1;
+        self.skip_ws();
+        let mut out = Map::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Value::Object(out));
+        }
+        loop {
+            self.skip_ws();
+            let k = self.parse_string()?;
+            if out.contains_key(&k) {
+                return Err(StrictJsonError::DuplicateKey(k));
+            }
+            self.skip_ws();
+            if self.next_byte() != Some(b':') {
+                return Err(err("expected ':'"));
+            }
+            let v = self.parse_value(depth + 1)?;
+            out.insert(k, v);
+            self.skip_ws();
+            match self.next_byte() {
+                Some(b',') => continue,
+                Some(b'}') => return Ok(Value::Object(out)),
+                _ => return Err(err("expected ',' or '}'")),
+            }
+        }
+    }
+}

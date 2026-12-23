@@ -15,7 +15,7 @@ use skidact_core::gate::{
 };
 
 #[derive(Debug, Clone)]
-pub struct McpApprovalMeta {
+struct McpApprovalMeta {
     pub input_schema_canon: String,
     pub canon_args: String,
     pub args_value: Value,

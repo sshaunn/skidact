@@ -10,7 +10,7 @@ use crate::mcp::strict_json::{action_topic, parse_strict_json};
 use crate::mcp::wire::{McpRpcReq, McpRpcRes};
 use crate::{BoxFuture, RESERVED_EXECUTE_TOOL};
 
-pub const MAX_CONCURRENT_CALLS: usize = 16;
+const MAX_CONCURRENT_CALLS: usize = 16;
 
 pub type RpcCallFn =
     Arc<dyn Fn(McpRpcReq) -> BoxFuture<'static, Result<McpRpcRes, String>> + Send + Sync>;

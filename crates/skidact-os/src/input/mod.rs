@@ -1,7 +1,8 @@
 #[cfg(target_os = "macos")]
-pub mod macos;
+mod macos;
 
 use std::collections::HashMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use skidact_core::clock::MonoClock;
@@ -98,6 +99,24 @@ pub trait ForegroundInputBackend: Send + Sync {
     fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError>;
 }
 
+fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err(OsError::InvalidInput("non-finite coordinates".into()));
+    }
+    Ok(())
+}
+
+fn canonicalize_key(key: KeyCode) -> KeyCode {
+    #[cfg(target_os = "macos")]
+    {
+        macos::canonicalize_key(key)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        key
+    }
+}
+
 pub struct InputSession<B: ForegroundInputBackend, C: MonoClock> {
     backend: B,
     clock: C,
@@ -105,6 +124,17 @@ pub struct InputSession<B: ForegroundInputBackend, C: MonoClock> {
     held_keys: HashMap<KeyCode, u64>,
     held_buttons: HashMap<MouseButton, u64>,
     last_pos: (f64, f64),
+}
+
+impl<B: ForegroundInputBackend, C: MonoClock> fmt::Debug for InputSession<B, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InputSession")
+            .field("stuck_timeout_ms", &self.stuck_timeout_ms)
+            .field("held_key_count", &self.held_keys.len())
+            .field("held_button_count", &self.held_buttons.len())
+            .field("last_pos", &self.last_pos)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
@@ -133,31 +163,38 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
     }
 
     pub fn key_down(&mut self, key: KeyCode) -> Result<(), OsError> {
+        let key = canonicalize_key(key);
         self.backend.key_down(key)?;
-        self.held_keys.insert(key, self.clock.now_ms());
+        self.held_keys.entry(key).or_insert(self.clock.now_ms());
         Ok(())
     }
 
     pub fn key_up(&mut self, key: KeyCode) -> Result<(), OsError> {
+        let key = canonicalize_key(key);
         self.backend.key_up(key)?;
         self.held_keys.remove(&key);
         Ok(())
     }
 
     pub fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), OsError> {
+        validate_coords(x, y)?;
         self.backend.mouse_move(x, y)?;
         self.last_pos = (x, y);
         Ok(())
     }
 
     pub fn mouse_down(&mut self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
+        validate_coords(x, y)?;
         self.backend.mouse_down(button, x, y)?;
         self.last_pos = (x, y);
-        self.held_buttons.insert(button, self.clock.now_ms());
+        self.held_buttons
+            .entry(button)
+            .or_insert(self.clock.now_ms());
         Ok(())
     }
 
     pub fn mouse_up(&mut self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
+        validate_coords(x, y)?;
         self.backend.mouse_up(button, x, y)?;
         self.last_pos = (x, y);
         self.held_buttons.remove(&button);
@@ -191,9 +228,12 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
                 }
             })
             .collect();
-        for k in &expired_keys {
-            let _ = self.backend.key_up(*k);
-            self.held_keys.remove(k);
+        let mut released_keys = Vec::new();
+        for k in expired_keys {
+            if self.backend.key_up(k).is_ok() {
+                self.held_keys.remove(&k);
+                released_keys.push(k);
+            }
         }
 
         let (x, y) = self.last_pos;
@@ -208,12 +248,15 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
                 }
             })
             .collect();
-        for b in &expired_buttons {
-            let _ = self.backend.mouse_up(*b, x, y);
-            self.held_buttons.remove(b);
+        let mut released_buttons = Vec::new();
+        for b in expired_buttons {
+            if self.backend.mouse_up(b, x, y).is_ok() {
+                self.held_buttons.remove(&b);
+                released_buttons.push(b);
+            }
         }
 
-        (expired_keys, expired_buttons)
+        (released_keys, released_buttons)
     }
 
     pub fn release_all(&mut self) {

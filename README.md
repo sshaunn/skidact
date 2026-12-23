@@ -1,10 +1,10 @@
-# skidact
+# skidact (v0.8.0)
 
 Zero-trust QUIC + capability-gated automation workspace (`skidact-core`, `skidact-net`, `skidact-os` + `adapters/skidact-mcp`).
 
 - `crates/skidact-core`: Ed25519 identity (`NodeKeypair`), 0-unsafe macOS key/WAL storage (`fs_unix`), Typestate one-time/session `SKTK` tickets, crash-safe `RevocationSet` WAL, and clock traits.
-- `crates/skidact-net`: `iroh` QUIC P2P/Relay transport with Client→Host capability handshake, `skinv2_` invites with SSRF/TUN guards, asymmetric RPC, and auto-reconnecting `PeerLink`.
-- `crates/skidact-os`: OS doctor (`OsDoctor`), background accessibility tree/actions (`BackgroundAx` with macOS `NativeAx` live driver and `AXSecureTextField`/secret redaction), and foreground input (`InputSession` with 3s stuck-key watchdog, RAII `Drop`, and macOS `MacOsInputBackend`).
+- `crates/skidact-net`: `iroh` QUIC P2P/Relay transport with Client→Host capability handshake, `skinv2_` invites with SSRF/TUN guards, `PeerAddr` endpoint addressing, asymmetric RPC, and auto-reconnecting `PeerLink`.
+- `crates/skidact-os`: OS doctor (`OsDoctor`), background accessibility tree/actions (`BackgroundAx` with macOS `NativeAx` live driver and `AXSecureTextField`/secret redaction), foreground input (`InputSession` with 3s stuck-key watchdog, RAII `Drop`, and macOS `MacOsInputBackend`), and opt-in `mock` feature (`MockOs`).
 - `adapters/skidact-mcp`: Strict JSON parser, bounded 256 KiB NDJSON framing, `McpHost`, stdio JSON-RPC bridge, and `skidact-gate` CLI (`keygen`, `expose`, `approve`, `client`).
 
 ## Build & Verify

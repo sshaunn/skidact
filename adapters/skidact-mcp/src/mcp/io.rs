@@ -1,7 +1,7 @@
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 pub const MAX_JSONRPC_LINE_BYTES: usize = 256 * 1024;
-pub const MAX_DRAIN_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DRAIN_BYTES: usize = 4 * 1024 * 1024;
 
 pub enum LineRead {
     Eof,

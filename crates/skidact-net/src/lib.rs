@@ -10,7 +10,7 @@ mod node;
 mod rpc;
 
 pub use config::{DisconnectReason, NetConfig, NetError, TransportMode};
-pub use invite::Invite;
+pub use invite::{Invite, PeerAddr};
 pub use link::PeerLink;
-pub use node::{sanitize_addr, NetNode};
+pub use node::NetNode;
 pub use rpc::{PeerSession, RpcCallError};

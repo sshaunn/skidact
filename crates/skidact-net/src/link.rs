@@ -1,6 +1,8 @@
+use core::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use skidact_core::auth::AuthError;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -11,11 +13,11 @@ const BACKOFF_INITIAL: Duration = Duration::from_millis(200);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const HEALTHY_RESET: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum LinkState {
     Connecting,
     Connected,
-    Terminal,
+    Terminal(NetError),
     Stopped,
 }
 
@@ -23,7 +25,25 @@ enum LinkState {
 pub struct PeerLink {
     session_rx: watch::Receiver<Option<Arc<PeerSession>>>,
     shutdown_tx: watch::Sender<bool>,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for PeerLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let connected = self.session_rx.borrow().is_some();
+        f.debug_struct("PeerLink")
+            .field("connected", &connected)
+            .finish()
+    }
+}
+
+impl Drop for PeerLink {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+    }
 }
 
 async fn wait_backoff_or_cancel(delay: Duration, rx: &mut watch::Receiver<bool>) -> bool {
@@ -36,9 +56,12 @@ async fn wait_backoff_or_cancel(delay: Duration, rx: &mut watch::Receiver<bool>)
 impl PeerLink {
     /// Connects to an `Invite` and waits until the initial session is established.
     pub async fn dial_invite(node: Arc<NetNode>, invite: &Invite) -> Result<Self, NetError> {
-        let io_timeout = node.cfg.io_timeout;
-        let addr = invite.addr.clone();
-        let ticket = invite.ticket.clone();
+        let dial_timeout = node
+            .cfg
+            .io_timeout
+            .saturating_add(Duration::from_millis(250));
+        let addr = invite.peer_addr().clone();
+        let ticket = invite.ticket().to_vec();
         let (state_tx, mut state_rx) = watch::channel(LinkState::Connecting);
         let (session_tx, session_rx) = watch::channel(None);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -54,7 +77,7 @@ impl PeerLink {
                 let res = tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => break,
-                    r = node.connect_peer(addr.clone(), ticket.clone()) => r,
+                    r = node.connect_peer(&addr, ticket.clone()) => r,
                 };
                 match res {
                     Ok(session) => {
@@ -76,7 +99,8 @@ impl PeerLink {
                             attempt = 0;
                         }
                         if reason == DisconnectReason::Expired {
-                            let _ = state_tx.send(LinkState::Terminal);
+                            let _ = state_tx
+                                .send(LinkState::Terminal(NetError::Auth(AuthError::Expired)));
                             return;
                         }
                     }
@@ -89,7 +113,7 @@ impl PeerLink {
                                     | NetError::CapacityExceeded
                             )
                         {
-                            let _ = state_tx.send(LinkState::Terminal);
+                            let _ = state_tx.send(LinkState::Terminal(err));
                             return;
                         }
                     }
@@ -109,13 +133,13 @@ impl PeerLink {
         let link = Self {
             session_rx,
             shutdown_tx,
-            task,
+            task: Some(task),
         };
         let wait_fut = async {
             loop {
-                match *state_rx.borrow() {
+                match &*state_rx.borrow() {
                     LinkState::Connected => return Ok(()),
-                    LinkState::Terminal => return Err(NetError::UnauthorizedPeer),
+                    LinkState::Terminal(err) => return Err(err.clone()),
                     LinkState::Stopped => return Err(NetError::Transport("link stopped".into())),
                     LinkState::Connecting => {}
                 }
@@ -124,7 +148,7 @@ impl PeerLink {
                 }
             }
         };
-        tokio::time::timeout(io_timeout, wait_fut)
+        tokio::time::timeout(dial_timeout, wait_fut)
             .await
             .map_err(|_| NetError::Timeout)??;
         Ok(link)
@@ -138,8 +162,10 @@ impl PeerLink {
         sess.call(service, payload).await
     }
 
-    pub async fn shutdown(self) {
+    pub async fn shutdown(mut self) {
         let _ = self.shutdown_tx.send(true);
-        let _ = self.task.await;
+        if let Some(t) = self.task.take() {
+            let _ = t.await;
+        }
     }
 }

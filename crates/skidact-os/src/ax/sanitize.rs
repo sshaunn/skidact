@@ -4,19 +4,30 @@ fn is_sensitive_role(role: &str) -> bool {
     role == "AXSecureTextField" || role.to_ascii_lowercase().contains("password")
 }
 
-fn contains_pem_private_key(raw: &str) -> bool {
-    raw.contains("BEGIN PRIVATE KEY")
-        || raw.contains("BEGIN RSA PRIVATE KEY")
-        || raw.contains("BEGIN EC PRIVATE KEY")
-        || raw.contains("BEGIN OPENSSH PRIVATE KEY")
-        || raw.contains("BEGIN DSA PRIVATE KEY")
-        || raw.contains("BEGIN ENCRYPTED PRIVATE KEY")
+fn contains_pem_private_key(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.contains("begin private key")
+        || lower.contains("begin rsa private key")
+        || lower.contains("begin ec private key")
+        || lower.contains("begin openssh private key")
+        || lower.contains("begin dsa private key")
+        || lower.contains("begin encrypted private key")
+}
+
+fn is_disallowed_control_or_bidi(ch: char) -> bool {
+    let code = ch as u32;
+    (code < 0x20 && ch != '\n' && ch != '\t')
+        || code == 0x7F
+        || (0x0080..=0x009F).contains(&code)
+        || (0x202A..=0x202E).contains(&code)
+        || (0x2066..=0x2069).contains(&code)
+        || matches!(code, 0x200E | 0x200F | 0x061C)
 }
 
 fn strip_control_chars(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if (ch as u32) < 0x20 && ch != '\n' && ch != '\t' {
+        if is_disallowed_control_or_bidi(ch) {
             continue;
         }
         out.push(ch);
@@ -28,22 +39,31 @@ fn is_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b'+' | b'=')
 }
 
-fn match_secret_prefix(rest: &str) -> Option<usize> {
-    if rest.starts_with("Bearer ") || rest.starts_with("bearer ") {
-        let after_prefix = rest.get("Bearer ".len()..)?;
-        let ws_len = after_prefix
-            .bytes()
-            .take_while(|b| *b == b' ' || *b == b'\t')
-            .count();
-        let token_len = after_prefix
-            .get(ws_len..)?
-            .bytes()
-            .take_while(|b| is_token_char(*b))
-            .count();
-        if token_len > 0 {
-            return Some("Bearer ".len() + ws_len + token_len);
-        }
+fn match_secret_prefix(rest: &str, prev_is_alnum: bool) -> Option<usize> {
+    if prev_is_alnum {
         return None;
+    }
+    if rest.len() >= 7 {
+        let head = rest.get(..6);
+        let sep = rest.as_bytes().get(6).copied();
+        if head.is_some_and(|h| h.eq_ignore_ascii_case("bearer"))
+            && matches!(sep, Some(b' ' | b'\t'))
+        {
+            let after_prefix = rest.get(7..)?;
+            let ws_len = after_prefix
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count();
+            let token_len = after_prefix
+                .get(ws_len..)?
+                .bytes()
+                .take_while(|b| is_token_char(*b))
+                .count();
+            if token_len > 0 {
+                return Some(7 + ws_len + token_len);
+            }
+            return None;
+        }
     }
 
     for prefix in ["sk-", "ghp_", "AKIA"] {
@@ -61,17 +81,21 @@ fn match_secret_prefix(rest: &str) -> Option<usize> {
 fn redact_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut idx = 0;
+    let mut prev_char: Option<char> = None;
     while idx < input.len() {
         let rest = match input.get(idx..) {
             Some(s) => s,
             None => break,
         };
-        if let Some(span) = match_secret_prefix(rest) {
+        let prev_is_alnum = prev_char.is_some_and(char::is_alphanumeric);
+        if let Some(span) = match_secret_prefix(rest, prev_is_alnum) {
             out.push_str(REDACTED);
             idx = idx.saturating_add(span);
+            prev_char = Some(']');
         } else if let Some(ch) = rest.chars().next() {
             out.push(ch);
             idx = idx.saturating_add(ch.len_utf8());
+            prev_char = Some(ch);
         } else {
             break;
         }
@@ -95,13 +119,16 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
 }
 
 /// Redacts sensitive roles (`AXSecureTextField` / Password), PEM private keys,
-/// and `sk-`/`ghp_`/`AKIA`/`Bearer ` tokens, strips ASCII control characters
-/// (`< 0x20` except `\n` and `\t`), and truncates safely on a UTF-8 boundary.
+/// and `sk-`/`ghp_`/`AKIA`/`Bearer ` tokens, strips ASCII/C1 control characters
+/// and BiDi overrides/isolates first, and truncates safely on a UTF-8 boundary.
 pub fn sanitize_text(role: &str, raw: &str, max_bytes: usize) -> String {
-    if is_sensitive_role(role) || contains_pem_private_key(raw) {
+    if is_sensitive_role(role) {
         return truncate_utf8(REDACTED, max_bytes);
     }
     let stripped = strip_control_chars(raw);
+    if contains_pem_private_key(&stripped) {
+        return truncate_utf8(REDACTED, max_bytes);
+    }
     let redacted = redact_tokens(&stripped);
     truncate_utf8(&redacted, max_bytes)
 }
