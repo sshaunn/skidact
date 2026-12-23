@@ -1,18 +1,26 @@
+#[cfg(target_os = "macos")]
 use std::fs;
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use skidact_core::auth::{
-    decode_hex, encode_hex, load_or_create_keypair, random_ticket_id, read_secret_file,
-    validate_topic_name, write_secret_file, AuthError, NodeId, NodeKeypair, RevocationSet,
-    UnverifiedTicket, FLAG_ONE_TIME, MAX_REVOCATIONS,
+    decode_hex, encode_hex, random_ticket_id, validate_topic_name, AuthError, NodeId, NodeKeypair,
+    RevocationSet, UnverifiedTicket, FLAG_ONE_TIME, MAX_REVOCATIONS,
 };
+#[cfg(target_os = "macos")]
+use skidact_core::auth::{load_or_create_keypair, read_secret_file, write_secret_file};
 use skidact_core::clock::{FakeClock, MonoClock, StdMonoClock, SystemWallClock, WallClock};
 
+#[cfg(target_os = "macos")]
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(target_os = "macos")]
 struct TempDir(PathBuf);
+#[cfg(target_os = "macos")]
 impl TempDir {
     fn new(tag: &str) -> Self {
         let id = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
@@ -26,6 +34,7 @@ impl TempDir {
         &self.0
     }
 }
+#[cfg(target_os = "macos")]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -166,6 +175,7 @@ fn ticket_decode_xorshift_fuzz_never_panics() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
     let tmp = TempDir::new("fs");
@@ -199,7 +209,7 @@ fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
         Err(AuthError::InsecurePermissions)
     );
 
-    // WAL persistence + compaction + high_water NTP rollback defense
+    // WAL persistence + compaction
     let wal_path = tmp.path().join("wal/revocations.wal");
     let issuer = NodeKeypair::generate();
     let subject = NodeKeypair::generate();
@@ -229,8 +239,13 @@ fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
             .unwrap_err(),
         AuthError::RevokedOrReplayed
     );
+}
 
-    // NTP rollback blocked by high_water_unix_s
+#[test]
+fn ntp_rollback_blocked_by_high_water() {
+    let issuer = NodeKeypair::generate();
+    let subject = NodeKeypair::generate();
+    let now = 1_700_000_100u64;
     let exp_tik = UnverifiedTicket::issue(
         &issuer,
         subject.id().0,

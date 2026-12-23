@@ -9,13 +9,13 @@ workspace = true
 
 [features]
 default = ["doctor", "ax"]
-doctor = []
-ax = []
-foreground-input = []
+doctor = ["dep:cidre"]
+ax = ["dep:cidre"]
+foreground-input = ["dep:skidact-core", "dep:cidre"]
 
 [dependencies]
-skidact-core = { path = "../skidact-core" }
+skidact-core = { path = "../skidact-core", optional = true }
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-cidre = { version = "0.30", default-features = false, features = ["ax", "cg"] }
+cidre = { version = "0.30", default-features = false, features = ["ax", "cg"], optional = true }

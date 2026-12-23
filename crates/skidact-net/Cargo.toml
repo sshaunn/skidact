@@ -12,7 +12,7 @@ data-encoding = "2"
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros"] }
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 iroh = { version = "1.7", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }
 
 [lints]

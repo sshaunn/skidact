@@ -11,10 +11,15 @@ CARGO := PATH="$(HOME)/.cargo/bin:$(PATH)" cargo
 dev:
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
-	$(CARGO) check --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets
-	$(CARGO) test --workspace --all-features
+	$(CARGO) clippy --workspace --all-features --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features doctor --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features ax --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features foreground-input --all-targets -- -D warnings
+	$(CARGO) clippy --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets -- -D warnings
 
 verify-fast: dev
+	$(CARGO) test --workspace --all-features
 	$(CARGO) test --workspace --doc
 	$(CARGO) test --manifest-path adapters/skidact-mcp/Cargo.toml
 
@@ -22,4 +27,4 @@ verify: verify-fast
 	$(CARGO) llvm-cov --workspace --all-features --fail-under-lines 80
 
 verify-live:
-	$(CARGO) test -p skidact-os --all-features --test live_macos -- --ignored --nocapture
+	SKIDACT_REQUIRE_LIVE_TCC=1 $(CARGO) test -p skidact-os --all-features --test live_macos -- --nocapture

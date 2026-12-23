@@ -1,15 +1,21 @@
+#[cfg(target_os = "macos")]
 use std::fs::File;
+#[cfg(target_os = "macos")]
 use std::io::{BufReader, Read, Write};
+#[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::auth::AuthError;
 
 /// Maximum entries retained in the in-memory one-time replay cache.
 pub const MAX_REVOCATIONS: usize = 4096;
+#[cfg(target_os = "macos")]
 const MAX_WAL_RECORDS: usize = 65_536;
 
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 struct WalFile {
     path: PathBuf,
@@ -20,15 +26,18 @@ struct WalFile {
 struct RevocationState {
     high_water_unix_s: u64,
     entries: Vec<([u8; 16], u64)>,
+    #[cfg(target_os = "macos")]
     wal: Option<WalFile>,
 }
 
+#[cfg(target_os = "macos")]
 fn wall_now_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
+#[cfg(target_os = "macos")]
 fn write_wal_rec(wal: &mut WalFile, id: &[u8; 16], exp: u64) -> Result<(), AuthError> {
     let mut rec = [0u8; 24];
     if let Some((a, b)) = rec.split_at_mut_checked(16) {
@@ -37,25 +46,7 @@ fn write_wal_rec(wal: &mut WalFile, id: &[u8; 16], exp: u64) -> Result<(), AuthE
     }
     wal.file.write_all(&rec)?;
     wal.file.sync_all()?;
-    #[cfg(unix)]
     crate::auth::sync_parent_dir(&wal.path)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_wal_compacted(path: &Path, compacted: &[u8]) -> Result<(), AuthError> {
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp_path = PathBuf::from(tmp_os);
-    let mut tmp_file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp_path)?;
-    tmp_file.write_all(compacted)?;
-    tmp_file.sync_all()?;
-    drop(tmp_file);
-    std::fs::rename(&tmp_path, path)?;
     Ok(())
 }
 
@@ -72,6 +63,7 @@ impl RevocationSet {
 
     /// Creates or reloads a `0600` persistent WAL-backed replay cache (fsync-before-burn),
     /// atomically compacting expired burns on reload.
+    #[cfg(target_os = "macos")]
     pub fn with_wal(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
         let path = path.into();
         let mut file = open_wal_rw(&path)?;
@@ -85,10 +77,7 @@ impl RevocationSet {
                 compacted.extend_from_slice(&exp.to_le_bytes());
             }
             drop(file);
-            #[cfg(unix)]
             crate::auth::write_secret_file(&path, &compacted)?;
-            #[cfg(not(unix))]
-            write_wal_compacted(&path, &compacted)?;
             file = open_wal_rw(&path)?;
         }
 
@@ -135,6 +124,7 @@ impl RevocationSet {
         if guard.entries.len() >= MAX_REVOCATIONS {
             return Err(AuthError::RevocationFull);
         }
+        #[cfg(target_os = "macos")]
         if let Some(ref mut wal) = guard.wal {
             write_wal_rec(wal, &ticket_id, exp_unix_s)?;
         }
@@ -143,19 +133,15 @@ impl RevocationSet {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn open_wal_rw(path: &Path) -> Result<File, AuthError> {
-    #[cfg(unix)]
-    return crate::auth::open_wal_file(path);
-    #[cfg(not(unix))]
-    return Ok(std::fs::OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .open(path)?);
+    crate::auth::open_wal_file(path)
 }
 
+#[cfg(target_os = "macos")]
 type WalEntries = Vec<([u8; 16], u64)>;
 
+#[cfg(target_os = "macos")]
 fn stream_wal_records(file: &File, now_s: u64) -> Result<(WalEntries, bool), AuthError> {
     let mut reader = BufReader::new(file);
     let mut saw_expired = false;

@@ -1,17 +1,17 @@
 # skidact
 
-Minimal zero-trust QUIC + capability-gated MCP proxy (`skidact` library + `skidact-gate` CLI).
+Zero-trust QUIC + capability-gated automation workspace (`skidact-core`, `skidact-net`, `skidact-os` + `adapters/skidact-mcp`).
 
-- `auth/`: Ed25519 identity (`NodeKeypair`), 0-unsafe POSIX key/WAL storage (`fs_unix`), Typestate one-time/session `SKTK` tickets, and crash-safe `RevocationSet` WAL.
-- `net/`: `iroh` QUIC P2P/Relay transport with Client→Host capability handshake, `skinv2_` invites with SSRF/TUN guards, asymmetric RPC, and lean auto-reconnecting `PeerLink`.
-- `gate/`: Atomic `PendingApprovalStore` (`Approved -> Executing`) and single-pass `ApprovalVerifier`.
-- `mcp/`: Strict JSON parser, bounded 256 KiB NDJSON framing, `McpHost`, and stdio JSON-RPC bridge.
-- `skidact-gate`: `keygen`, `expose` (`--read-only` allowlist; unlisted tools default to mutating), `approve` (zero-blind-signing + ANSI/BiDi sanitizer), and `client`.
+- `crates/skidact-core`: Ed25519 identity (`NodeKeypair`), 0-unsafe macOS key/WAL storage (`fs_unix`), Typestate one-time/session `SKTK` tickets, crash-safe `RevocationSet` WAL, and clock traits.
+- `crates/skidact-net`: `iroh` QUIC P2P/Relay transport with Client→Host capability handshake, `skinv2_` invites with SSRF/TUN guards, asymmetric RPC, and auto-reconnecting `PeerLink`.
+- `crates/skidact-os`: OS doctor (`OsDoctor`), background accessibility tree/actions (`BackgroundAx` with macOS `NativeAx` live driver and `AXSecureTextField`/secret redaction), and foreground input (`InputSession` with 3s stuck-key watchdog, RAII `Drop`, and macOS `MacOsInputBackend`).
+- `adapters/skidact-mcp`: Strict JSON parser, bounded 256 KiB NDJSON framing, `McpHost`, stdio JSON-RPC bridge, and `skidact-gate` CLI (`keygen`, `expose`, `approve`, `client`).
 
 ## Build & Verify
 
 ```sh
-make verify
+make verify       # fmt + clippy (all feature slices) + workspace & adapter tests + >=80% line coverage
+make verify-live  # live macOS TCC e2e tests (requires SKIDACT_REQUIRE_LIVE_TCC=1 permissions)
 ```
 
-> On macOS, `Makefile` sets `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk` when present so `ring` builds cleanly without Xcode.
+> On macOS, `Makefile` sets `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk` when present so `ring` and `swiftc` build cleanly without Xcode.
