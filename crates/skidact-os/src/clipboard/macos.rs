@@ -109,6 +109,13 @@ impl Clipboard for MacOsClipboard {
     }
 
     fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError> {
+        if text.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
+            return Err(OsError::InvalidInput(format!(
+                "clipboard text size {} exceeds max {}",
+                text.len(),
+                crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES
+            )));
+        }
         self.with_locked_pb(|pb| {
             let _ = pb.clear_contents();
             let ns_str = ns::String::with_str(text);
@@ -117,12 +124,12 @@ impl Clipboard for MacOsClipboard {
                     "NSPasteboard setString:forType: failed".into(),
                 ));
             }
-            let marker = match options.sensitivity {
-                ClipboardSensitivity::Normal => None,
-                ClipboardSensitivity::Transient => Some(TRANSIENT_TYPE),
-                ClipboardSensitivity::Concealed => Some(CONCEALED_TYPE),
+            let markers: &[&str] = match options.sensitivity {
+                ClipboardSensitivity::Normal => &[],
+                ClipboardSensitivity::Transient => &[TRANSIENT_TYPE],
+                ClipboardSensitivity::Concealed => &[CONCEALED_TYPE, TRANSIENT_TYPE],
             };
-            if let Some(uti) = marker {
+            for uti in markers {
                 let ns_uti = ns::String::with_str(uti);
                 let empty = ns::Data::with_bytes(&[]);
                 let _ = pb.set_data_for_type(Some(&empty), &ns_uti);
@@ -139,7 +146,14 @@ impl Clipboard for MacOsClipboard {
         self.with_locked_pb(|pb| {
             let change_count = pb.change_count() as i64;
             let mut entries = Vec::new();
-            let mut complete = true;
+            let multi_item = pb
+                .as_id_ref()
+                .value_for_key_path(ns::str!(c"pasteboardItems.@count"))
+                .ok()
+                .flatten()
+                .and_then(|v| objc::Obj::try_cast(&*v, ns::Number::cls()).map(|n| n.as_i64()))
+                .is_some_and(|count| count > 1);
+            let mut complete = !multi_item;
             let mut total_bytes: usize = 0;
 
             let Some(types) = pb.types() else {

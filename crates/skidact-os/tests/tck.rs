@@ -909,7 +909,16 @@ mod clipboard_tck {
         assert!(cb
             .current_utis()
             .contains(&"org.nspasteboard.ConcealedType".to_string()));
+        assert!(cb
+            .current_utis()
+            .contains(&"org.nspasteboard.TransientType".to_string()));
         assert!(!cb.restore_if_unchanged(&snap).expect("cas stale rejected"));
+
+        let oversized = "x".repeat(skidact_os::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES + 1);
+        assert!(matches!(
+            cb.write_text(&oversized, ClipboardWriteOptions::default()),
+            Err(skidact_os::error::OsError::InvalidInput(_))
+        ));
 
         let _ = cb
             .write_text(

@@ -215,18 +215,19 @@ impl ScreenCapture for NativeScreenCapture {
         let displays = content.displays();
         let mut out = Vec::with_capacity(displays.len());
 
+        let empty_windows = ns::Array::new();
         for d in displays.iter() {
             let id = DisplayId(d.display_id().0);
             let frame = d.frame();
-            let width_px = u32::try_from(d.width().max(0)).unwrap_or(u32::MAX);
-            let height_px = u32::try_from(d.height().max(0)).unwrap_or(u32::MAX);
-            let width_pt = frame.size.width.max(0.0).round() as u32;
-            let height_pt = frame.size.height.max(0.0).round() as u32;
-            let scale_factor_milli = if width_pt > 0 {
-                ((u64::from(width_px) * 1000) / u64::from(width_pt)) as u32
-            } else {
-                1000
-            };
+            let filter = sc::ContentFilter::with_display_excluding_windows(d, &empty_windows);
+            let info = sc::ShareableContent::info_for_filter(&filter);
+            let rect = info.content_rect();
+            let scale = f64::from(info.point_pixel_scale().max(1.0));
+            let width_pt = rect.size.width.max(0.0).round() as u32;
+            let height_pt = rect.size.height.max(0.0).round() as u32;
+            let width_px = (rect.size.width.max(0.0) * scale).round().max(0.0) as u32;
+            let height_px = (rect.size.height.max(0.0) * scale).round().max(0.0) as u32;
+            let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
             out.push(DisplayInfo {
                 id,
                 bounds_points: DisplayBounds {
@@ -259,6 +260,8 @@ impl ScreenCapture for NativeScreenCapture {
         cfg.set_height(cap_h as usize);
         cfg.set_scales_to_fit(scaled_down);
         cfg.set_shows_cursor(opts.include_cursor);
+        cfg.set_should_be_opaque(true);
+        cfg.set_capture_resolution(sc::CaptureResolution::Best);
 
         let image = await_result_ch(opts.timeout_ms, "capture_image", |block| {
             sc::ScreenshotManager::capture_image_ch(&filter, &cfg, Some(block));
