@@ -221,14 +221,6 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
         .await
         .unwrap(),
     );
-    let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 1, vec!["mcp".into()])
-            .unwrap(),
-    )
-    .unwrap();
-    let host_c = Arc::clone(&host);
-    let acc = tokio::spawn(async move { host_c.accept_peer().await.unwrap() });
     let client = NetNode::bind(
         &client_kp,
         Arc::new(RevocationSet::new()),
@@ -240,6 +232,14 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
     )
     .await
     .unwrap();
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 3, vec!["mcp".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    let host_c = Arc::clone(&host);
+    let acc = tokio::spawn(async move { host_c.accept_peer().await.unwrap() });
     let mut csess = client.connect_peer(inv.addr, inv.ticket).await.unwrap();
     let hsess = acc.await.unwrap();
     assert_eq!(hsess.wait_closed().await, DisconnectReason::Expired);
@@ -572,4 +572,175 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
         Err(NetError::UnauthorizedPeer)
     ));
     rogue_node.close().await;
+}
+
+#[test]
+fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
+    let kp = NodeKeypair::generate();
+    let pk = PublicKey::from_bytes(&kp.id().0).unwrap();
+    let ticket = UnverifiedTicket::issue(
+        &kp,
+        kp.id().0,
+        random_ticket_id(),
+        now_s(),
+        now_s() + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+
+    // Too many IP addrs (> 16) rejected on encode
+    let mut many_addrs = Vec::new();
+    for i in 1..=17u8 {
+        many_addrs.push(TransportAddr::Ip(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(8, 8, 8, i)),
+            4000,
+        )));
+    }
+    let too_many_ips = Invite {
+        addr: EndpointAddr::new(pk).with_addrs(many_addrs),
+        ticket: ticket.clone(),
+    };
+    assert!(matches!(too_many_ips.encode(), Err(NetError::Protocol(_))));
+
+    // Oversized ticket (> 4096) rejected on encode
+    let huge_ticket_inv = Invite {
+        addr: EndpointAddr::new(pk),
+        ticket: vec![0u8; 4097],
+    };
+    assert!(matches!(
+        huge_ticket_inv.encode(),
+        Err(NetError::Protocol(_))
+    ));
+
+    // Oversized invite string rejected on decode
+    let oversized_str = format!("skinv2_{}", "A".repeat(12_000));
+    assert!(matches!(
+        Invite::decode(&oversized_str),
+        Err(NetError::Protocol(_))
+    ));
+
+    // IPv6 SSRF edges: ::1, ::, fc00::1, fe80::1, localhost, .localhost
+    for bad_relay in [
+        "https://[::1]/",
+        "https://[::]/",
+        "https://[fc00::1]/",
+        "https://[fe80::1]/",
+        "https://localhost/",
+        "https://sub.localhost/",
+    ] {
+        let bad_addr = EndpointAddr::new(pk).with_relay_url(bad_relay.parse().unwrap());
+        let enc = Invite {
+            addr: bad_addr,
+            ticket: ticket.clone(),
+        }
+        .encode()
+        .unwrap();
+        assert!(
+            matches!(Invite::decode(&enc), Err(NetError::InvalidRelayUrl)),
+            "expected InvalidRelayUrl for {bad_relay}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![client_kp.id()],
+                ticket_issuer: host_kp.id().0,
+                max_per_peer: 2,
+                io_timeout: Duration::from_secs(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig {
+                allow_peers: vec![host_kp.id()],
+                ticket_issuer: host_kp.id().0,
+                io_timeout: Duration::from_secs(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 3, vec!["mcp".into()])
+            .unwrap(),
+    )
+    .unwrap();
+
+    // First session: host accepts, then drops/closes with non-expired reason
+    let host_c1 = Arc::clone(&host);
+    let acc1 = tokio::spawn(async move {
+        let s = host_c1.accept_peer().await.unwrap();
+        s.serve(|_origin, _svc, body| async move { Ok(body) });
+        s
+    });
+    let link = PeerLink::dial_invite(Arc::clone(&client), &inv)
+        .await
+        .unwrap();
+    let mut sess1 = acc1.await.unwrap();
+    assert_eq!(link.call("mcp", b"first".to_vec()).await.unwrap(), b"first");
+
+    // Prepare second accept before closing first session so reconnect succeeds quickly
+    let host_c2 = Arc::clone(&host);
+    let acc2 = tokio::spawn(async move {
+        let s = host_c2.accept_peer().await.unwrap();
+        s.serve(|_origin, _svc, body| async move { Ok(body) });
+        s
+    });
+    sess1.shutdown().await;
+    let sess2 = acc2.await.unwrap();
+
+    // Wait for PeerLink's 200ms backoff reconnect to complete without sleep.
+    let reconnected = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(resp) = link.call("mcp", b"second".to_vec()).await {
+                assert_eq!(resp, b"second");
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        reconnected,
+        "PeerLink must reconnect after non-expired drop"
+    );
+
+    // Wait for TTL=3s expiry -> host closes with Expired, PeerLink hits Terminal and stops.
+    assert_eq!(sess2.wait_closed().await, DisconnectReason::Expired);
+    let stopped = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if matches!(
+                link.call("mcp", b"after-expiry".to_vec()).await,
+                Err(RpcCallError::NotSent(_))
+            ) {
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        stopped,
+        "PeerLink must stop after DisconnectReason::Expired"
+    );
+    link.shutdown().await;
 }

@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod macos_win;
 
+#[cfg(target_os = "macos")]
 pub mod macos;
 pub mod sanitize;
 
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::OsError;
 
+#[cfg(target_os = "macos")]
 pub use macos::NativeAx;
 pub use sanitize::sanitize_text;
 

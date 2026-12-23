@@ -10,11 +10,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Linux/Windows runners are paused; macOS is the active CI target.
   fast-gate:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,7 +22,7 @@ jobs:
       - run: make verify-fast
 
   coverage-gate:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -32,4 +30,4 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: cargo llvm-cov --workspace --all-features --fail-under-lines 80
+      - run: make verify

@@ -9,34 +9,8 @@ use crate::auth::{encode_hex, random_ticket_id, AuthError, NodeKeypair};
 
 const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
 
-#[cfg(target_os = "macos")]
 const O_NOFOLLOW: i32 = 0x0100;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv64")
-))]
-const O_NOFOLLOW: i32 = 0x20000;
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const O_NOFOLLOW: i32 = 0x10000;
-#[cfg(not(any(
-    target_os = "macos",
-    all(
-        target_os = "linux",
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "riscv64",
-            target_arch = "aarch64",
-            target_arch = "arm"
-        )
-    )
-)))]
-compile_error!("unsupported unix target for O_NOFOLLOW");
-
-#[cfg(target_os = "macos")]
 const O_NONBLOCK: i32 = 0x0004;
-#[cfg(target_os = "linux")]
-const O_NONBLOCK: i32 = 0x0800;
 
 fn nofollow_opts() -> OpenOptions {
     let mut opts = OpenOptions::new();

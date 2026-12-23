@@ -58,7 +58,7 @@ fn tck_error_display_and_eq() {
     assert_eq!(OsError::NotTrusted, OsError::NotTrusted);
 }
 
-#[cfg(feature = "doctor")]
+#[cfg(all(target_os = "macos", feature = "doctor"))]
 #[test]
 fn tck_native_doctor_check_runs() {
     use skidact_os::doctor::NativeOsDoctor;
@@ -66,7 +66,7 @@ fn tck_native_doctor_check_runs() {
     let _ = (report.can_ax(), report.can_input(), report.input_listen);
 }
 
-#[cfg(feature = "ax")]
+#[cfg(all(target_os = "macos", feature = "ax"))]
 #[test]
 fn tck_native_ax_worker_and_untrusted_contract() {
     use skidact_os::ax::NativeAx;
@@ -417,7 +417,8 @@ mod input_tck {
     use skidact_core::clock::{FakeClock, MonoClock};
     use skidact_os::error::{OsError, PermissionKind};
     use skidact_os::input::{
-        ForegroundFocusConsent, InputSession, KeyCode, MouseButton, DEFAULT_STUCK_KEY_TIMEOUT_MS,
+        ForegroundFocusConsent, ForegroundInputBackend, InputSession, KeyCode, MouseButton,
+        DEFAULT_STUCK_KEY_TIMEOUT_MS,
     };
     use skidact_os::mock::{MockInputBackend, RecordedInputEvent};
 
@@ -549,9 +550,13 @@ mod input_tck {
             b_default.key_down(KeyCode::E),
             Err(OsError::PermissionDenied(PermissionKind::InputPost))
         );
+    }
 
-        use skidact_os::input::{ForegroundInputBackend, MacOsInputBackend};
-        let native = MacOsInputBackend;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tck_native_input_unpermitted_contract() {
+        use skidact_os::input::MacOsInputBackend;
+        let native = MacOsInputBackend::new();
         if !native.is_permitted() {
             assert_eq!(
                 native.key_down(KeyCode::A),

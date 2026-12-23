@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 pub mod macos;
 
 use std::collections::HashMap;
@@ -7,6 +8,7 @@ use skidact_core::clock::MonoClock;
 
 use crate::error::{OsError, PermissionKind};
 
+#[cfg(target_os = "macos")]
 pub use macos::MacOsInputBackend;
 
 pub const DEFAULT_STUCK_KEY_TIMEOUT_MS: u64 = 3_000;

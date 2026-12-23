@@ -16,6 +16,9 @@ pub(crate) fn read_label(elem: &ax::UiElement) -> Option<String> {
 }
 
 pub(crate) fn read_role(elem: &ax::UiElement) -> String {
+    if read_str_attr(elem, ax::attr::subrole()).as_deref() == Some("AXSecureTextField") {
+        return "AXSecureTextField".to_string();
+    }
     elem.role().map(|r| r.to_string()).unwrap_or_default()
 }
 

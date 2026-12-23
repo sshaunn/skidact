@@ -1,18 +1,23 @@
 #![cfg(target_os = "macos")]
 
-#[cfg(feature = "ax")]
-use skidact_os::ax::{AxBounds, BackgroundAx, NativeAx};
-#[cfg(feature = "doctor")]
-use skidact_os::doctor::{NativeOsDoctor, OsDoctor};
-#[cfg(feature = "ax")]
-use skidact_os::error::OsError;
+#[cfg(any(feature = "doctor", feature = "ax", feature = "foreground-input"))]
+use std::sync::Mutex;
+
+#[cfg(any(feature = "doctor", feature = "ax", feature = "foreground-input"))]
+static LIVE_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(any(feature = "ax", feature = "foreground-input"))]
+fn require_live_tcc() -> bool {
+    std::env::var("SKIDACT_REQUIRE_LIVE_TCC").as_deref() == Ok("1")
+}
 
 #[cfg(feature = "doctor")]
 #[test]
-#[ignore = "requires live macOS desktop session"]
 fn live_macos_doctor_report() {
+    let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use skidact_os::doctor::{NativeOsDoctor, OsDoctor};
+
     let report = NativeOsDoctor.check();
-    // Verify the probe completes without panicking and returns valid statuses.
     let _ = (
         report.accessibility,
         report.screen_capture,
@@ -22,23 +27,587 @@ fn live_macos_doctor_report() {
 }
 
 #[cfg(feature = "ax")]
-#[test]
-#[ignore = "requires live macOS Accessibility TCC permission"]
-fn live_macos_background_ax_preserves_focus() {
-    let ax = NativeAx::new().expect("spawn ax worker");
-    if !ax.is_trusted() {
-        assert_eq!(ax.list_windows(None), Err(OsError::NotTrusted));
-        return;
+mod ax_e2e {
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
+    use skidact_os::error::OsError;
+
+    use super::{require_live_tcc, LIVE_LOCK};
+
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        #[allow(clippy::expect_used, reason = "test helper")]
+        fn new() -> Self {
+            let id = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+            let p =
+                std::env::temp_dir().join(format!("skidact-live-ax-{}-{id}", std::process::id()));
+            fs::create_dir_all(&p).expect("create temp dir");
+            Self(p)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
     }
 
-    let pid_before = ax.focused_app_pid().expect("focused_app_pid before");
-    let windows = ax.list_windows(None).expect("list_windows");
-    if let Some(first) = windows.first() {
-        let _ = ax.snapshot(first.id, AxBounds::default());
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
-    let pid_after = ax.focused_app_pid().expect("focused_app_pid after");
-    assert_eq!(
-        pid_before, pid_after,
-        "BackgroundAx must never change focused_app_pid"
-    );
+
+    struct ChildGuard {
+        child: Child,
+    }
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            drop(self.child.stdin.take());
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    const SWIFT_APP: &str = r#"
+import Cocoa
+import CoreGraphics
+import Foundation
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var window: NSWindow!
+    var timer: Timer?
+
+    @objc func onPress() {
+        print("PRESSED")
+        fflush(stdout)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 220))
+
+        let secure = NSSecureTextField(frame: NSRect(x: 20, y: 160, width: 260, height: 24))
+        secure.stringValue = "top-secret-password"
+        content.addSubview(secure)
+
+        let label = NSTextField(labelWithString: "token=sk-secret999999 done")
+        label.frame = NSRect(x: 20, y: 120, width: 260, height: 24)
+        content.addSubview(label)
+
+        let button = NSButton(title: "Trigger", target: self, action: #selector(onPress))
+        button.frame = NSRect(x: 20, y: 75, width: 120, height: 32)
+        content.addSubview(button)
+
+        let field = NSTextField(frame: NSRect(x: 20, y: 30, width: 260, height: 24))
+        field.stringValue = "initial"
+        content.addSubview(field)
+
+        window = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 320, height: 220),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "SkidactPassiveWindow"
+        window.contentView = content
+        window.orderBack(nil)
+
+        let pid = getpid()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] t in
+            guard let self = self else { return }
+            let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+            guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
+                return
+            }
+            for entry in list {
+                let owner = entry[kCGWindowOwnerPID as String] as? Int32
+                let layer = entry[kCGWindowLayer as String] as? Int32
+                if owner == pid && layer == 0 {
+                    t.invalidate()
+                    self.timer = nil
+                    print("READY \(pid) \(self.window.windowNumber)")
+                    fflush(stdout)
+                    return
+                }
+            }
+        }
+
+        DispatchQueue.global(qos: .background).async {
+            _ = try? FileHandle.standardInput.readToEnd()
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
+"#;
+
+    fn find_node<'a>(node: &'a AxNode, pred: &dyn Fn(&AxNode) -> bool) -> Option<&'a AxNode> {
+        if pred(node) {
+            return Some(node);
+        }
+        for ch in &node.children {
+            if let Some(found) = find_node(ch, pred) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::expect_used, reason = "test helper")]
+    fn compile_passive_window(dir: &Path) -> PathBuf {
+        let src = dir.join("main.swift");
+        let bin = dir.join("PassiveWindow");
+        fs::write(&src, SWIFT_APP).expect("write swift source");
+
+        let mut cmd = Command::new("swiftc");
+        cmd.arg(&src).arg("-o").arg(&bin);
+        if std::env::var_os("SDKROOT").is_none() {
+            let fallback = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+            if Path::new(fallback).exists() {
+                cmd.env("SDKROOT", fallback);
+            }
+        }
+        let out = cmd.output().expect("invoke swiftc");
+        assert!(
+            out.status.success(),
+            "swiftc failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        bin
+    }
+
+    #[test]
+    fn live_macos_background_ax_e2e_preserves_focus() {
+        let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ax = NativeAx::new().expect("spawn ax worker");
+        if !ax.is_trusted() {
+            if require_live_tcc() {
+                panic!("SKIDACT_REQUIRE_LIVE_TCC=1 set, but Accessibility TCC is not granted");
+            }
+            assert_eq!(ax.list_windows(None), Err(OsError::NotTrusted));
+            return;
+        }
+
+        let tmp = TempDir::new();
+        let bin = compile_passive_window(tmp.path());
+        let mut child = Command::new(&bin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn PassiveWindow");
+
+        let stdout = child.stdout.take().expect("take stdout");
+        let (line_tx, line_rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if line_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let _child_guard = ChildGuard { child };
+
+        let ready_line = line_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("PassiveWindow READY line");
+        let parts: Vec<&str> = ready_line.split_whitespace().collect();
+        assert_eq!(parts.first().copied(), Some("READY"));
+        let fpid: i32 = parts[1].parse().expect("parse pid");
+        let win_num: u64 = parts[2].parse().expect("parse windowNumber");
+
+        let pid_before = ax.focused_app_pid().expect("focused_app_pid before");
+        let windows = ax
+            .list_windows(Some(fpid))
+            .expect("list_windows(Some(fpid))");
+        let target_win = windows
+            .iter()
+            .find(|w| w.id.os_window_id == win_num)
+            .expect("PassiveWindow in list_windows");
+
+        let snap = ax
+            .snapshot(target_win.id, AxBounds::default())
+            .expect("snapshot PassiveWindow");
+
+        let secure_node = find_node(&snap.root, &|n| n.role == "AXSecureTextField")
+            .expect("AXSecureTextField node");
+        assert_eq!(secure_node.value.as_deref(), Some("[REDACTED]"));
+
+        let label_node = find_node(&snap.root, &|n| {
+            n.role == "AXStaticText"
+                && n.value
+                    .as_deref()
+                    .is_some_and(|v| v.contains("token=[REDACTED] done"))
+        })
+        .expect("redacted static text node");
+        assert_eq!(label_node.value.as_deref(), Some("token=[REDACTED] done"));
+
+        let btn_node = find_node(&snap.root, &|n| {
+            n.role == "AXButton" && n.title.as_deref() == Some("Trigger")
+        })
+        .expect("Trigger button node");
+        ax.perform(&btn_node.handle, AxAction::Press)
+            .expect("press Trigger button");
+        let pressed_line = line_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("PRESSED output");
+        assert_eq!(pressed_line, "PRESSED");
+
+        let field_node = find_node(&snap.root, &|n| {
+            n.role == "AXTextField" && n.value.as_deref() == Some("initial")
+        })
+        .expect("editable text field node");
+        ax.perform(
+            &field_node.handle,
+            AxAction::SetValue("skidact-updated".to_string()),
+        )
+        .expect("set_value on text field");
+
+        let snap2 = ax
+            .snapshot(target_win.id, AxBounds::default())
+            .expect("re-snapshot PassiveWindow");
+        let updated_node = find_node(&snap2.root, &|n| {
+            n.role == "AXTextField" && n.value.as_deref() == Some("skidact-updated")
+        })
+        .expect("updated text field value");
+        assert_eq!(updated_node.value.as_deref(), Some("skidact-updated"));
+
+        assert_eq!(
+            ax.perform(&field_node.handle, AxAction::Press),
+            Err(OsError::StaleHandle)
+        );
+        assert_eq!(
+            ax.snapshot(
+                WindowId {
+                    pid: fpid,
+                    os_window_id: u64::MAX
+                },
+                AxBounds::default()
+            ),
+            Err(OsError::WindowNotFound)
+        );
+
+        let pid_after = ax.focused_app_pid().expect("focused_app_pid after");
+        assert_eq!(
+            pid_before, pid_after,
+            "BackgroundAx must never change focused_app_pid"
+        );
+    }
+}
+
+#[cfg(feature = "foreground-input")]
+mod input_e2e {
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use cidre::{ax, cf, cg};
+    use skidact_core::clock::{FakeClock, MonoClock};
+    use skidact_os::error::{OsError, PermissionKind};
+    use skidact_os::input::{
+        ForegroundFocusConsent, ForegroundInputBackend, InputSession, KeyCode, MacOsInputBackend,
+        MouseButton, DEFAULT_STUCK_KEY_TIMEOUT_MS,
+    };
+
+    use super::{require_live_tcc, LIVE_LOCK};
+
+    #[derive(Debug, Clone, Copy)]
+    struct CapturedEvent {
+        ev_type: cg::EventType,
+        keycode: cg::KeyCode,
+        location: cg::Point,
+        scroll_dy: i64,
+    }
+
+    static ACTIVE_MAGIC: AtomicI64 = AtomicI64::new(0);
+    static ACTIVE_TAP: Mutex<Option<mpsc::SyncSender<CapturedEvent>>> = Mutex::new(None);
+
+    const TEST_TAP_MASK: cg::EventMask = cg::EventType::KEY_DOWN.mask()
+        | cg::EventType::KEY_UP.mask()
+        | cg::EventType::MOUSE_MOVED.mask()
+        | cg::EventType::LEFT_MOUSE_DOWN.mask()
+        | cg::EventType::LEFT_MOUSE_UP.mask()
+        | cg::EventType::RIGHT_MOUSE_DOWN.mask()
+        | cg::EventType::RIGHT_MOUSE_UP.mask()
+        | cg::EventType::OHTER_MOUSE_DOWN.mask()
+        | cg::EventType::OHTER_MOUSE_UP.mask()
+        | cg::EventType::SCROLL_WHEEL.mask();
+
+    extern "C" fn tap_callback(
+        _proxy: *mut cg::EventTapProxy,
+        ev_type: cg::EventType,
+        event: &mut cg::Event,
+        _user_info: *mut std::ffi::c_void,
+    ) -> Option<&cg::Event> {
+        let magic = ACTIVE_MAGIC.load(Ordering::Acquire);
+        if magic == 0 || event.field_i64(cg::EventField::EVENT_SOURCE_USER_DATA) != magic {
+            return Some(event);
+        }
+        let captured = CapturedEvent {
+            ev_type,
+            keycode: event.kb_key_code(),
+            location: event.location(),
+            scroll_dy: event.scroll_wheel_point_delta_axis1(),
+        };
+        if let Ok(guard) = ACTIVE_TAP.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.try_send(captured);
+            }
+        }
+        None
+    }
+
+    struct TapGuard {
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl TapGuard {
+        fn start(magic: i64) -> Result<(Self, mpsc::Receiver<CapturedEvent>), ()> {
+            let (tx, rx) = mpsc::sync_channel::<CapturedEvent>(64);
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), ()>>(1);
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_c = Arc::clone(&stop);
+
+            if let Ok(mut g) = ACTIVE_TAP.lock() {
+                *g = Some(tx);
+            }
+            ACTIVE_MAGIC.store(magic, Ordering::Release);
+
+            let handle = std::thread::Builder::new()
+                .name("skidact-live-event-tap".to_string())
+                .spawn(move || {
+                    let Some(tap) = cg::EventTap::new::<std::ffi::c_void>(
+                        cg::EventTapLocation::Hid,
+                        cg::EventTapPlacement::HeadInsert,
+                        cg::EventTapOpts::DEFAULT,
+                        TEST_TAP_MASK,
+                        tap_callback,
+                        std::ptr::null_mut(),
+                    ) else {
+                        let _ = ready_tx.send(Err(()));
+                        return;
+                    };
+                    let Some(src) = tap.run_loop_src(0) else {
+                        let _ = ready_tx.send(Err(()));
+                        return;
+                    };
+                    let rl = cf::RunLoop::current();
+                    rl.add_src(&src, cf::RunLoopMode::common());
+                    let _ = ready_tx.send(Ok(()));
+                    while !stop_c.load(Ordering::Acquire) {
+                        let _ = cf::RunLoop::run_in_mode(cf::RunLoopMode::default(), 0.05, true);
+                    }
+                    rl.remove_src(&src, cf::RunLoopMode::common());
+                })
+                .map_err(|_| ())?;
+
+            match ready_rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Ok(())) => Ok((
+                    Self {
+                        stop,
+                        handle: Some(handle),
+                    },
+                    rx,
+                )),
+                _ => {
+                    ACTIVE_MAGIC.store(0, Ordering::Release);
+                    if let Ok(mut g) = ACTIVE_TAP.lock() {
+                        *g = None;
+                    }
+                    stop.store(true, Ordering::Release);
+                    let _ = handle.join();
+                    Err(())
+                }
+            }
+        }
+    }
+
+    impl Drop for TapGuard {
+        fn drop(&mut self) {
+            ACTIVE_MAGIC.store(0, Ordering::Release);
+            if let Ok(mut g) = ACTIVE_TAP.lock() {
+                *g = None;
+            }
+            self.stop.store(true, Ordering::Release);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    struct SharedClock(Arc<FakeClock>);
+    impl MonoClock for SharedClock {
+        fn now_ms(&self) -> u64 {
+            self.0.now_ms()
+        }
+    }
+
+    fn current_cursor_pos() -> cg::Point {
+        cg::Event::with_src(None)
+            .map(|e| e.location())
+            .unwrap_or_else(cg::Point::zero)
+    }
+
+    fn current_focused_pid() -> Option<i32> {
+        if !ax::is_process_trusted() {
+            return None;
+        }
+        ax::UiElement::sys_wide()
+            .focused_app()
+            .ok()
+            .and_then(|app| app.pid().ok())
+    }
+
+    #[allow(clippy::expect_used, reason = "test helper")]
+    fn recv_ev(rx: &mpsc::Receiver<CapturedEvent>) -> CapturedEvent {
+        rx.recv_timeout(Duration::from_secs(3))
+            .expect("captured synthetic event")
+    }
+
+    #[test]
+    fn live_macos_foreground_input_via_swallowing_event_tap() {
+        let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let magic = 0x534B_4944_0000_0001i64 ^ i64::from(std::process::id());
+        let backend = MacOsInputBackend::with_user_data(magic);
+
+        if !backend.is_permitted() || !cg::event::access::listen_preflight() {
+            if require_live_tcc() {
+                panic!("SKIDACT_REQUIRE_LIVE_TCC=1 set, but InputPost/Listen TCC is not granted");
+            }
+            if !backend.is_permitted() {
+                assert_eq!(
+                    backend.key_down(KeyCode::A),
+                    Err(OsError::PermissionDenied(PermissionKind::InputPost))
+                );
+            }
+            return;
+        }
+
+        let Ok((_tap_guard, rx)) = TapGuard::start(magic) else {
+            if require_live_tcc() {
+                panic!("SKIDACT_REQUIRE_LIVE_TCC=1 set, but CGEventTapCreate failed");
+            }
+            return;
+        };
+
+        let cursor_before = current_cursor_pos();
+        let focused_before = current_focused_pid();
+        let clock = Arc::new(FakeClock::new(1000, 0));
+
+        let mut session = InputSession::open(
+            backend,
+            SharedClock(Arc::clone(&clock)),
+            ForegroundFocusConsent::acknowledge_focus_steal(),
+            DEFAULT_STUCK_KEY_TIMEOUT_MS,
+        )
+        .expect("open live InputSession");
+
+        // Exercise all 6 MacOsInputBackend methods.
+        session.key_down(KeyCode::A).expect("key_down");
+        let e1 = recv_ev(&rx);
+        assert_eq!(e1.ev_type, cg::EventType::KEY_DOWN);
+        assert_eq!(e1.keycode, cg::key_code::ANSI_A);
+
+        session.key_up(KeyCode::A).expect("key_up");
+        let e2 = recv_ev(&rx);
+        assert_eq!(e2.ev_type, cg::EventType::KEY_UP);
+        assert_eq!(e2.keycode, cg::key_code::ANSI_A);
+
+        let target_pt = cursor_before;
+        session
+            .mouse_move(target_pt.x, target_pt.y)
+            .expect("mouse_move");
+        let e3 = recv_ev(&rx);
+        assert_eq!(e3.ev_type, cg::EventType::MOUSE_MOVED);
+        assert!((e3.location.x - target_pt.x).abs() < 1.0);
+        assert!((e3.location.y - target_pt.y).abs() < 1.0);
+
+        session
+            .mouse_down(MouseButton::Left, target_pt.x, target_pt.y)
+            .expect("mouse_down");
+        let e4 = recv_ev(&rx);
+        assert_eq!(e4.ev_type, cg::EventType::LEFT_MOUSE_DOWN);
+
+        session
+            .mouse_up(MouseButton::Left, target_pt.x, target_pt.y)
+            .expect("mouse_up");
+        let e5 = recv_ev(&rx);
+        assert_eq!(e5.ev_type, cg::EventType::LEFT_MOUSE_UP);
+
+        session.scroll(0, 7).expect("scroll");
+        let e6 = recv_ev(&rx);
+        assert_eq!(e6.ev_type, cg::EventType::SCROLL_WHEEL);
+        assert_eq!(e6.scroll_dy, 7);
+
+        // 3s FakeClock watchdog sweep releases stuck key and button.
+        session.key_down(KeyCode::B).expect("stuck key_down");
+        let _ = recv_ev(&rx);
+        session
+            .mouse_down(MouseButton::Right, target_pt.x, target_pt.y)
+            .expect("stuck mouse_down");
+        let _ = recv_ev(&rx);
+        clock.advance_ms(DEFAULT_STUCK_KEY_TIMEOUT_MS);
+        let (swept_keys, swept_btns) = session.sweep_stuck();
+        assert_eq!(swept_keys, vec![KeyCode::B]);
+        assert_eq!(swept_btns, vec![MouseButton::Right]);
+        let mut sweep_types = [recv_ev(&rx).ev_type, recv_ev(&rx).ev_type];
+        sweep_types.sort_by_key(|t| t.0);
+        assert!(sweep_types.contains(&cg::EventType::KEY_UP));
+        assert!(sweep_types.contains(&cg::EventType::RIGHT_MOUSE_UP));
+        drop(session);
+
+        // Panic catch_unwind exercises RAII Drop release_all.
+        let clock2 = Arc::new(FakeClock::new(2000, 0));
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut s = InputSession::open(
+                backend,
+                SharedClock(clock2),
+                ForegroundFocusConsent::acknowledge_focus_steal(),
+                DEFAULT_STUCK_KEY_TIMEOUT_MS,
+            )
+            .expect("open panic session");
+            s.key_down(KeyCode::C).expect("panic key_down");
+            s.mouse_down(MouseButton::Middle, target_pt.x, target_pt.y)
+                .expect("panic mouse_down");
+            panic!("intentional panic for RAII Drop");
+        }));
+        assert!(panic_res.is_err());
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(recv_ev(&rx).ev_type);
+        }
+        assert!(seen.contains(&cg::EventType::KEY_UP));
+        assert!(seen.contains(&cg::EventType::OHTER_MOUSE_UP));
+
+        let cursor_after = current_cursor_pos();
+        assert!(
+            (cursor_after.x - cursor_before.x).abs() <= 0.5
+                && (cursor_after.y - cursor_before.y).abs() <= 0.5,
+            "swallowed synthetic events must not move cursor: before={cursor_before:?}, after={cursor_after:?}"
+        );
+        let focused_after = current_focused_pid();
+        assert_eq!(
+            focused_before, focused_after,
+            "swallowed synthetic input must not change focused_app_pid"
+        );
+    }
 }
