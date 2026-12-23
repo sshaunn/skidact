@@ -9,6 +9,7 @@ use skidact_core::auth::{
 };
 use skidact_net::{
     DisconnectReason, Invite, NetConfig, NetError, NetNode, PeerLink, RpcCallError, TransportMode,
+    UniBackpressure, UniSendError,
 };
 
 fn now_s() -> u64 {
@@ -733,4 +734,432 @@ async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
     hsess.shutdown().await;
     legit_client.close().await;
     stalled_ep.close().await;
+}
+
+async fn setup_uni_pair(
+    host_cfg: NetConfig,
+    client_cfg: NetConfig,
+    pubs: Vec<String>,
+) -> Result<
+    (
+        Arc<NetNode>,
+        Arc<NetNode>,
+        skidact_net::PeerSession,
+        skidact_net::PeerSession,
+    ),
+    String,
+> {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            host_cfg
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0),
+        )
+        .await
+        .map_err(|e| e.to_string())?,
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            client_cfg
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id().0),
+        )
+        .await
+        .map_err(|e| e.to_string())?,
+    );
+    let inv_str = host
+        .mint_invite(&host_kp, client_kp.id(), 60, pubs)
+        .map_err(|e| e.to_string())?;
+    let inv = Invite::decode(&inv_str).map_err(|e| e.to_string())?;
+    let (c_res, h_res) = tokio::join!(client.connect_invite(&inv), host.accept_peer());
+    Ok((
+        host,
+        client,
+        c_res.map_err(|e| e.to_string())?,
+        h_res.map_err(|e| e.to_string())?,
+    ))
+}
+
+#[tokio::test]
+async fn uni_stream_default_disabled_rejects_local_and_remote() {
+    let (host, client, mut csess, mut hsess) = setup_uni_pair(
+        NetConfig::default().with_stream_timeout(Duration::from_millis(250)),
+        NetConfig::default().with_stream_timeout(Duration::from_millis(250)),
+        vec!["video.frame".into()],
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        csess.send_uni("video.frame", vec![1, 2, 3]).await,
+        Err(UniSendError::NotSent(_))
+    ));
+    assert!(matches!(
+        csess.try_send_uni("video.frame", vec![1, 2, 3]),
+        Err(UniSendError::NotSent(_))
+    ));
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+
+    // Remote disabled (0), local enabled (4) -> open_uni times out
+    let (host2, client2, mut csess2, mut hsess2) = setup_uni_pair(
+        NetConfig::default()
+            .with_max_uni_streams(0)
+            .with_stream_timeout(Duration::from_millis(200)),
+        NetConfig::default()
+            .with_max_uni_streams(4)
+            .with_stream_timeout(Duration::from_millis(200)),
+        vec!["video.frame".into()],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        csess2.send_uni("video.frame", vec![9; 16]).await,
+        Err(UniSendError::Timeout)
+    ));
+    csess2.shutdown().await;
+    hsess2.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client2) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host2) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn uni_stream_sktk_403_and_401_expiry() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_uni_streams(8),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_uni_streams(8),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 2, vec!["video.frame".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    let (c_res, h_res) = tokio::join!(client.connect_invite(&inv), host.accept_peer());
+    let mut csess = c_res.unwrap();
+    let mut hsess = h_res.unwrap();
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+
+    // Unauthorized topic -> stream-only 403, session stays alive
+    let _ = csess.send_uni("admin.exec", b"nope".to_vec()).await;
+    csess
+        .send_uni("video.frame", b"ok1".to_vec())
+        .await
+        .unwrap();
+    let f = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.topic, "video.frame");
+    assert_eq!(f.payload, b"ok1");
+
+    // Wait for 2s ticket to expire -> session closes with Expired (401)
+    let reason = tokio::time::timeout(Duration::from_secs(5), hsess.wait_closed())
+        .await
+        .unwrap();
+    assert_eq!(reason, DisconnectReason::Expired);
+
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn uni_stream_host_to_client_allowed_topics() {
+    let (host, client, mut csess, mut hsess) = setup_uni_pair(
+        NetConfig::default().with_max_uni_streams(8),
+        NetConfig::default().with_max_uni_streams(8),
+        vec!["video.frame".into()],
+    )
+    .await
+    .unwrap();
+
+    let mut rx = csess.open_uni_receiver_filtered(
+        UniBackpressure::DropOldest { capacity: 8 },
+        vec!["hud.overlay".into()],
+    );
+
+    let _ = hsess.send_uni("secret.admin", b"blocked".to_vec()).await;
+    hsess
+        .send_uni("hud.overlay", b"allowed".to_vec())
+        .await
+        .unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame.topic, "hud.overlay");
+    assert_eq!(frame.payload, b"allowed");
+
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn uni_stream_drop_oldest_and_drop_newest_429() {
+    let (host, client, mut csess, mut hsess) = setup_uni_pair(
+        NetConfig::default().with_max_uni_streams(16),
+        NetConfig::default().with_max_uni_streams(16),
+        vec!["video.frame".into()],
+    )
+    .await
+    .unwrap();
+
+    // 1. DropOldest { capacity: 2 }
+    let mut rx_oldest = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 2 });
+    for i in 1u8..=5 {
+        csess.send_uni("video.frame", vec![i]).await.unwrap();
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while rx_oldest.dropped_count() < 3 && std::time::Instant::now() < deadline {
+        tokio::task::yield_now().await;
+    }
+    assert!(rx_oldest.dropped_count() >= 3);
+    let mut got = Vec::new();
+    while let Some(f) = rx_oldest.try_recv() {
+        got.push(f.payload);
+    }
+    assert_eq!(got.len(), 2);
+
+    // 2. DropNewest { capacity: 1 } sheds via 429 without stalling MAX_DATA
+    let mut rx_newest = hsess.open_uni_receiver(UniBackpressure::DropNewest { capacity: 1 });
+    for i in 1u8..=16 {
+        let _ = csess.send_uni("video.frame", vec![i; 1024]).await;
+        if rx_newest.dropped_count() >= 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(rx_newest.dropped_count() >= 1);
+    let first = rx_newest.try_recv().unwrap();
+    assert_eq!(first.payload.len(), 1024);
+    // Subsequent send succeeds after draining (drain any in-flight frames from the burst)
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "did not receive post-drain frame"
+        );
+        csess.send_uni("video.frame", vec![99; 64]).await.unwrap();
+        if let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(100), rx_newest.recv()).await
+        {
+            if frame.payload == vec![99; 64] {
+                break;
+            }
+        }
+    }
+
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn uni_stream_try_send_saturation_stats_and_peer_link() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_uni_streams(2),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_uni_streams(2),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 60, vec!["video.frame".into()])
+            .unwrap(),
+    )
+    .unwrap();
+
+    let (link_res, h_res) = tokio::join!(
+        PeerLink::dial_invite(Arc::clone(&client), &inv),
+        host.accept_peer()
+    );
+    let link = link_res.unwrap();
+    let mut hsess = h_res.unwrap();
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 32 });
+
+    // PeerLink::send_uni + try_send_uni saturation
+    link.send_uni("video.frame", b"hello".to_vec())
+        .await
+        .unwrap();
+    let f = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.payload, b"hello");
+
+    let mut saw_saturated = false;
+    for _ in 0..32 {
+        if matches!(
+            link.try_send_uni("video.frame", vec![0xAA; 512 * 1024]),
+            Err(UniSendError::Saturated)
+        ) {
+            saw_saturated = true;
+            break;
+        }
+    }
+    assert!(saw_saturated, "try_send_uni must report Saturated");
+
+    // path_rtt & transport_stats
+    assert!(hsess.path_rtt().is_some());
+    let stats = hsess.transport_stats().unwrap();
+    assert!(!stats.is_relay);
+    assert!(stats.sent_bytes > 0);
+
+    // Disconnect host session -> PeerLink returns NotSent without replaying stale frames
+    hsess.shutdown().await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if matches!(
+            link.try_send_uni("video.frame", b"stale".to_vec()),
+            Err(UniSendError::NotSent(_))
+        ) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "PeerLink did not observe disconnect"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert!(matches!(
+        link.send_uni("video.frame", b"stale".to_vec()).await,
+        Err(UniSendError::NotSent(_))
+    ));
+
+    link.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn rpc_64b_non_starvation_under_uni_saturation() {
+    let (host, client, csess, mut hsess) = setup_uni_pair(
+        NetConfig::default().with_max_uni_streams(16),
+        NetConfig::default().with_max_uni_streams(16),
+        vec!["mcp".into(), "video.frame".into()],
+    )
+    .await
+    .unwrap();
+
+    hsess.serve(|_peer, _svc, body| async move { Ok(body) });
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 16 });
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+
+    let csess = Arc::new(csess);
+    let mut uni_tasks = Vec::new();
+    for _ in 0..4 {
+        let s = Arc::clone(&csess);
+        uni_tasks.push(tokio::spawn(async move {
+            let chunk = vec![0x5Au8; 256 * 1024];
+            for _ in 0..10 {
+                let _ = s.send_uni("video.frame", chunk.clone()).await;
+            }
+        }));
+    }
+
+    let mut max_rpc = Duration::ZERO;
+    for _ in 0..20 {
+        let t0 = std::time::Instant::now();
+        let resp = csess.call("mcp", vec![0x42; 64]).await.unwrap();
+        assert_eq!(resp.len(), 64);
+        max_rpc = max_rpc.max(t0.elapsed());
+    }
+    assert!(
+        max_rpc < Duration::from_millis(500),
+        "64B RPC starved under uni saturation: max={max_rpc:?}"
+    );
+
+    for t in uni_tasks {
+        let _ = t.await;
+    }
+    if let Ok(mut s) = Arc::try_unwrap(csess) {
+        s.shutdown().await;
+    }
+    hsess.shutdown().await;
+    let _ = drain.await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
 }

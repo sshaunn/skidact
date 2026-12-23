@@ -10,6 +10,11 @@ pub(crate) const MAX_CONCURRENT_STREAMS: u32 = 64;
 pub(crate) const MAX_RPC_BYTES: usize = 1024 * 1024;
 const RECEIVE_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 const STREAM_RECEIVE_WINDOW_BYTES: u32 = 1024 * 1024;
+const UNI_SEND_WINDOW_BYTES: u64 = 12 * 1024 * 1024;
+const UNI_RECEIVE_WINDOW_BYTES: u32 = 12 * 1024 * 1024;
+const UNI_STREAM_RECEIVE_WINDOW_BYTES: u32 = 2 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_UNI_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_ALLOWED_UNI_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -65,6 +70,8 @@ pub struct NetConfig {
     pub max_per_peer: usize,
     pub io_timeout: Duration,
     pub stream_timeout: Duration,
+    pub max_uni_streams: u32,
+    pub max_uni_bytes: usize,
 }
 
 impl Default for NetConfig {
@@ -78,6 +85,8 @@ impl Default for NetConfig {
             max_per_peer: 1,
             io_timeout: Duration::from_secs(10),
             stream_timeout: Duration::from_secs(15),
+            max_uni_streams: 0,
+            max_uni_bytes: DEFAULT_MAX_UNI_BYTES,
         }
     }
 }
@@ -131,6 +140,18 @@ impl NetConfig {
         self
     }
 
+    #[must_use]
+    pub fn with_max_uni_streams(mut self, n: u32) -> Self {
+        self.max_uni_streams = n.min(MAX_CONCURRENT_STREAMS);
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_uni_bytes(mut self, n: usize) -> Self {
+        self.max_uni_bytes = n.clamp(1, MAX_ALLOWED_UNI_BYTES);
+        self
+    }
+
     pub(crate) fn build_relay_mode(&self) -> Result<RelayMode, NetError> {
         if self.relay_urls.is_empty() {
             return Ok(RelayMode::Disabled);
@@ -147,24 +168,36 @@ impl NetConfig {
         Ok(RelayMode::Custom(RelayMap::from_iter(cfgs)))
     }
 
-    pub(crate) fn server_transport(&self) -> QuicTransportConfig {
+    fn build_transport(&self, max_bidi: u32) -> QuicTransportConfig {
+        let uni = self.max_uni_streams.min(MAX_CONCURRENT_STREAMS);
+        let (send_win, recv_win, stream_recv_win) = if uni > 0 {
+            (
+                UNI_SEND_WINDOW_BYTES,
+                UNI_RECEIVE_WINDOW_BYTES,
+                UNI_STREAM_RECEIVE_WINDOW_BYTES,
+            )
+        } else {
+            (
+                u64::from(RECEIVE_WINDOW_BYTES),
+                RECEIVE_WINDOW_BYTES,
+                STREAM_RECEIVE_WINDOW_BYTES,
+            )
+        };
         QuicTransportConfig::builder()
-            .send_window(u64::from(RECEIVE_WINDOW_BYTES))
-            .receive_window(VarInt::from_u32(RECEIVE_WINDOW_BYTES))
-            .stream_receive_window(VarInt::from_u32(STREAM_RECEIVE_WINDOW_BYTES))
-            .max_concurrent_bidi_streams(VarInt::from_u32(MAX_CONCURRENT_STREAMS))
-            .max_concurrent_uni_streams(VarInt::from_u32(0))
+            .send_window(send_win)
+            .receive_window(VarInt::from_u32(recv_win))
+            .stream_receive_window(VarInt::from_u32(stream_recv_win))
+            .max_concurrent_bidi_streams(VarInt::from_u32(max_bidi))
+            .max_concurrent_uni_streams(VarInt::from_u32(uni))
             .build()
     }
 
+    pub(crate) fn server_transport(&self) -> QuicTransportConfig {
+        self.build_transport(MAX_CONCURRENT_STREAMS)
+    }
+
     pub(crate) fn client_transport(&self) -> QuicTransportConfig {
-        // Asymmetric mTLS: client forbids server-initiated bidirectional or unidirectional streams.
-        QuicTransportConfig::builder()
-            .send_window(u64::from(RECEIVE_WINDOW_BYTES))
-            .receive_window(VarInt::from_u32(RECEIVE_WINDOW_BYTES))
-            .stream_receive_window(VarInt::from_u32(STREAM_RECEIVE_WINDOW_BYTES))
-            .max_concurrent_bidi_streams(VarInt::from_u32(0))
-            .max_concurrent_uni_streams(VarInt::from_u32(0))
-            .build()
+        // Asymmetric mTLS: client forbids server-initiated bidirectional streams.
+        self.build_transport(0)
     }
 }

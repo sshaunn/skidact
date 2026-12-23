@@ -6,6 +6,7 @@ use skidact_core::auth::{
 };
 use tokio::time::timeout;
 
+use crate::rpc::RPC_PRIORITY;
 use crate::NetError;
 
 const ACK_OK: u8 = 0;
@@ -33,6 +34,7 @@ pub(crate) async fn client_handshake(
             .open_bi()
             .await
             .map_err(|e| NetError::Transport(e.to_string()))?;
+        let _ = s0.set_priority(RPC_PRIORITY);
         s0.write_all(&(ticket_bytes.len() as u32).to_le_bytes())
             .await
             .map_err(|e| NetError::Transport(e.to_string()))?;
@@ -69,6 +71,7 @@ pub(crate) async fn host_handshake(
             .accept_bi()
             .await
             .map_err(|e| NetError::Transport(e.to_string()))?;
+        let _ = s0.set_priority(RPC_PRIORITY);
         let mut len_b = [0u8; 4];
         if let Err(e) = r0.read_exact(&mut len_b).await {
             send_ack_and_wait(s0, ACK_REJECTED).await;

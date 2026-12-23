@@ -8,10 +8,11 @@ use skidact_core::clock::FakeClock;
 use skidact_os::ax::{
     sanitize_text, AxAction, AxBounds, AxNode, BackgroundAx, WindowBounds, WindowId, WindowInfo,
 };
+use skidact_os::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
 use skidact_os::input::{
     ForegroundFocusConsent, InputSession, KeyCode, DEFAULT_STUCK_KEY_TIMEOUT_MS,
 };
-use skidact_os::mock::{MockInputBackend, MockOs};
+use skidact_os::mock::{MockCapture, MockInputBackend, MockOs};
 
 fn percentile_ns(sorted: &[u64], pct: f64) -> u64 {
     let n = sorted.len();
@@ -159,6 +160,18 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
         let _ = sess.sweep_stuck();
         Ok(())
     })?;
+
+    let cap = MockCapture::new();
+    bench_loop(out, "mock_capture_1080p", 50, 500, |_| {
+        let frame = cap
+            .capture(
+                CaptureTarget::Display(DisplayId(1)),
+                CaptureOptions::default(),
+            )
+            .map_err(|e| format!("mock capture: {e}"))?;
+        black_box(frame);
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -176,6 +189,8 @@ mod macos_live {
     use cidre::{cf, cg};
     use skidact_core::clock::FakeClock;
     use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
+    use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
+    use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions, MacOsClipboard};
     use skidact_os::doctor::{NativeOsDoctor, OsDoctor, PermissionStatus};
     use skidact_os::input::{
         ForegroundFocusConsent, InputSession, KeyCode, MacOsInputBackend,
@@ -559,6 +574,49 @@ app.run()
                 Ok(())
             })?;
         }
+
+        if report.screen_capture != PermissionStatus::Granted {
+            if require_tcc {
+                return Err("SKIDACT_REQUIRE_LIVE_TCC=1 but ScreenCapture TCC not granted".into());
+            }
+            let _ = writeln!(
+                out,
+                "macos_capture_display        |   SKIP (no ScreenCapture TCC)"
+            );
+        } else {
+            let cap = NativeScreenCapture::new();
+            let displays = cap
+                .list_displays()
+                .map_err(|e| format!("list_displays: {e}"))?;
+            let primary = displays
+                .iter()
+                .find(|d| d.is_primary)
+                .or_else(|| displays.first())
+                .ok_or_else(|| "no displays found".to_string())?;
+            let opts = CaptureOptions {
+                max_width: 1280,
+                max_height: 1280,
+                ..Default::default()
+            };
+            bench_loop(out, "macos_capture_display", 3, 20, |_| {
+                let frame = cap
+                    .capture(CaptureTarget::Display(primary.id), opts)
+                    .map_err(|e| format!("capture display: {e}"))?;
+                std::hint::black_box(frame);
+                Ok(())
+            })?;
+        }
+
+        let cb = MacOsClipboard::unique_ephemeral();
+        bench_loop(out, "macos_clipboard_ephemeral", 20, 500, |i| {
+            let msg = format!("bench-{i}");
+            let _ = cb
+                .write_text(&msg, ClipboardWriteOptions::default())
+                .map_err(|e| format!("write_text: {e}"))?;
+            let read = cb.read_text().map_err(|e| format!("read_text: {e}"))?;
+            std::hint::black_box(read);
+            Ok(())
+        })?;
         Ok(())
     }
 }

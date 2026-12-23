@@ -24,6 +24,10 @@ impl DoctorReport {
     pub fn can_input(&self) -> bool {
         self.input_post == PermissionStatus::Granted
     }
+
+    pub fn can_capture(&self) -> bool {
+        self.screen_capture == PermissionStatus::Granted
+    }
 }
 
 pub trait OsDoctor: Send + Sync {

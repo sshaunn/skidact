@@ -1,0 +1,202 @@
+use std::sync::Mutex;
+
+use cidre::{arc, ns, objc};
+
+use crate::clipboard::{
+    Clipboard, ClipboardEntry, ClipboardSensitivity, ClipboardSnapshot, ClipboardWriteOptions,
+};
+use crate::error::OsError;
+
+const TRANSIENT_TYPE: &str = "org.nspasteboard.TransientType";
+const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
+
+#[derive(Debug)]
+enum PasteboardKind {
+    General,
+    Named { name: String, ephemeral: bool },
+}
+
+/// Native macOS clipboard backed by `NSPasteboard`.
+#[derive(Debug)]
+pub struct MacOsClipboard {
+    kind: PasteboardKind,
+    lock: Mutex<()>,
+}
+
+impl MacOsClipboard {
+    /// Returns a handle to the shared system general pasteboard.
+    pub fn general() -> Self {
+        Self {
+            kind: PasteboardKind::General,
+            lock: Mutex::new(()),
+        }
+    }
+
+    /// Creates an isolated ephemeral pasteboard via `pasteboardWithUniqueName`.
+    /// Released globally on `Drop`.
+    pub fn unique_ephemeral() -> Self {
+        let name = objc::ar_pool(|| {
+            let pb = ns::Pasteboard::with_unique_name();
+            pb.name().to_string()
+        });
+        Self {
+            kind: PasteboardKind::Named {
+                name,
+                ephemeral: true,
+            },
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn pasteboard(&self) -> arc::R<ns::Pasteboard> {
+        match &self.kind {
+            PasteboardKind::General => ns::Pasteboard::general(),
+            PasteboardKind::Named { name, .. } => {
+                let ns_name = ns::String::with_str(name);
+                ns::Pasteboard::with_name(&ns_name)
+            }
+        }
+    }
+
+    fn with_locked_pb<R: Clone>(
+        &self,
+        f: impl FnOnce(&mut ns::Pasteboard) -> R,
+    ) -> Result<R, OsError> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| OsError::ActionFailed("clipboard mutex poisoned".into()))?;
+        Ok(objc::ar_pool(|| {
+            let mut pb = self.pasteboard();
+            f(&mut pb)
+        }))
+    }
+}
+
+impl Drop for MacOsClipboard {
+    fn drop(&mut self) {
+        if let PasteboardKind::Named {
+            ephemeral: true, ..
+        } = &self.kind
+        {
+            if let Ok(_guard) = self.lock.lock() {
+                objc::ar_pool(|| {
+                    let pb = self.pasteboard();
+                    pb.release_globally();
+                });
+            }
+        }
+    }
+}
+
+fn is_promise_uti(uti: &str) -> bool {
+    uti.contains("promise")
+        || uti.starts_with("com.apple.NSFilePromise")
+        || uti == "com.apple.pasteboard.promised-file-content"
+        || uti == "com.apple.pasteboard.promised-file-url"
+}
+
+impl Clipboard for MacOsClipboard {
+    fn change_count(&self) -> Result<i64, OsError> {
+        self.with_locked_pb(|pb| pb.change_count() as i64)
+    }
+
+    fn read_text(&self) -> Result<Option<String>, OsError> {
+        self.with_locked_pb(|pb| {
+            pb.string_for_type(ns::pasteboard_types::string())
+                .map(|s| s.to_string())
+        })
+    }
+
+    fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError> {
+        self.with_locked_pb(|pb| {
+            let _ = pb.clear_contents();
+            let ns_str = ns::String::with_str(text);
+            if !pb.set_string_for_type(&ns_str, ns::pasteboard_types::string()) {
+                return Err(OsError::ActionFailed(
+                    "NSPasteboard setString:forType: failed".into(),
+                ));
+            }
+            let marker = match options.sensitivity {
+                ClipboardSensitivity::Normal => None,
+                ClipboardSensitivity::Transient => Some(TRANSIENT_TYPE),
+                ClipboardSensitivity::Concealed => Some(CONCEALED_TYPE),
+            };
+            if let Some(uti) = marker {
+                let ns_uti = ns::String::with_str(uti);
+                let empty = ns::Data::with_bytes(&[]);
+                let _ = pb.set_data_for_type(Some(&empty), &ns_uti);
+            }
+            Ok(pb.change_count() as i64)
+        })?
+    }
+
+    fn clear(&self) -> Result<i64, OsError> {
+        self.with_locked_pb(|pb| pb.clear_contents() as i64)
+    }
+
+    fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
+        self.with_locked_pb(|pb| {
+            let change_count = pb.change_count() as i64;
+            let mut entries = Vec::new();
+            let mut complete = true;
+            let mut total_bytes: usize = 0;
+
+            let Some(types) = pb.types() else {
+                return ClipboardSnapshot {
+                    change_count,
+                    entries,
+                    complete,
+                };
+            };
+
+            for uti_ns in types.iter() {
+                let uti = uti_ns.to_string();
+                if is_promise_uti(&uti) {
+                    complete = false;
+                    continue;
+                }
+                let Some(data_ns) = pb.data_for_type(uti_ns) else {
+                    complete = false;
+                    continue;
+                };
+                let slice = data_ns.as_slice();
+                if total_bytes.saturating_add(slice.len()) > max_total_bytes {
+                    complete = false;
+                    break;
+                }
+                total_bytes = total_bytes.saturating_add(slice.len());
+                entries.push(ClipboardEntry {
+                    uti,
+                    data: slice.to_vec(),
+                });
+            }
+
+            ClipboardSnapshot {
+                change_count,
+                entries,
+                complete,
+            }
+        })
+    }
+
+    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
+        self.with_locked_pb(|pb| {
+            if (pb.change_count() as i64) != snapshot.change_count {
+                return Ok(false);
+            }
+            let _ = pb.clear_contents();
+            for entry in &snapshot.entries {
+                let uti = ns::String::with_str(&entry.uti);
+                let data = ns::Data::with_bytes(&entry.data);
+                if !pb.set_data_for_type(Some(&data), &uti) {
+                    return Err(OsError::ActionFailed(format!(
+                        "NSPasteboard restore failed for UTI {}",
+                        entry.uti
+                    )));
+                }
+            }
+            Ok(true)
+        })?
+    }
+}

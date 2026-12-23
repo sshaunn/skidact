@@ -19,6 +19,7 @@ fn tck_doctor_report_and_helpers() {
     let r = mock.check();
     assert!(r.can_ax());
     assert!(r.can_input());
+    assert!(r.can_capture());
 
     mock.set_doctor_report(DoctorReport {
         accessibility: PermissionStatus::Denied,
@@ -29,6 +30,7 @@ fn tck_doctor_report_and_helpers() {
     let r2 = mock.check();
     assert!(!r2.can_ax());
     assert!(!r2.can_input());
+    assert!(r2.can_capture());
     assert_eq!(r2.screen_capture, PermissionStatus::Granted);
 }
 
@@ -51,6 +53,7 @@ fn tck_error_display_and_eq() {
         OsError::UnsupportedPlatform,
         OsError::InvalidInput("bad".into()),
         OsError::WatchdogTriggered,
+        OsError::Timeout,
         OsError::ActionFailed("boom".into()),
     ];
     for err in errs {
@@ -737,5 +740,193 @@ mod input_tck {
                 Err(OsError::PermissionDenied(PermissionKind::InputPost))
             );
         }
+    }
+}
+
+#[cfg(all(feature = "capture", feature = "mock"))]
+mod capture_tck {
+    use skidact_os::capture::{
+        CaptureOptions, CaptureTarget, ColorSpace, DisplayId, PixelFormat, ScreenCapture,
+    };
+    use skidact_os::error::{OsError, PermissionKind};
+    use skidact_os::mock::MockCapture;
+
+    #[test]
+    fn tck_capture_options_clamp_and_mock_capture() {
+        let clamped = CaptureOptions {
+            pixel_format: PixelFormat::Bgra8,
+            color_space: ColorSpace::DisplayP3,
+            include_cursor: true,
+            max_width: 0,
+            max_height: 99_999,
+            max_bytes: 1,
+            timeout_ms: 1,
+        }
+        .clamp();
+        assert_eq!(clamped.max_width, 1);
+        assert_eq!(clamped.max_height, 8192);
+        assert_eq!(clamped.max_bytes, 4);
+        assert_eq!(clamped.timeout_ms, 50);
+
+        let cap = MockCapture::new();
+        assert!(cap.is_permitted());
+        let displays = cap.list_displays().expect("list_displays");
+        assert_eq!(displays.len(), 1);
+        let d = &displays[0];
+        assert!(d.is_primary);
+
+        let frame = cap
+            .capture(CaptureTarget::Display(d.id), CaptureOptions::default())
+            .expect("capture display");
+        assert_eq!(frame.width, 1920);
+        assert_eq!(frame.height, 1080);
+        assert_eq!(frame.bytes_per_row, 1920 * 4);
+        assert_eq!(frame.data.len(), 1920 * 1080 * 4);
+
+        let scaled = cap
+            .capture(
+                CaptureTarget::Display(d.id),
+                CaptureOptions {
+                    max_width: 960,
+                    max_height: 960,
+                    ..Default::default()
+                },
+            )
+            .expect("scaled capture");
+        assert_eq!(scaled.width, 960);
+        assert_eq!(scaled.height, 540);
+
+        assert_eq!(
+            cap.capture(
+                CaptureTarget::Window {
+                    pid: 99,
+                    os_window_id: 1
+                },
+                CaptureOptions::default()
+            ),
+            Err(OsError::WindowNotFound)
+        );
+
+        cap.add_window(99, 1, 320, 240);
+        let wframe = cap
+            .capture(
+                CaptureTarget::Window {
+                    pid: 99,
+                    os_window_id: 1,
+                },
+                CaptureOptions::default(),
+            )
+            .expect("window capture");
+        assert_eq!(wframe.width, 320);
+        assert_eq!(wframe.height, 240);
+
+        assert!(matches!(
+            cap.capture(
+                CaptureTarget::Display(DisplayId(1)),
+                CaptureOptions {
+                    max_bytes: 16,
+                    ..Default::default()
+                }
+            ),
+            Err(OsError::InvalidInput(_))
+        ));
+
+        cap.set_fault(Some(OsError::Timeout));
+        assert_eq!(
+            cap.capture(CaptureTarget::Display(d.id), CaptureOptions::default()),
+            Err(OsError::Timeout)
+        );
+        cap.set_fault(None);
+
+        cap.set_permitted(false);
+        assert!(!cap.is_permitted());
+        assert_eq!(
+            cap.list_displays(),
+            Err(OsError::PermissionDenied(PermissionKind::ScreenCapture))
+        );
+        assert_eq!(
+            cap.capture(CaptureTarget::Display(d.id), CaptureOptions::default()),
+            Err(OsError::PermissionDenied(PermissionKind::ScreenCapture))
+        );
+    }
+
+    #[cfg(feature = "ax")]
+    #[test]
+    fn tck_capture_target_from_window_id() {
+        use skidact_os::ax::WindowId;
+        let target = CaptureTarget::from(WindowId {
+            pid: 42,
+            os_window_id: 777,
+        });
+        assert_eq!(
+            target,
+            CaptureTarget::Window {
+                pid: 42,
+                os_window_id: 777
+            }
+        );
+    }
+}
+
+#[cfg(all(feature = "clipboard", feature = "mock"))]
+mod clipboard_tck {
+    use skidact_os::clipboard::{Clipboard, ClipboardSensitivity, ClipboardWriteOptions};
+    use skidact_os::mock::MockClipboard;
+
+    #[test]
+    fn tck_mock_clipboard_sensitivity_snapshot_and_cas() {
+        let cb = MockClipboard::new();
+        let c0 = cb.change_count().expect("initial count");
+        assert_eq!(cb.read_text().expect("empty read"), None);
+
+        let c1 = cb
+            .write_text("alpha", ClipboardWriteOptions::default())
+            .expect("write normal");
+        assert!(c1 > c0);
+        assert_eq!(
+            cb.read_text().expect("read alpha").as_deref(),
+            Some("alpha")
+        );
+
+        let snap = cb.snapshot(4096).expect("snapshot");
+        assert!(snap.complete);
+        assert_eq!(snap.change_count, c1);
+
+        let trunc = cb.snapshot(2).expect("truncated snapshot");
+        assert!(!trunc.complete);
+        assert!(trunc.entries.is_empty());
+
+        assert!(cb.restore_if_unchanged(&snap).expect("cas restore ok"));
+
+        let _ = cb
+            .write_text(
+                "secret",
+                ClipboardWriteOptions {
+                    sensitivity: ClipboardSensitivity::Concealed,
+                },
+            )
+            .expect("write concealed");
+        assert!(cb
+            .current_utis()
+            .contains(&"org.nspasteboard.ConcealedType".to_string()));
+        assert!(!cb.restore_if_unchanged(&snap).expect("cas stale rejected"));
+
+        let _ = cb
+            .write_text(
+                "temp",
+                ClipboardWriteOptions {
+                    sensitivity: ClipboardSensitivity::Transient,
+                },
+            )
+            .expect("write transient");
+        assert!(cb
+            .current_utis()
+            .contains(&"org.nspasteboard.TransientType".to_string()));
+
+        cb.set_has_promise(true);
+        assert!(!cb.snapshot(4096).expect("promise snapshot").complete);
+
+        let _ = cb.clear().expect("clear");
+        assert_eq!(cb.read_text().expect("after clear"), None);
     }
 }

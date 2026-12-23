@@ -1,0 +1,60 @@
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub use macos::MacOsClipboard;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::OsError;
+
+/// Default maximum total bytes read during a clipboard snapshot (16 MiB).
+pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Sensitivity marker attached to clipboard writes.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipboardSensitivity {
+    Normal,
+    Transient,
+    Concealed,
+}
+
+/// Options controlling how text is written to the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardWriteOptions {
+    pub sensitivity: ClipboardSensitivity,
+}
+
+impl Default for ClipboardWriteOptions {
+    fn default() -> Self {
+        Self {
+            sensitivity: ClipboardSensitivity::Normal,
+        }
+    }
+}
+
+/// Single UTI-typed payload captured in a clipboard snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardEntry {
+    pub uti: String,
+    pub data: Vec<u8>,
+}
+
+/// Bounded snapshot of clipboard contents for compare-and-swap restoration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardSnapshot {
+    pub change_count: i64,
+    pub entries: Vec<ClipboardEntry>,
+    pub complete: bool,
+}
+
+/// Cross-platform clipboard interface with CAS snapshot/restore support.
+pub trait Clipboard: Send + Sync {
+    fn change_count(&self) -> Result<i64, OsError>;
+    fn read_text(&self) -> Result<Option<String>, OsError>;
+    fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError>;
+    fn clear(&self) -> Result<i64, OsError>;
+    fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError>;
+    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError>;
+}

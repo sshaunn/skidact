@@ -12,6 +12,8 @@ default = ["doctor", "ax"]
 doctor = ["dep:cidre"]
 ax = ["dep:cidre"]
 foreground-input = ["dep:skidact-core", "dep:cidre"]
+capture = ["dep:cidre", "cidre?/sc", "cidre?/blocks", "cidre?/macos_14_0"]
+clipboard = ["dep:cidre", "cidre?/app", "cidre?/ca", "cidre?/blocks"]
 mock = []
 
 [dependencies]
@@ -24,4 +26,4 @@ cidre = { version = "0.30", default-features = false, features = ["ax", "cg"], o
 [[bench]]
 name = "os_perf"
 harness = false
-required-features = ["doctor", "ax", "foreground-input", "mock"]
+required-features = ["doctor", "ax", "foreground-input", "capture", "clipboard", "mock"]
