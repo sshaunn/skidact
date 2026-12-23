@@ -1,13 +1,13 @@
 #[cfg(feature = "ax")]
 mod ax;
 #[cfg(feature = "foreground-input")]
-pub mod input;
+mod input;
 
 #[cfg(feature = "foreground-input")]
 pub use input::{MockInputBackend, RecordedInputEvent};
 
 #[cfg(feature = "ax")]
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 #[cfg(any(feature = "ax", feature = "doctor"))]
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +17,7 @@ use crate::ax::{AxNode, WindowId, WindowInfo};
 use crate::doctor::{DoctorReport, OsDoctor, PermissionStatus};
 
 #[cfg(feature = "ax")]
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordedAxAction {
     Press { handle: String },
@@ -50,12 +51,12 @@ impl MockNodeTemplate {
 #[derive(Debug, Clone)]
 pub(crate) struct MockHandle {
     pub expected_role: String,
-    pub expected_title: Option<String>,
-    pub max_text_bytes: usize,
+    pub expected_raw_title: Option<String>,
     pub live_role: String,
     pub live_title: Option<String>,
 }
 
+#[cfg(any(feature = "ax", feature = "doctor"))]
 #[derive(Debug)]
 pub(crate) struct MockOsState {
     #[cfg(feature = "doctor")]
@@ -71,7 +72,7 @@ pub(crate) struct MockOsState {
     #[cfg(feature = "ax")]
     pub epoch: u64,
     #[cfg(feature = "ax")]
-    pub handles: HashMap<String, MockHandle>,
+    pub handle_windows: VecDeque<(WindowId, HashMap<String, MockHandle>)>,
     #[cfg(feature = "ax")]
     pub action_log: Vec<RecordedAxAction>,
     #[cfg(feature = "ax")]
@@ -85,7 +86,7 @@ pub struct MockOs {
     #[cfg(any(feature = "ax", feature = "doctor"))]
     pub(crate) state: Arc<Mutex<MockOsState>>,
     #[cfg(not(any(feature = "ax", feature = "doctor")))]
-    _state: core::marker::PhantomData<MockOsState>,
+    _private: (),
 }
 
 impl Default for MockOs {
@@ -96,45 +97,42 @@ impl Default for MockOs {
 
 impl MockOs {
     pub fn new() -> Self {
-        let state = MockOsState {
-            #[cfg(feature = "doctor")]
-            report: DoctorReport {
-                accessibility: PermissionStatus::Granted,
-                screen_capture: PermissionStatus::Granted,
-                input_post: PermissionStatus::Granted,
-                input_listen: PermissionStatus::Granted,
-            },
-            #[cfg(feature = "ax")]
-            trusted: true,
-            #[cfg(feature = "ax")]
-            focused_pid: None,
-            #[cfg(feature = "ax")]
-            windows: Vec::new(),
-            #[cfg(feature = "ax")]
-            trees: HashMap::new(),
-            #[cfg(feature = "ax")]
-            epoch: 0,
-            #[cfg(feature = "ax")]
-            handles: HashMap::new(),
-            #[cfg(feature = "ax")]
-            action_log: Vec::new(),
-            #[cfg(feature = "ax")]
-            fail_list_windows: false,
-            #[cfg(feature = "ax")]
-            fail_perform: false,
-        };
         #[cfg(any(feature = "ax", feature = "doctor"))]
         {
+            let state = MockOsState {
+                #[cfg(feature = "doctor")]
+                report: DoctorReport {
+                    accessibility: PermissionStatus::Granted,
+                    screen_capture: PermissionStatus::Granted,
+                    input_post: PermissionStatus::Granted,
+                    input_listen: PermissionStatus::Granted,
+                },
+                #[cfg(feature = "ax")]
+                trusted: true,
+                #[cfg(feature = "ax")]
+                focused_pid: None,
+                #[cfg(feature = "ax")]
+                windows: Vec::new(),
+                #[cfg(feature = "ax")]
+                trees: HashMap::new(),
+                #[cfg(feature = "ax")]
+                epoch: 0,
+                #[cfg(feature = "ax")]
+                handle_windows: VecDeque::new(),
+                #[cfg(feature = "ax")]
+                action_log: Vec::new(),
+                #[cfg(feature = "ax")]
+                fail_list_windows: false,
+                #[cfg(feature = "ax")]
+                fail_perform: false,
+            };
             Self {
                 state: Arc::new(Mutex::new(state)),
             }
         }
         #[cfg(not(any(feature = "ax", feature = "doctor")))]
         {
-            let _ = state;
-            Self {
-                _state: core::marker::PhantomData,
-            }
+            Self { _private: () }
         }
     }
 
@@ -179,8 +177,11 @@ impl MockOs {
     #[cfg(feature = "ax")]
     pub fn mutate_live_title(&self, handle: &str, new_title: Option<String>) {
         if let Ok(mut g) = self.state.lock() {
-            if let Some(ent) = g.handles.get_mut(handle) {
-                ent.live_title = new_title;
+            for (_, table) in g.handle_windows.iter_mut().rev() {
+                if let Some(ent) = table.get_mut(handle) {
+                    ent.live_title = new_title;
+                    break;
+                }
             }
         }
     }

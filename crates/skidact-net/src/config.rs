@@ -12,6 +12,7 @@ const RECEIVE_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 const STREAM_RECEIVE_WINDOW_BYTES: u32 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum TransportMode {
     #[default]
     DirectAndRelay,
@@ -19,12 +20,14 @@ pub enum TransportMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DisconnectReason {
     Closed,
     Expired,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NetError {
     Auth(AuthError),
     InvalidRelayUrl,
@@ -52,6 +55,7 @@ impl From<AuthError> for NetError {
 
 /// Minimal transport configuration for `NetNode`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct NetConfig {
     pub relay_urls: Vec<String>,
     pub transport_mode: TransportMode,
@@ -79,6 +83,54 @@ impl Default for NetConfig {
 }
 
 impl NetConfig {
+    #[must_use]
+    pub fn with_allow_peers(mut self, allow_peers: Vec<NodeId>) -> Self {
+        self.allow_peers = allow_peers;
+        self
+    }
+
+    #[must_use]
+    pub fn with_ticket_issuer(mut self, ticket_issuer: [u8; 32]) -> Self {
+        self.ticket_issuer = ticket_issuer;
+        self
+    }
+
+    #[must_use]
+    pub fn with_transport_mode(mut self, transport_mode: TransportMode) -> Self {
+        self.transport_mode = transport_mode;
+        self
+    }
+
+    #[must_use]
+    pub fn with_relay_urls(mut self, relay_urls: Vec<String>) -> Self {
+        self.relay_urls = relay_urls;
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_peers(mut self, max_peers: usize) -> Self {
+        self.max_peers = max_peers;
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_per_peer(mut self, max_per_peer: usize) -> Self {
+        self.max_per_peer = max_per_peer;
+        self
+    }
+
+    #[must_use]
+    pub fn with_io_timeout(mut self, io_timeout: Duration) -> Self {
+        self.io_timeout = io_timeout;
+        self
+    }
+
+    #[must_use]
+    pub fn with_stream_timeout(mut self, stream_timeout: Duration) -> Self {
+        self.stream_timeout = stream_timeout;
+        self
+    }
+
     pub(crate) fn build_relay_mode(&self) -> Result<RelayMode, NetError> {
         if self.relay_urls.is_empty() {
             return Ok(RelayMode::Disabled);
@@ -89,6 +141,7 @@ impl NetConfig {
                 return Err(NetError::InvalidRelayUrl);
             }
             let url: RelayUrl = raw.parse().map_err(|_| NetError::InvalidRelayUrl)?;
+            crate::invite::validate_relay_url_safe(&url)?;
             cfgs.push(RelayConfig::from(url));
         }
         Ok(RelayMode::Custom(RelayMap::from_iter(cfgs)))

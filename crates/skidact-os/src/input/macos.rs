@@ -1,21 +1,37 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use cidre::{arc, cg};
 
 use crate::error::{OsError, PermissionKind};
-use crate::input::{ForegroundInputBackend, KeyCode, MouseButton};
+use crate::input::{ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton};
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct MacOsInputBackend {
     user_data: Option<i64>,
+    flags: Arc<AtomicU64>,
 }
 
 impl MacOsInputBackend {
-    pub const fn new() -> Self {
-        Self { user_data: None }
+    pub fn new(_consent: &ForegroundFocusConsent) -> Self {
+        Self {
+            user_data: None,
+            flags: Arc::new(AtomicU64::new(0)),
+        }
     }
 
-    pub const fn with_user_data(tag: i64) -> Self {
+    pub fn with_user_data(_consent: &ForegroundFocusConsent, tag: i64) -> Self {
         Self {
             user_data: Some(tag),
+            flags: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn apply_flags(&self, ev: &mut arc::R<cg::Event>) {
+        let active = self.flags.load(Ordering::Acquire);
+        if active != 0 {
+            let merged = ev.flags().0 | active;
+            ev.set_flags(cg::EventFlags(merged));
         }
     }
 
@@ -24,6 +40,95 @@ impl MacOsInputBackend {
             ev.set_field_i64(cg::EventField::EVENT_SOURCE_USER_DATA, tag);
         }
         ev.post(cg::EventTapLocation::Hid);
+    }
+
+    fn post_key(&self, key: KeyCode, down: bool) -> Result<(), OsError> {
+        ensure_permitted()?;
+        let key = canonicalize_key(key);
+        let mut ev = cg::Event::keyboard(None, map_key(key), down)
+            .ok_or_else(|| OsError::ActionFailed("create keyboard event".into()))?;
+        if let Some(mask) = modifier_flag(key) {
+            let updated = if down {
+                self.flags.fetch_or(mask.0, Ordering::AcqRel) | mask.0
+            } else {
+                self.flags.fetch_and(!mask.0, Ordering::AcqRel) & !mask.0
+            };
+            ev.set_type(cg::EventType::FLAGS_CHANGED);
+            ev.set_flags(cg::EventFlags(updated));
+        } else {
+            self.apply_flags(&mut ev);
+        }
+        self.post_event(ev);
+        Ok(())
+    }
+}
+
+pub(crate) fn canonicalize_key(key: KeyCode) -> KeyCode {
+    use cg::key_code as k;
+    let KeyCode::Raw(code) = key else {
+        return key;
+    };
+    match code {
+        c if c == k::ANSI_A => KeyCode::A,
+        c if c == k::ANSI_B => KeyCode::B,
+        c if c == k::ANSI_C => KeyCode::C,
+        c if c == k::ANSI_D => KeyCode::D,
+        c if c == k::ANSI_E => KeyCode::E,
+        c if c == k::ANSI_F => KeyCode::F,
+        c if c == k::ANSI_G => KeyCode::G,
+        c if c == k::ANSI_H => KeyCode::H,
+        c if c == k::ANSI_I => KeyCode::I,
+        c if c == k::ANSI_J => KeyCode::J,
+        c if c == k::ANSI_K => KeyCode::K,
+        c if c == k::ANSI_L => KeyCode::L,
+        c if c == k::ANSI_M => KeyCode::M,
+        c if c == k::ANSI_N => KeyCode::N,
+        c if c == k::ANSI_O => KeyCode::O,
+        c if c == k::ANSI_P => KeyCode::P,
+        c if c == k::ANSI_Q => KeyCode::Q,
+        c if c == k::ANSI_R => KeyCode::R,
+        c if c == k::ANSI_S => KeyCode::S,
+        c if c == k::ANSI_T => KeyCode::T,
+        c if c == k::ANSI_U => KeyCode::U,
+        c if c == k::ANSI_V => KeyCode::V,
+        c if c == k::ANSI_W => KeyCode::W,
+        c if c == k::ANSI_X => KeyCode::X,
+        c if c == k::ANSI_Y => KeyCode::Y,
+        c if c == k::ANSI_Z => KeyCode::Z,
+        c if c == k::ANSI_0 => KeyCode::Num0,
+        c if c == k::ANSI_1 => KeyCode::Num1,
+        c if c == k::ANSI_2 => KeyCode::Num2,
+        c if c == k::ANSI_3 => KeyCode::Num3,
+        c if c == k::ANSI_4 => KeyCode::Num4,
+        c if c == k::ANSI_5 => KeyCode::Num5,
+        c if c == k::ANSI_6 => KeyCode::Num6,
+        c if c == k::ANSI_7 => KeyCode::Num7,
+        c if c == k::ANSI_8 => KeyCode::Num8,
+        c if c == k::ANSI_9 => KeyCode::Num9,
+        c if c == k::RETURN => KeyCode::Return,
+        c if c == k::TAB => KeyCode::Tab,
+        c if c == k::SPACE => KeyCode::Space,
+        c if c == k::ESCAPE => KeyCode::Escape,
+        c if c == k::DELETE => KeyCode::Backspace,
+        c if c == k::LEFT_ARROW => KeyCode::Left,
+        c if c == k::RIGHT_ARROW => KeyCode::Right,
+        c if c == k::UP_ARROW => KeyCode::Up,
+        c if c == k::DOWN_ARROW => KeyCode::Down,
+        c if c == k::SHIFT || c == k::RIGHT_SHIFT => KeyCode::Shift,
+        c if c == k::CONTROL || c == k::RIGHT_CONTROL => KeyCode::Control,
+        c if c == k::OPTION || c == k::RIGHT_OPTION => KeyCode::Alt,
+        c if c == k::COMMAND || c == k::RIGHT_COMMAND => KeyCode::Meta,
+        _ => KeyCode::Raw(code),
+    }
+}
+
+pub(crate) fn modifier_flag(key: KeyCode) -> Option<cg::EventFlags> {
+    match canonicalize_key(key) {
+        KeyCode::Shift => Some(cg::EventFlags::SHIFT),
+        KeyCode::Control => Some(cg::EventFlags::CTRL),
+        KeyCode::Alt => Some(cg::EventFlags::ALT),
+        KeyCode::Meta => Some(cg::EventFlags::CMD),
+        _ => None,
     }
 }
 
@@ -102,62 +207,68 @@ fn ensure_permitted() -> Result<(), OsError> {
     }
 }
 
+fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err(OsError::InvalidInput("non-finite coordinates".into()));
+    }
+    Ok(())
+}
+
 impl ForegroundInputBackend for MacOsInputBackend {
     fn is_permitted(&self) -> bool {
         cg::event::access::post_preflight()
     }
 
     fn key_down(&self, key: KeyCode) -> Result<(), OsError> {
-        ensure_permitted()?;
-        let ev = cg::Event::keyboard(None, map_key(key), true)
-            .ok_or_else(|| OsError::ActionFailed("create key_down event".into()))?;
-        self.post_event(ev);
-        Ok(())
+        self.post_key(key, true)
     }
 
     fn key_up(&self, key: KeyCode) -> Result<(), OsError> {
-        ensure_permitted()?;
-        let ev = cg::Event::keyboard(None, map_key(key), false)
-            .ok_or_else(|| OsError::ActionFailed("create key_up event".into()))?;
-        self.post_event(ev);
-        Ok(())
+        self.post_key(key, false)
     }
 
     fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
+        validate_coords(x, y)?;
         ensure_permitted()?;
-        let ev = cg::Event::mouse(
+        let mut ev = cg::Event::mouse(
             None,
             cg::EventType::MOUSE_MOVED,
             cg::Point::new(x, y),
             cg::MouseButton::Left,
         )
         .ok_or_else(|| OsError::ActionFailed("create mouse_move event".into()))?;
+        self.apply_flags(&mut ev);
         self.post_event(ev);
         Ok(())
     }
 
     fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
+        validate_coords(x, y)?;
         ensure_permitted()?;
         let (ev_type, cg_btn) = map_mouse(button, true);
-        let ev = cg::Event::mouse(None, ev_type, cg::Point::new(x, y), cg_btn)
+        let mut ev = cg::Event::mouse(None, ev_type, cg::Point::new(x, y), cg_btn)
             .ok_or_else(|| OsError::ActionFailed("create mouse_down event".into()))?;
+        self.apply_flags(&mut ev);
         self.post_event(ev);
         Ok(())
     }
 
     fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
+        validate_coords(x, y)?;
         ensure_permitted()?;
         let (ev_type, cg_btn) = map_mouse(button, false);
-        let ev = cg::Event::mouse(None, ev_type, cg::Point::new(x, y), cg_btn)
+        let mut ev = cg::Event::mouse(None, ev_type, cg::Point::new(x, y), cg_btn)
             .ok_or_else(|| OsError::ActionFailed("create mouse_up event".into()))?;
+        self.apply_flags(&mut ev);
         self.post_event(ev);
         Ok(())
     }
 
     fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError> {
         ensure_permitted()?;
-        let ev = cg::Event::wheel_2(None, cg::ScrollEventUnit::Pixel, dy, dx)
+        let mut ev = cg::Event::wheel_2(None, cg::ScrollEventUnit::Pixel, dy, dx)
             .ok_or_else(|| OsError::ActionFailed("create scroll event".into()))?;
+        self.apply_flags(&mut ev);
         self.post_event(ev);
         Ok(())
     }
@@ -165,14 +276,16 @@ impl ForegroundInputBackend for MacOsInputBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_key, map_mouse, MacOsInputBackend};
-    use crate::input::{KeyCode, MouseButton};
+    use super::{canonicalize_key, map_key, map_mouse, modifier_flag, MacOsInputBackend};
+    use crate::error::OsError;
+    use crate::input::{ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton};
     use cidre::cg;
 
     #[test]
     fn maps_all_key_codes_and_mouse_buttons() {
-        let _ = MacOsInputBackend::new();
-        let _ = MacOsInputBackend::with_user_data(42);
+        let consent = ForegroundFocusConsent::acknowledge_focus_steal();
+        let backend = MacOsInputBackend::new(&consent);
+        let _ = MacOsInputBackend::with_user_data(&consent, 42);
         let keys = [
             KeyCode::A,
             KeyCode::B,
@@ -223,12 +336,27 @@ mod tests {
             KeyCode::Control,
             KeyCode::Alt,
             KeyCode::Meta,
-            KeyCode::Raw(0x7f),
+            KeyCode::Raw(0xFE),
         ];
         for k in keys {
             let _ = map_key(k);
         }
-        assert_eq!(map_key(KeyCode::Raw(0x7f)), 0x7f);
+        assert_eq!(map_key(KeyCode::Raw(0xFE)), 0xFE);
+        assert_eq!(
+            canonicalize_key(KeyCode::Raw(cg::key_code::ANSI_A)),
+            KeyCode::A
+        );
+        assert_eq!(
+            canonicalize_key(KeyCode::Raw(cg::key_code::RIGHT_SHIFT)),
+            KeyCode::Shift
+        );
+        assert_eq!(modifier_flag(KeyCode::Shift), Some(cg::EventFlags::SHIFT));
+        assert_eq!(modifier_flag(KeyCode::A), None);
+
+        assert!(matches!(
+            backend.mouse_move(f64::NAN, 0.0),
+            Err(OsError::InvalidInput(_))
+        ));
 
         for btn in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
             let (down_t, cg_b1) = map_mouse(btn, true);

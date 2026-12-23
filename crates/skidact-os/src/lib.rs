@@ -11,4 +11,5 @@ pub mod ax;
 #[cfg(feature = "foreground-input")]
 pub mod input;
 
+#[cfg(feature = "mock")]
 pub mod mock;

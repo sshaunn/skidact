@@ -6,4 +6,6 @@
 .DS_Store
 labs/*/target
 labs/*/Cargo.lock
+adapters/skidact-mcp/Cargo.lock
+adapters/skidact-mcp/target/
 target/

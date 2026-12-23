@@ -36,14 +36,12 @@ pub async fn bind_host_node(
     let node = NetNode::bind(
         kp,
         rev,
-        NetConfig {
-            relay_urls: relay_urls.clone(),
-            transport_mode,
-            allow_peers,
-            ticket_issuer: kp.id().0,
-            max_per_peer,
-            ..Default::default()
-        },
+        NetConfig::default()
+            .with_relay_urls(relay_urls.clone())
+            .with_transport_mode(transport_mode)
+            .with_allow_peers(allow_peers)
+            .with_ticket_issuer(kp.id().0)
+            .with_max_per_peer(max_per_peer),
     )
     .await?;
     if !relay_urls.is_empty() {
@@ -57,23 +55,22 @@ pub async fn dial_invite_link(
     kp: &NodeKeypair,
     inv: &Invite,
 ) -> Result<(Arc<NetNode>, Arc<PeerLink>), NetError> {
-    let relay_urls: Vec<String> = inv.addr.relay_urls().map(ToString::to_string).collect();
+    let relay_urls = inv.relay_urls();
     let transport_mode = if relay_urls.is_empty() {
         TransportMode::DirectAndRelay
     } else {
         TransportMode::RelayOnly
     };
+    let peer_id = inv.node_id();
     let node = Arc::new(
         NetNode::bind(
             kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                relay_urls,
-                transport_mode,
-                allow_peers: vec![NodeId(*inv.addr.id.as_bytes())],
-                ticket_issuer: *inv.addr.id.as_bytes(),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_relay_urls(relay_urls)
+                .with_transport_mode(transport_mode)
+                .with_allow_peers(vec![peer_id])
+                .with_ticket_issuer(peer_id.0),
         )
         .await?,
     );

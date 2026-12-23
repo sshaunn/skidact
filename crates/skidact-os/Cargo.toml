@@ -12,6 +12,7 @@ default = ["doctor", "ax"]
 doctor = ["dep:cidre"]
 ax = ["dep:cidre"]
 foreground-input = ["dep:skidact-core", "dep:cidre"]
+mock = []
 
 [dependencies]
 skidact-core = { path = "../skidact-core", optional = true }
@@ -23,4 +24,4 @@ cidre = { version = "0.30", default-features = false, features = ["ax", "cg"], o
 [[bench]]
 name = "os_perf"
 harness = false
-required-features = ["doctor", "ax", "foreground-input"]
+required-features = ["doctor", "ax", "foreground-input", "mock"]

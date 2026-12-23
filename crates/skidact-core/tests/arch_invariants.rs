@@ -57,8 +57,44 @@ fn all_crate_src_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
+fn is_dep_section(header: &str) -> bool {
+    header == "dependencies"
+        || header == "dev-dependencies"
+        || header == "build-dependencies"
+        || header.ends_with(".dependencies")
+        || header.ends_with(".dev-dependencies")
+        || header.ends_with(".build-dependencies")
+}
+
+fn is_dep_subtable(header: &str, dep_name: &str) -> bool {
+    ["dependencies", "dev-dependencies", "build-dependencies"]
+        .iter()
+        .any(|sec| {
+            let suffix = format!("{sec}.{dep_name}");
+            header == suffix || header.ends_with(&format!(".{suffix}"))
+        })
+}
+
+fn is_any_dep_subtable(header: &str) -> bool {
+    ["dependencies.", "dev-dependencies.", "build-dependencies."]
+        .iter()
+        .any(|pat| header.starts_with(pat) || header.contains(&format!(".{pat}")))
+}
+
+fn has_package_rename(rhs: &str, dep_name: &str) -> bool {
+    let double = format!("package = \"{dep_name}\"");
+    let single = format!("package = '{dep_name}'");
+    let compact_double = format!("package=\"{dep_name}\"");
+    let compact_single = format!("package='{dep_name}'");
+    rhs.contains(&double)
+        || rhs.contains(&single)
+        || rhs.contains(&compact_double)
+        || rhs.contains(&compact_single)
+}
+
 fn has_dependency_key(cargo_toml: &str, dep_name: &str) -> bool {
     let mut in_deps = false;
+    let mut in_dep_subtable = false;
     for raw_line in cargo_toml.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -66,19 +102,28 @@ fn has_dependency_key(cargo_toml: &str, dep_name: &str) -> bool {
         }
         if line.starts_with('[') && line.ends_with(']') {
             let header = line.trim_matches(|c| c == '[' || c == ']').trim();
-            in_deps = header == "dependencies"
-                || header == "dev-dependencies"
-                || header == "build-dependencies"
-                || header.ends_with(".dependencies")
-                || header.ends_with(".dev-dependencies")
-                || header.ends_with(".build-dependencies");
+            if is_dep_subtable(header, dep_name) {
+                return true;
+            }
+            in_deps = is_dep_section(header);
+            in_dep_subtable = is_any_dep_subtable(header);
             continue;
         }
         if in_deps {
-            if let Some((lhs, _)) = line.split_once('=') {
+            if let Some((lhs, rhs)) = line.split_once('=') {
                 let key = lhs.trim().trim_matches('"').trim_matches('\'');
-                if key == dep_name {
+                if key == dep_name || has_package_rename(rhs, dep_name) {
                     return true;
+                }
+            }
+        } else if in_dep_subtable {
+            if let Some((lhs, rhs)) = line.split_once('=') {
+                let key = lhs.trim().trim_matches('"').trim_matches('\'');
+                if key == "package" {
+                    let val = rhs.trim().trim_matches('"').trim_matches('\'');
+                    if val == dep_name {
+                        return true;
+                    }
                 }
             }
         }
@@ -99,6 +144,16 @@ fn invariant_1_strict_crate_dag() {
         assert!(
             !has_dependency_key(&core_toml, forbidden),
             "crates/skidact-core/Cargo.toml must forbid dependency `{forbidden}`"
+        );
+    }
+
+    let Ok(net_toml) = read_text(&root.join("crates/skidact-net/Cargo.toml")) else {
+        panic!("failed to read crates/skidact-net/Cargo.toml");
+    };
+    for forbidden in ["skidact-os", "cidre"] {
+        assert!(
+            !has_dependency_key(&net_toml, forbidden),
+            "crates/skidact-net/Cargo.toml must forbid dependency `{forbidden}`"
         );
     }
 
@@ -154,19 +209,37 @@ fn invariant_3_os_ax_no_foreground_focus_stealing() {
         panic!("failed to read crates/skidact-os/Cargo.toml");
     };
     let mut in_features = false;
+    let mut in_default_array = false;
     for raw_line in os_toml.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
         if line.starts_with('[') && line.ends_with(']') {
             in_features = line == "[features]";
+            in_default_array = false;
             continue;
         }
         if in_features {
+            if in_default_array {
+                assert!(
+                    !line.contains("foreground-input"),
+                    "crates/skidact-os/Cargo.toml default features must NOT contain `foreground-input`: {line}"
+                );
+                if line.contains(']') {
+                    in_default_array = false;
+                }
+                continue;
+            }
             if let Some((lhs, rhs)) = line.split_once('=') {
                 if lhs.trim() == "default" {
                     assert!(
                         !rhs.contains("foreground-input"),
                         "crates/skidact-os/Cargo.toml default features must NOT contain `foreground-input`: {line}"
                     );
+                    if rhs.contains('[') && !rhs.contains(']') {
+                        in_default_array = true;
+                    }
                 }
             }
         }
@@ -186,9 +259,12 @@ fn invariant_3_os_ax_no_foreground_focus_stealing() {
         "activate_ignoring_other_apps",
         "CGEventPost",
         "Event::post",
+        ".post(",
         "ForegroundFocusConsent",
         "bring_to_front",
         "set_frontmost",
+        "ax::attr::frontmost",
+        "ax::action::raise",
     ];
     for path in ax_files {
         let Ok(content) = read_text(&path) else {
@@ -301,5 +377,9 @@ fn invariant_7_zero_bin_targets_in_crates() {
                 cargo_path.display()
             );
         }
+        let main_rs = crate_dir.join("src/main.rs");
+        assert!(!main_rs.exists(), "{} must not exist", main_rs.display());
+        let bin_dir = crate_dir.join("src/bin");
+        assert!(!bin_dir.exists(), "{} must not exist", bin_dir.display());
     }
 }

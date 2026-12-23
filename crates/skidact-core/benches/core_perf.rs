@@ -1,11 +1,10 @@
 use std::hint::black_box;
 use std::io::Write;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
 use skidact_core::canonical::{action_digest, canonicalize_json, parse_strict_json, schema_hash};
-use skidact_core::clock::{SystemWallClock, WallClock};
 use skidact_core::gate::{
     ApprovalVerifier, PendingApproval, PendingApprovalStore, MAX_APPROVAL_TTL_S,
 };
@@ -120,7 +119,9 @@ fn run() -> Result<(), String> {
     let issuer = NodeKeypair::generate();
     let subject = NodeKeypair::generate().id();
     let issuer_pk = issuer.id().0;
-    let now_s = SystemWallClock.now_unix_s();
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let exp_s = now_s + 3600;
     let topics = vec!["bench.echo".to_string()];
 

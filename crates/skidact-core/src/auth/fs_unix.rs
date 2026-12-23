@@ -42,7 +42,7 @@ fn check_secure_meta(
     Ok(())
 }
 
-pub(crate) fn ensure_secure_dir(dir: &Path) -> Result<u32, AuthError> {
+fn ensure_secure_dir(dir: &Path) -> Result<u32, AuthError> {
     if !dir.exists() {
         DirBuilder::new().mode(0o700).create(dir)?;
     }
@@ -54,16 +54,8 @@ pub(crate) fn ensure_secure_dir(dir: &Path) -> Result<u32, AuthError> {
 }
 
 fn save_keypair(dir: &Path, keypair: &NodeKeypair) -> Result<(), AuthError> {
-    let _ = ensure_secure_dir(dir)?;
-    let mut f = nofollow_opts()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dir.join("node.key"))?;
     let seed = keypair.to_bytes();
-    f.write_all(&*seed)?;
-    f.sync_all()?;
-    Ok(())
+    write_secret_file(&dir.join("node.key"), &*seed)
 }
 
 fn load_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
@@ -91,9 +83,7 @@ pub fn load_or_create_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
 /// Atomically writes secret bytes (`0600` + `O_NOFOLLOW`) via a temp file + rename.
 pub fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
     let parent = parent_dir(path);
-    if !parent.exists() {
-        DirBuilder::new().mode(0o700).create(parent)?;
-    }
+    let _ = ensure_secure_dir(parent)?;
     let tmp = parent.join(format!(".sk-tmp-{}", encode_hex(&random_ticket_id())));
     let mut f = nofollow_opts()
         .write(true)

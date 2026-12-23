@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use crate::error::{OsError, PermissionKind};
 use crate::input::{ForegroundInputBackend, KeyCode, MouseButton};
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecordedInputEvent {
     KeyDown(KeyCode),

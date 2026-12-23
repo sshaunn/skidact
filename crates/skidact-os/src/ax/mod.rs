@@ -2,8 +2,8 @@
 mod macos_win;
 
 #[cfg(target_os = "macos")]
-pub mod macos;
-pub mod sanitize;
+mod macos;
+mod sanitize;
 
 use serde::{Deserialize, Serialize};
 
@@ -58,7 +58,7 @@ impl AxBounds {
     pub fn clamp(self) -> Self {
         Self {
             max_depth: self.max_depth.clamp(1, 16),
-            max_nodes: self.max_nodes.clamp(1, 1024),
+            max_nodes: self.max_nodes.clamp(1, MAX_HANDLES),
             max_text_bytes: self.max_text_bytes.clamp(16, 4096),
         }
     }

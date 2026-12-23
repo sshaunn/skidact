@@ -3,11 +3,11 @@ use crate::auth::{AuthError, NodeId, NodeKeypair, RevocationSet};
 pub const TICKET_MAGIC: [u8; 4] = *b"SKTK";
 pub const TICKET_VERSION: u8 = 2;
 pub const MAX_TICKET_BYTES: usize = 4096;
-pub const MAX_PATTERNS: usize = 32;
+const MAX_PATTERNS: usize = 32;
 pub const MAX_TOPIC_LEN: usize = 68;
 pub const FLAG_ONE_TIME: u8 = 0x01;
 const MAX_TTL_S: u64 = 86_400;
-const MAX_CLOCK_SKEW_S: u64 = 30;
+pub(crate) const MAX_CLOCK_SKEW_S: u64 = 30;
 const DOMAIN_PREFIX: &[u8] = b"skidact.ticket.v2\0";
 
 /// Validates an exact topic/service string (ASCII alphanumeric or `.` / `-` / `_`, `1..=68`).
@@ -20,7 +20,7 @@ pub fn validate_topic_name(s: &str) -> bool {
 
 /// Decoded but unauthenticated binary ticket. Cannot authorize actions:
 /// ```compile_fail
-/// use skidact::auth::UnverifiedTicket;
+/// use skidact_core::auth::UnverifiedTicket;
 /// fn misuse(t: UnverifiedTicket) -> bool { t.can_pub("a") }
 /// ```
 #[derive(Debug, Clone)]
@@ -81,6 +81,7 @@ impl UnverifiedTicket {
             (flags & !FLAG_ONE_TIME) == 0 && exp_unix_s > iat_unix_s,
             AuthError::BadFormat
         );
+        req!(exp_unix_s - iat_unix_s <= MAX_TTL_S, AuthError::TtlExceeded);
         allow_pub.sort();
         allow_pub.dedup();
         req!(allow_pub.len() <= MAX_PATTERNS, AuthError::TooManyPatterns);

@@ -59,13 +59,11 @@ fn report_row(
 }
 
 fn local_cfg(issuer_pk: [u8; 32], allowed_peer: NodeId) -> NetConfig {
-    NetConfig {
-        allow_peers: vec![allowed_peer],
-        ticket_issuer: issuer_pk,
-        io_timeout: Duration::from_secs(5),
-        stream_timeout: Duration::from_secs(5),
-        ..Default::default()
-    }
+    NetConfig::default()
+        .with_allow_peers(vec![allowed_peer])
+        .with_ticket_issuer(issuer_pk)
+        .with_io_timeout(Duration::from_secs(5))
+        .with_stream_timeout(Duration::from_secs(5))
 }
 
 async fn run_async() -> Result<(), String> {
@@ -123,9 +121,9 @@ async fn run_async() -> Result<(), String> {
     // 1. quic_handshake_with_ack
     for _ in 0..10 {
         let mut sess = client
-            .connect_peer(inv.addr.clone(), inv.ticket.clone())
+            .connect_invite(&inv)
             .await
-            .map_err(|e| format!("warmup connect_peer: {e}"))?;
+            .map_err(|e| format!("warmup connect_invite: {e}"))?;
         sess.shutdown().await;
     }
     let mut hs_samples = Vec::with_capacity(100);
@@ -133,9 +131,9 @@ async fn run_async() -> Result<(), String> {
     for _ in 0..100 {
         let t0 = Instant::now();
         let mut sess = client
-            .connect_peer(inv.addr.clone(), inv.ticket.clone())
+            .connect_invite(&inv)
             .await
-            .map_err(|e| format!("connect_peer: {e}"))?;
+            .map_err(|e| format!("connect_invite: {e}"))?;
         hs_samples.push(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         sess.shutdown().await;
     }
@@ -143,7 +141,7 @@ async fn run_async() -> Result<(), String> {
     report_row(&mut out, "quic_handshake_with_ack", hs_samples, hs_total)?;
 
     let session = client
-        .connect_peer(inv.addr.clone(), inv.ticket.clone())
+        .connect_invite(&inv)
         .await
         .map_err(|e| format!("rpc connect: {e}"))?;
 

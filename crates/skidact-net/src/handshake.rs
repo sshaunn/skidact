@@ -1,15 +1,23 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iroh::endpoint::Connection;
-use skidact_core::auth::{AuthError, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket};
+use iroh::endpoint::{Connection, SendStream};
+use skidact_core::auth::{
+    AuthError, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket, MAX_TICKET_BYTES,
+};
 use tokio::time::timeout;
 
 use crate::NetError;
 
-const MAX_HELLO_BYTES: usize = 8192;
 const ACK_OK: u8 = 0;
 const ACK_REJECTED: u8 = 1;
 const ACK_EXPIRED: u8 = 2;
+const ACK_DRAIN_WAIT: Duration = Duration::from_millis(200);
+
+async fn send_ack_and_wait(mut s0: SendStream, code: u8) {
+    if s0.write_all(&[code]).await.is_ok() && s0.finish().is_ok() {
+        let _ = timeout(ACK_DRAIN_WAIT, s0.stopped()).await;
+    }
+}
 
 /// Client-side stream-#0 capability presentation (`SKTK`) with 1-byte host ACK.
 pub(crate) async fn client_handshake(
@@ -17,7 +25,7 @@ pub(crate) async fn client_handshake(
     ticket_bytes: &[u8],
     io_timeout: Duration,
 ) -> Result<(), NetError> {
-    if ticket_bytes.is_empty() || ticket_bytes.len() > MAX_HELLO_BYTES {
+    if ticket_bytes.is_empty() || ticket_bytes.len() > MAX_TICKET_BYTES {
         return Err(NetError::Protocol("invalid ticket length".into()));
     }
     timeout(io_timeout, async {
@@ -63,20 +71,17 @@ pub(crate) async fn host_handshake(
             .map_err(|e| NetError::Transport(e.to_string()))?;
         let mut len_b = [0u8; 4];
         if let Err(e) = r0.read_exact(&mut len_b).await {
-            let _ = s0.write_all(&[ACK_REJECTED]).await;
-            let _ = s0.finish();
+            send_ack_and_wait(s0, ACK_REJECTED).await;
             return Err(NetError::Transport(e.to_string()));
         }
         let len = u32::from_le_bytes(len_b) as usize;
-        if len == 0 || len > MAX_HELLO_BYTES {
-            let _ = s0.write_all(&[ACK_REJECTED]).await;
-            let _ = s0.finish();
+        if len == 0 || len > MAX_TICKET_BYTES {
+            send_ack_and_wait(s0, ACK_REJECTED).await;
             return Err(NetError::Protocol("invalid handshake ticket length".into()));
         }
         let mut buf = vec![0u8; len];
         if let Err(e) = r0.read_exact(&mut buf).await {
-            let _ = s0.write_all(&[ACK_REJECTED]).await;
-            let _ = s0.finish();
+            send_ack_and_wait(s0, ACK_REJECTED).await;
             return Err(NetError::Transport(e.to_string()));
         }
         let now_s = SystemTime::now()
@@ -85,8 +90,7 @@ pub(crate) async fn host_handshake(
         let uv = match UnverifiedTicket::decode(&buf) {
             Ok(uv) => uv,
             Err(e) => {
-                let _ = s0.write_all(&[ACK_REJECTED]).await;
-                let _ = s0.finish();
+                send_ack_and_wait(s0, ACK_REJECTED).await;
                 return Err(NetError::Auth(e));
             }
         };
@@ -105,8 +109,7 @@ pub(crate) async fn host_handshake(
                 } else {
                     ACK_REJECTED
                 };
-                let _ = s0.write_all(&[code]).await;
-                let _ = s0.finish();
+                send_ack_and_wait(s0, code).await;
                 Err(NetError::Auth(e))
             }
         }

@@ -48,10 +48,13 @@ mod ax_e2e {
     impl TempDir {
         #[allow(clippy::expect_used, reason = "test helper")]
         fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
             let id = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
             let p =
                 std::env::temp_dir().join(format!("skidact-live-ax-{}-{id}", std::process::id()));
             fs::create_dir_all(&p).expect("create temp dir");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700))
+                .expect("chmod 0o700 temp dir");
             Self(p)
         }
 
@@ -131,10 +134,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for entry in list {
                 let owner = entry[kCGWindowOwnerPID as String] as? Int32
                 let layer = entry[kCGWindowLayer as String] as? Int32
-                if owner == pid && layer == 0 {
+                let winNum = entry[kCGWindowNumber as String] as? Int
+                if owner == pid && layer == 0, let winNum = winNum, winNum > 0, winNum == self.window.windowNumber {
                     t.invalidate()
                     self.timer = nil
-                    print("READY \(pid) \(self.window.windowNumber)")
+                    print("READY \(pid) \(winNum)")
                     fflush(stdout)
                     return
                 }
@@ -209,7 +213,7 @@ app.run()
         let mut child = Command::new(&bin)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .expect("spawn PassiveWindow");
 
@@ -320,7 +324,7 @@ mod input_e2e {
     use std::time::Duration;
 
     use cidre::{ax, cf, cg};
-    use skidact_core::clock::{FakeClock, MonoClock};
+    use skidact_core::clock::FakeClock;
     use skidact_os::error::{OsError, PermissionKind};
     use skidact_os::input::{
         ForegroundFocusConsent, ForegroundInputBackend, InputSession, KeyCode, MacOsInputBackend,
@@ -338,10 +342,12 @@ mod input_e2e {
     }
 
     static ACTIVE_MAGIC: AtomicI64 = AtomicI64::new(0);
+    static TAP_NEEDS_REENABLE: AtomicBool = AtomicBool::new(false);
     static ACTIVE_TAP: Mutex<Option<mpsc::SyncSender<CapturedEvent>>> = Mutex::new(None);
 
     const TEST_TAP_MASK: cg::EventMask = cg::EventType::KEY_DOWN.mask()
         | cg::EventType::KEY_UP.mask()
+        | cg::EventType::FLAGS_CHANGED.mask()
         | cg::EventType::MOUSE_MOVED.mask()
         | cg::EventType::LEFT_MOUSE_DOWN.mask()
         | cg::EventType::LEFT_MOUSE_UP.mask()
@@ -357,6 +363,12 @@ mod input_e2e {
         event: &mut cg::Event,
         _user_info: *mut std::ffi::c_void,
     ) -> Option<&cg::Event> {
+        if ev_type == cg::EventType::TAP_DISABLED_BY_TIMEOUT
+            || ev_type == cg::EventType::TAP_DISABLED_BY_USER_INPUT
+        {
+            TAP_NEEDS_REENABLE.store(true, Ordering::Release);
+            return Some(event);
+        }
         let magic = ACTIVE_MAGIC.load(Ordering::Acquire);
         if magic == 0 || event.field_i64(cg::EventField::EVENT_SOURCE_USER_DATA) != magic {
             return Some(event);
@@ -395,7 +407,7 @@ mod input_e2e {
             let handle = std::thread::Builder::new()
                 .name("skidact-live-event-tap".to_string())
                 .spawn(move || {
-                    let Some(tap) = cg::EventTap::new::<std::ffi::c_void>(
+                    let Some(mut tap) = cg::EventTap::new::<std::ffi::c_void>(
                         cg::EventTapLocation::Hid,
                         cg::EventTapPlacement::HeadInsert,
                         cg::EventTapOpts::DEFAULT,
@@ -414,6 +426,9 @@ mod input_e2e {
                     rl.add_src(&src, cf::RunLoopMode::common());
                     let _ = ready_tx.send(Ok(()));
                     while !stop_c.load(Ordering::Acquire) {
+                        if TAP_NEEDS_REENABLE.swap(false, Ordering::AcqRel) {
+                            tap.set_enabled(true);
+                        }
                         let _ = cf::RunLoop::run_in_mode(cf::RunLoopMode::default(), 0.05, true);
                     }
                     rl.remove_src(&src, cf::RunLoopMode::common());
@@ -454,13 +469,6 @@ mod input_e2e {
         }
     }
 
-    struct SharedClock(Arc<FakeClock>);
-    impl MonoClock for SharedClock {
-        fn now_ms(&self) -> u64 {
-            self.0.now_ms()
-        }
-    }
-
     fn current_cursor_pos() -> cg::Point {
         cg::Event::with_src(None)
             .map(|e| e.location())
@@ -487,7 +495,8 @@ mod input_e2e {
     fn live_macos_foreground_input_via_swallowing_event_tap() {
         let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let magic = 0x534B_4944_0000_0001i64 ^ i64::from(std::process::id());
-        let backend = MacOsInputBackend::with_user_data(magic);
+        let consent = ForegroundFocusConsent::acknowledge_focus_steal();
+        let backend = MacOsInputBackend::with_user_data(&consent, magic);
 
         if !backend.is_permitted() || !cg::event::access::listen_preflight() {
             if require_live_tcc() {
@@ -514,9 +523,9 @@ mod input_e2e {
         let clock = Arc::new(FakeClock::new(1000, 0));
 
         let mut session = InputSession::open(
-            backend,
-            SharedClock(Arc::clone(&clock)),
-            ForegroundFocusConsent::acknowledge_focus_steal(),
+            backend.clone(),
+            Arc::clone(&clock),
+            consent,
             DEFAULT_STUCK_KEY_TIMEOUT_MS,
         )
         .expect("open live InputSession");
@@ -580,7 +589,7 @@ mod input_e2e {
         let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = InputSession::open(
                 backend,
-                SharedClock(clock2),
+                clock2,
                 ForegroundFocusConsent::acknowledge_focus_steal(),
                 DEFAULT_STUCK_KEY_TIMEOUT_MS,
             )

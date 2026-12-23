@@ -1,14 +1,14 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iroh::{EndpointAddr, PublicKey, TransportAddr};
+use data_encoding::BASE64URL_NOPAD;
+use iroh::endpoint::presets;
+use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
 use skidact_core::auth::{
     random_ticket_id, AuthError, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
 };
 use skidact_net::{
-    sanitize_addr, DisconnectReason, Invite, NetConfig, NetError, NetNode, PeerLink, RpcCallError,
-    TransportMode,
+    DisconnectReason, Invite, NetConfig, NetError, NetNode, PeerLink, RpcCallError, TransportMode,
 };
 
 fn now_s() -> u64 {
@@ -17,10 +17,23 @@ fn now_s() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+fn make_raw_invite_json(node_id: NodeId, relays: &[&str], ticket: &[u8]) -> String {
+    let json = serde_json::json!({
+        "v": 2,
+        "node_id": node_id.to_hex(),
+        "relays": relays,
+        "addrs": [],
+        "ticket": BASE64URL_NOPAD.encode(ticket),
+    });
+    format!(
+        "skinv2_{}",
+        BASE64URL_NOPAD.encode(json.to_string().as_bytes())
+    )
+}
+
 #[test]
-fn invite_ssrf_and_tun_sanitization() {
+fn invite_ssrf_and_decode_guards() {
     let kp = NodeKeypair::generate();
-    let pk = PublicKey::from_bytes(&kp.id().0).unwrap();
     let ticket = UnverifiedTicket::issue(
         &kp,
         kp.id().0,
@@ -32,59 +45,30 @@ fn invite_ssrf_and_tun_sanitization() {
     )
     .unwrap();
 
-    // Strips 198.18.0.15 (macOS TUN), 169.254.1.1 (link-local), and fe80::1 (v6 link-local), keeps real IP
-    let addr = EndpointAddr::new(pk).with_addrs([
-        TransportAddr::Ip(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::new(198, 18, 0, 15)),
-            4000,
-        )),
-        TransportAddr::Ip(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1)),
-            4001,
-        )),
-        TransportAddr::Ip(SocketAddr::new(
-            IpAddr::V6("fe80::1".parse().unwrap()),
-            4003,
-        )),
-        TransportAddr::Ip(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-            4002,
-        )),
-    ]);
-    let clean = sanitize_addr(addr.clone());
-    assert_eq!(clean.ip_addrs().count(), 1);
-
-    let encoded = Invite {
-        addr,
-        ticket: ticket.clone(),
-    }
-    .encode()
-    .unwrap();
-    assert!(encoded.starts_with("skinv2_"));
-    let decoded = Invite::decode(&encoded).unwrap();
-    assert_eq!(decoded.addr.ip_addrs().count(), 1);
-    assert_eq!(decoded.ticket, ticket);
-
-    // SSRF guard rejects private/loopback/http relays
+    // SSRF guard rejects private/loopback/http/multicast/NAT64/trailing-dot relays on decode
     for bad_relay in [
         "http://relay.example.com/",
         "https://127.0.0.1/",
+        "https://0.0.0.0/",
+        "https://0.1.2.3/",
+        "https://224.0.0.1/",
+        "https://240.0.0.1/",
         "https://10.0.0.1/",
         "https://100.64.0.1/",
         "https://[::ffff:127.0.0.1]/",
+        "https://[ff02::1]/",
+        "https://[fec0::1]/",
+        "https://[64:ff9b::1.2.3.4]/",
         "https://mybox.local/",
+        "https://mybox.local./",
+        "https://localhost./",
+        "https://sub.localhost./",
     ] {
-        let bad_addr = EndpointAddr::new(pk).with_relay_url(bad_relay.parse().unwrap());
-        let enc = Invite {
-            addr: bad_addr,
-            ticket: ticket.clone(),
-        }
-        .encode()
-        .unwrap();
-        assert!(matches!(
-            Invite::decode(&enc),
-            Err(NetError::InvalidRelayUrl)
-        ));
+        let enc = make_raw_invite_json(kp.id(), &[bad_relay], &ticket);
+        assert!(
+            matches!(Invite::decode(&enc), Err(NetError::InvalidRelayUrl)),
+            "decode must reject {bad_relay}"
+        );
     }
 }
 
@@ -98,21 +82,24 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
         NetNode::bind(
             &host_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![client_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                max_per_peer: 2,
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_per_peer(2),
         )
         .await
         .unwrap(),
     );
+    assert_eq!(host.node_id(), host_kp.id());
+    assert!(!format!("{host:?}").is_empty());
 
     let inv_str = host
         .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
         .unwrap();
     let inv = Invite::decode(&inv_str).unwrap();
+    assert_eq!(inv.node_id(), host_kp.id());
+    assert!(inv.relay_urls().is_empty());
+    assert!(!inv.direct_addrs().is_empty());
 
     let host_c = Arc::clone(&host);
     let accept_task = tokio::spawn(async move {
@@ -131,11 +118,9 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
         NetNode::bind(
             &client_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![host_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id().0),
         )
         .await
         .unwrap(),
@@ -143,11 +128,16 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
     let link = PeerLink::dial_invite(Arc::clone(&client_node), &inv)
         .await
         .unwrap();
+    assert!(!format!("{link:?}").is_empty());
     let mut sess = accept_task.await.unwrap();
+    assert_eq!(sess.peer_id(), client_kp.id());
+    assert!(!format!("{sess:?}").is_empty());
 
-    // Authorized service roundtrip
+    // Authorized service roundtrip (small & >8192B chunked payload)
     let echoed = link.call("mcp", b"ping".to_vec()).await.unwrap();
     assert_eq!(echoed, b"ping");
+    let big = vec![0x42u8; 32_768];
+    assert_eq!(link.call("mcp", big.clone()).await.unwrap(), big);
 
     // Unauthorized service rejected by ticket.can_pub
     let rej = link.call("skidact.approval", b"x".to_vec()).await;
@@ -161,21 +151,18 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
     let rogue_node = NetNode::bind(
         &rogue_kp,
         Arc::new(RevocationSet::new()),
-        NetConfig {
-            allow_peers: vec![host_kp.id()],
-            ticket_issuer: host_kp.id().0,
-            io_timeout: Duration::from_millis(500),
-            ..Default::default()
-        },
+        NetConfig::default()
+            .with_allow_peers(vec![host_kp.id()])
+            .with_ticket_issuer(host_kp.id().0)
+            .with_io_timeout(Duration::from_millis(500)),
     )
     .await
     .unwrap();
-    assert!(rogue_node
-        .connect_peer(inv.addr.clone(), inv.ticket.clone())
-        .await
-        .is_err());
+    assert!(rogue_node.connect_invite(&inv).await.is_err());
 
     link.shutdown().await;
+    // P1 #7: double shutdown().await on PeerSession never panics
+    sess.shutdown().await;
     sess.shutdown().await;
     rogue_node.close().await;
     let _ = NodeId::from_hex(&host_kp.id().to_hex());
@@ -184,18 +171,21 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
 #[tokio::test]
 async fn net_config_invite_errors_and_short_ttl_expiry() {
     let kp = NodeKeypair::generate();
-    assert!(matches!(
-        NetNode::bind(
-            &kp,
-            Arc::new(RevocationSet::new()),
-            NetConfig {
-                relay_urls: vec!["http://insecure.example.com".into()],
-                ..Default::default()
-            }
-        )
-        .await,
-        Err(NetError::InvalidRelayUrl)
-    ));
+    for bad_url in [
+        "http://insecure.example.com",
+        "https://localhost./",
+        "https://[64:ff9b::1]/",
+    ] {
+        assert!(matches!(
+            NetNode::bind(
+                &kp,
+                Arc::new(RevocationSet::new()),
+                NetConfig::default().with_relay_urls(vec![bad_url.into()]),
+            )
+            .await,
+            Err(NetError::InvalidRelayUrl)
+        ));
+    }
     assert!(matches!(
         Invite::decode("bad_prefix"),
         Err(NetError::Protocol(_))
@@ -212,11 +202,9 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
         NetNode::bind(
             &host_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![client_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0),
         )
         .await
         .unwrap(),
@@ -224,11 +212,9 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
     let client = NetNode::bind(
         &client_kp,
         Arc::new(RevocationSet::new()),
-        NetConfig {
-            allow_peers: vec![host_kp.id()],
-            ticket_issuer: host_kp.id().0,
-            ..Default::default()
-        },
+        NetConfig::default()
+            .with_allow_peers(vec![host_kp.id()])
+            .with_ticket_issuer(host_kp.id().0),
     )
     .await
     .unwrap();
@@ -240,9 +226,10 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
     .unwrap();
     let host_c = Arc::clone(&host);
     let acc = tokio::spawn(async move { host_c.accept_peer().await.unwrap() });
-    let mut csess = client.connect_peer(inv.addr, inv.ticket).await.unwrap();
+    let mut csess = client.connect_invite(&inv).await.unwrap();
     let hsess = acc.await.unwrap();
     assert_eq!(hsess.wait_closed().await, DisconnectReason::Expired);
+    assert_eq!(csess.wait_closed().await, DisconnectReason::Expired);
     csess.shutdown().await;
     client.close().await;
 }
@@ -257,14 +244,12 @@ async fn max_peers_one_capacity_without_deadlock() {
         NetNode::bind(
             &host_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![c1_kp.id(), c2_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                max_peers: 1,
-                max_per_peer: 1,
-                io_timeout: Duration::from_secs(2),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![c1_kp.id(), c2_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_peers(1)
+                .with_max_per_peer(1)
+                .with_io_timeout(Duration::from_secs(2)),
         )
         .await
         .unwrap(),
@@ -288,18 +273,13 @@ async fn max_peers_one_capacity_without_deadlock() {
     let c1 = NetNode::bind(
         &c1_kp,
         Arc::new(RevocationSet::new()),
-        NetConfig {
-            allow_peers: vec![host_kp.id()],
-            ticket_issuer: host_kp.id().0,
-            ..Default::default()
-        },
+        NetConfig::default()
+            .with_allow_peers(vec![host_kp.id()])
+            .with_ticket_issuer(host_kp.id().0),
     )
     .await
     .unwrap();
-    let mut s1_c = c1
-        .connect_peer(inv1.addr.clone(), inv1.ticket)
-        .await
-        .unwrap();
+    let mut s1_c = c1.connect_invite(&inv1).await.unwrap();
     let mut s1_h = acc1.await.unwrap().unwrap();
 
     // Second peer exceeds max_peers=1 without deadlock on peer_counts.
@@ -308,19 +288,14 @@ async fn max_peers_one_capacity_without_deadlock() {
     let c2 = NetNode::bind(
         &c2_kp,
         Arc::new(RevocationSet::new()),
-        NetConfig {
-            allow_peers: vec![host_kp.id()],
-            ticket_issuer: host_kp.id().0,
-            io_timeout: Duration::from_secs(2),
-            ..Default::default()
-        },
+        NetConfig::default()
+            .with_allow_peers(vec![host_kp.id()])
+            .with_ticket_issuer(host_kp.id().0)
+            .with_io_timeout(Duration::from_secs(2)),
     )
     .await
     .unwrap();
-    assert!(c2
-        .connect_peer(inv2.addr.clone(), inv2.ticket.clone())
-        .await
-        .is_err());
+    assert!(c2.connect_invite(&inv2).await.is_err());
     assert!(matches!(
         acc2.await.unwrap(),
         Err(NetError::CapacityExceeded)
@@ -332,7 +307,7 @@ async fn max_peers_one_capacity_without_deadlock() {
 
     let host_c3 = Arc::clone(&host);
     let acc3 = tokio::spawn(async move { host_c3.accept_peer().await });
-    let mut s2_c = c2.connect_peer(inv2.addr, inv2.ticket).await.unwrap();
+    let mut s2_c = c2.connect_invite(&inv2).await.unwrap();
     let mut s2_h = acc3.await.unwrap().unwrap();
     s2_c.shutdown().await;
     s2_h.shutdown().await;
@@ -348,12 +323,10 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
         NetNode::bind(
             &host_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![client_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                io_timeout: Duration::from_secs(5),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_io_timeout(Duration::from_secs(5)),
         )
         .await
         .unwrap(),
@@ -375,10 +348,7 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
         vec!["mcp".into()],
     )
     .unwrap();
-    let expired_inv = Invite {
-        addr: valid_inv.addr,
-        ticket: expired_ticket,
-    };
+    let expired_inv = Invite::new(valid_inv.peer_addr().clone(), expired_ticket);
 
     let host_c = Arc::clone(&host);
     let acc = tokio::spawn(async move { host_c.accept_peer().await });
@@ -387,19 +357,17 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
         NetNode::bind(
             &client_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![host_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                io_timeout: Duration::from_secs(5),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_io_timeout(Duration::from_secs(5)),
         )
         .await
         .unwrap(),
     );
     let start = std::time::Instant::now();
     let res = PeerLink::dial_invite(Arc::clone(&client), &expired_inv).await;
-    assert!(matches!(res, Err(NetError::UnauthorizedPeer)));
+    assert!(matches!(res, Err(NetError::Auth(AuthError::Expired))));
     assert!(start.elapsed() < Duration::from_secs(2));
     assert!(matches!(
         acc.await.unwrap(),
@@ -420,11 +388,9 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     let relay_node = NetNode::bind(
         &host_kp,
         Arc::new(RevocationSet::new()),
-        NetConfig {
-            relay_urls: vec!["https://relay.example.com/".into()],
-            transport_mode: TransportMode::RelayOnly,
-            ..Default::default()
-        },
+        NetConfig::default()
+            .with_relay_urls(vec!["https://relay.example.com/".into()])
+            .with_transport_mode(TransportMode::RelayOnly),
     )
     .await
     .unwrap();
@@ -435,12 +401,10 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
         NetNode::bind(
             &host_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![client_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                io_timeout: Duration::from_secs(5),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_io_timeout(Duration::from_secs(5)),
         )
         .await
         .unwrap(),
@@ -461,10 +425,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
         vec!["mcp".into()],
     )
     .unwrap();
-    let bad_inv = Invite {
-        addr: valid_inv.addr,
-        ticket: bad_ticket,
-    };
+    let bad_inv = Invite::new(valid_inv.peer_addr().clone(), bad_ticket);
 
     let host_c = Arc::clone(&host);
     let acc = tokio::spawn(async move { host_c.accept_peer().await });
@@ -472,12 +433,10 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
         NetNode::bind(
             &client_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![host_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                io_timeout: Duration::from_secs(5),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_io_timeout(Duration::from_secs(5)),
         )
         .await
         .unwrap(),
@@ -494,7 +453,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     let host_c2 = Arc::clone(&host);
     let acc2 = tokio::spawn(async move { host_c2.accept_peer().await });
     assert!(matches!(
-        client.connect_peer(bad_inv.addr.clone(), vec![]).await,
+        client.connect_peer(bad_inv.peer_addr(), vec![]).await,
         Err(NetError::Protocol(_))
     ));
     let _ = tokio::time::timeout(Duration::from_millis(500), acc2).await;
@@ -503,41 +462,43 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     let stranger_node = NetNode::bind(
         &wrong_issuer,
         Arc::new(RevocationSet::new()),
-        NetConfig {
-            allow_peers: vec![],
-            ..Default::default()
-        },
+        NetConfig::default().with_allow_peers(vec![]),
     )
     .await
     .unwrap();
     assert!(matches!(
-        stranger_node
-            .connect_peer(bad_inv.addr.clone(), bad_inv.ticket.clone())
-            .await,
+        stranger_node.connect_invite(&bad_inv).await,
         Err(NetError::UnauthorizedPeer)
     ));
     stranger_node.close().await;
 
     // PeerLink::dial_invite hits Timeout & backoff when peer is unreachable
+    let closed_peer_node = NetNode::bind(
+        &wrong_issuer,
+        Arc::new(RevocationSet::new()),
+        NetConfig::default(),
+    )
+    .await
+    .unwrap();
+    let unreachable_inv = Invite::decode(
+        &closed_peer_node
+            .mint_invite(&wrong_issuer, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    closed_peer_node.close().await;
+
     let fast_client = Arc::new(
         NetNode::bind(
             &client_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![wrong_issuer.id()],
-                io_timeout: Duration::from_millis(350),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![wrong_issuer.id()])
+                .with_io_timeout(Duration::from_millis(350)),
         )
         .await
         .unwrap(),
     );
-    let unreachable_pk = PublicKey::from_bytes(&wrong_issuer.id().0).unwrap();
-    let unreachable_inv = Invite {
-        addr: EndpointAddr::new(unreachable_pk)
-            .with_ip_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1)),
-        ticket: bad_inv.ticket.clone(),
-    };
     assert!(matches!(
         PeerLink::dial_invite(Arc::clone(&fast_client), &unreachable_inv).await,
         Err(NetError::Timeout)
@@ -549,24 +510,20 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
         Err(NetError::Timeout)
     ));
 
-    // PeerSession::peer_id() & host accept_peer unauthorized peer (403)
+    // host accept_peer unauthorized peer (403)
     let rogue_kp = NodeKeypair::generate();
     let rogue_node = NetNode::bind(
         &rogue_kp,
         Arc::new(RevocationSet::new()),
-        NetConfig {
-            allow_peers: vec![host_kp.id()],
-            io_timeout: Duration::from_secs(2),
-            ..Default::default()
-        },
+        NetConfig::default()
+            .with_allow_peers(vec![host_kp.id()])
+            .with_io_timeout(Duration::from_secs(2)),
     )
     .await
     .unwrap();
     let host_c3 = Arc::clone(&host);
     let acc3 = tokio::spawn(async move { host_c3.accept_peer().await });
-    let _ = rogue_node
-        .connect_peer(bad_inv.addr.clone(), bad_inv.ticket.clone())
-        .await;
+    let _ = rogue_node.connect_invite(&bad_inv).await;
     assert!(matches!(
         acc3.await.unwrap(),
         Err(NetError::UnauthorizedPeer)
@@ -577,7 +534,6 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
 #[test]
 fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
     let kp = NodeKeypair::generate();
-    let pk = PublicKey::from_bytes(&kp.id().0).unwrap();
     let ticket = UnverifiedTicket::issue(
         &kp,
         kp.id().0,
@@ -588,30 +544,6 @@ fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
         vec!["mcp".into()],
     )
     .unwrap();
-
-    // Too many IP addrs (> 16) rejected on encode
-    let mut many_addrs = Vec::new();
-    for i in 1..=17u8 {
-        many_addrs.push(TransportAddr::Ip(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::new(8, 8, 8, i)),
-            4000,
-        )));
-    }
-    let too_many_ips = Invite {
-        addr: EndpointAddr::new(pk).with_addrs(many_addrs),
-        ticket: ticket.clone(),
-    };
-    assert!(matches!(too_many_ips.encode(), Err(NetError::Protocol(_))));
-
-    // Oversized ticket (> 4096) rejected on encode
-    let huge_ticket_inv = Invite {
-        addr: EndpointAddr::new(pk),
-        ticket: vec![0u8; 4097],
-    };
-    assert!(matches!(
-        huge_ticket_inv.encode(),
-        Err(NetError::Protocol(_))
-    ));
 
     // Oversized invite string rejected on decode
     let oversized_str = format!("skinv2_{}", "A".repeat(12_000));
@@ -629,13 +561,7 @@ fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
         "https://localhost/",
         "https://sub.localhost/",
     ] {
-        let bad_addr = EndpointAddr::new(pk).with_relay_url(bad_relay.parse().unwrap());
-        let enc = Invite {
-            addr: bad_addr,
-            ticket: ticket.clone(),
-        }
-        .encode()
-        .unwrap();
+        let enc = make_raw_invite_json(kp.id(), &[bad_relay], &ticket);
         assert!(
             matches!(Invite::decode(&enc), Err(NetError::InvalidRelayUrl)),
             "expected InvalidRelayUrl for {bad_relay}"
@@ -651,13 +577,11 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
         NetNode::bind(
             &host_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![client_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                max_per_peer: 2,
-                io_timeout: Duration::from_secs(5),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_per_peer(2)
+                .with_io_timeout(Duration::from_secs(5)),
         )
         .await
         .unwrap(),
@@ -666,12 +590,10 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
         NetNode::bind(
             &client_kp,
             Arc::new(RevocationSet::new()),
-            NetConfig {
-                allow_peers: vec![host_kp.id()],
-                ticket_issuer: host_kp.id().0,
-                io_timeout: Duration::from_secs(5),
-                ..Default::default()
-            },
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_io_timeout(Duration::from_secs(5)),
         )
         .await
         .unwrap(),
@@ -743,4 +665,72 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
         "PeerLink must stop after DisconnectReason::Expired"
     );
     link.shutdown().await;
+}
+
+#[tokio::test]
+async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
+    let host_kp = NodeKeypair::generate();
+    let stalled_kp = NodeKeypair::generate();
+    let legit_kp = NodeKeypair::generate();
+
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![stalled_kp.id(), legit_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, legit_kp.id(), 60, vec!["mcp".into()])
+            .unwrap(),
+    )
+    .unwrap();
+
+    // Stalled raw QUIC peer connects and never opens stream #0
+    let stalled_ep = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::from_bytes(&stalled_kp.to_bytes()))
+        .bind()
+        .await
+        .unwrap();
+    let host_pk = PublicKey::from_bytes(&inv.node_id().0).unwrap();
+    let raw_addr = EndpointAddr::new(host_pk)
+        .with_addrs(inv.direct_addrs().into_iter().map(TransportAddr::Ip));
+    let _stalled_conn = stalled_ep
+        .connect(raw_addr, b"skidact/net/2")
+        .await
+        .unwrap();
+
+    // Legitimate peer must be accepted immediately (< 2s) despite 5s io_timeout on stalled peer
+    let legit_client = NetNode::bind(
+        &legit_kp,
+        Arc::new(RevocationSet::new()),
+        NetConfig::default()
+            .with_allow_peers(vec![host_kp.id()])
+            .with_ticket_issuer(host_kp.id().0)
+            .with_io_timeout(Duration::from_secs(5)),
+    )
+    .await
+    .unwrap();
+
+    let start = std::time::Instant::now();
+    let (client_res, host_res) =
+        tokio::join!(legit_client.connect_invite(&inv), host.accept_peer());
+    let mut csess = client_res.unwrap();
+    let mut hsess = host_res.unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "stalled peer blocked legitimate accept_peer"
+    );
+    assert_eq!(hsess.peer_id(), legit_kp.id());
+
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    legit_client.close().await;
+    stalled_ep.close().await;
 }

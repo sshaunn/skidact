@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use skidact_core::clock::{FakeClock, MonoClock};
+use skidact_core::clock::FakeClock;
 use skidact_os::ax::{
     sanitize_text, AxAction, AxBounds, AxNode, BackgroundAx, WindowBounds, WindowId, WindowInfo,
 };
@@ -88,14 +88,6 @@ where
     report_row(out, name, samples, total_ns)
 }
 
-struct SharedFakeClock(Arc<FakeClock>);
-
-impl MonoClock for SharedFakeClock {
-    fn now_ms(&self) -> u64 {
-        self.0.now_ms()
-    }
-}
-
 fn run_tier1(out: &mut impl Write) -> Result<(), String> {
     let raw = "Header\x07 value=sk-1234567890abcdef token=ghp_abcdef1234567890 normal text payload";
     bench_loop(out, "sanitize_text_512b", 500, 20_000, |_| {
@@ -154,7 +146,7 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
     let clock = Arc::new(FakeClock::new(1_000, 1_000));
     let mut sess = InputSession::open(
         MockInputBackend::new(),
-        SharedFakeClock(Arc::clone(&clock)),
+        Arc::clone(&clock),
         ForegroundFocusConsent::acknowledge_focus_steal(),
         DEFAULT_STUCK_KEY_TIMEOUT_MS,
     )
@@ -182,18 +174,25 @@ mod macos_live {
     use std::time::Duration;
 
     use cidre::{cf, cg};
+    use skidact_core::clock::FakeClock;
     use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
     use skidact_os::doctor::{NativeOsDoctor, OsDoctor, PermissionStatus};
-    use skidact_os::input::{ForegroundInputBackend, KeyCode, MacOsInputBackend};
+    use skidact_os::input::{
+        ForegroundFocusConsent, InputSession, KeyCode, MacOsInputBackend,
+        DEFAULT_STUCK_KEY_TIMEOUT_MS,
+    };
 
     use super::bench_loop;
 
     struct TempDir(PathBuf);
     impl TempDir {
         fn new() -> Result<Self, String> {
+            use std::os::unix::fs::PermissionsExt;
             let p = std::env::temp_dir().join(format!("skidact-os-perf-{}", std::process::id()));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(&p).map_err(|e| format!("mkdir: {e}"))?;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod: {e}"))?;
             Ok(Self(p))
         }
     }
@@ -253,10 +252,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for entry in list {
                 let owner = entry[kCGWindowOwnerPID as String] as? Int32
                 let layer = entry[kCGWindowLayer as String] as? Int32
-                if owner == pid && layer == 0 {
+                let winNum = entry[kCGWindowNumber as String] as? Int
+                if owner == pid && layer == 0, let winNum = winNum, winNum > 0, winNum == self.window.windowNumber {
                     t.invalidate()
                     self.timer = nil
-                    print("READY \(pid) \(self.window.windowNumber)")
+                    print("READY \(pid) \(winNum)")
                     fflush(stdout)
                     return
                 }
@@ -288,9 +288,11 @@ app.run()
     }
 
     static ACTIVE_MAGIC: AtomicI64 = AtomicI64::new(0);
+    static TAP_NEEDS_REENABLE: AtomicBool = AtomicBool::new(false);
     static ACTIVE_TAP: Mutex<Option<mpsc::SyncSender<cg::EventType>>> = Mutex::new(None);
     const TEST_TAP_MASK: cg::EventMask = cg::EventType::KEY_DOWN.mask()
         | cg::EventType::KEY_UP.mask()
+        | cg::EventType::FLAGS_CHANGED.mask()
         | cg::EventType::MOUSE_MOVED.mask()
         | cg::EventType::LEFT_MOUSE_DOWN.mask()
         | cg::EventType::LEFT_MOUSE_UP.mask()
@@ -306,6 +308,12 @@ app.run()
         event: &mut cg::Event,
         _user_info: *mut std::ffi::c_void,
     ) -> Option<&cg::Event> {
+        if ev_type == cg::EventType::TAP_DISABLED_BY_TIMEOUT
+            || ev_type == cg::EventType::TAP_DISABLED_BY_USER_INPUT
+        {
+            TAP_NEEDS_REENABLE.store(true, Ordering::Release);
+            return Some(event);
+        }
         let magic = ACTIVE_MAGIC.load(Ordering::Acquire);
         if magic == 0 || event.field_i64(cg::EventField::EVENT_SOURCE_USER_DATA) != magic {
             return Some(event);
@@ -336,7 +344,7 @@ app.run()
             let handle = std::thread::Builder::new()
                 .name("skidact-perf-tap".to_string())
                 .spawn(move || {
-                    let Some(tap) = cg::EventTap::new::<std::ffi::c_void>(
+                    let Some(mut tap) = cg::EventTap::new::<std::ffi::c_void>(
                         cg::EventTapLocation::Hid,
                         cg::EventTapPlacement::HeadInsert,
                         cg::EventTapOpts::DEFAULT,
@@ -355,6 +363,9 @@ app.run()
                     rl.add_src(&src, cf::RunLoopMode::common());
                     let _ = ready_tx.send(Ok(()));
                     while !stop_c.load(Ordering::Acquire) {
+                        if TAP_NEEDS_REENABLE.swap(false, Ordering::AcqRel) {
+                            tap.set_enabled(true);
+                        }
                         let _ = cf::RunLoop::run_in_mode(cf::RunLoopMode::default(), 0.05, true);
                     }
                     rl.remove_src(&src, cf::RunLoopMode::common());
@@ -430,7 +441,7 @@ app.run()
             let mut child = Command::new(&bin)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("spawn PassiveWindow: {e}"))?;
             let stdout = child.stdout.take().ok_or_else(|| "no stdout".to_string())?;
@@ -526,15 +537,20 @@ app.run()
         } else {
             let magic = 0x534B_5045_0000_0001i64 ^ i64::from(std::process::id());
             let (_tap, rx) = TapGuard::start(magic)?;
-            let backend = MacOsInputBackend::with_user_data(magic);
+            let consent = ForegroundFocusConsent::acknowledge_focus_steal();
+            let backend = MacOsInputBackend::with_user_data(&consent, magic);
+            let clock = Arc::new(FakeClock::new(1_000, 0));
+            let mut session =
+                InputSession::open(backend, clock, consent, DEFAULT_STUCK_KEY_TIMEOUT_MS)
+                    .map_err(|e| format!("open InputSession: {e}"))?;
             bench_loop(out, "macos_input_key_roundtrip", 20, 500, |_| {
-                backend
+                session
                     .key_down(KeyCode::Raw(0xFE))
                     .map_err(|e| format!("key_down: {e}"))?;
                 let _ = rx
                     .recv_timeout(Duration::from_secs(2))
                     .map_err(|e| format!("tap key_down timeout: {e}"))?;
-                backend
+                session
                     .key_up(KeyCode::Raw(0xFE))
                     .map_err(|e| format!("key_up: {e}"))?;
                 let _ = rx

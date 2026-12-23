@@ -7,6 +7,14 @@ use crate::ax::{
 use crate::error::OsError;
 use crate::mock::{MockHandle, MockNodeTemplate, MockOs, RecordedAxAction};
 
+struct WalkCtx {
+    bounds: AxBounds,
+    epoch: u64,
+    next_id: usize,
+    handles: HashMap<String, MockHandle>,
+    truncated: bool,
+}
+
 pub(crate) fn template_from_node(node: &AxNode) -> MockNodeTemplate {
     let mut tpl = MockNodeTemplate::new(&node.role);
     tpl.title = node.title.clone();
@@ -16,34 +24,24 @@ pub(crate) fn template_from_node(node: &AxNode) -> MockNodeTemplate {
     tpl
 }
 
-#[allow(clippy::too_many_arguments, reason = "bounded mock AX tree snapshot")]
-fn walk_mock(
-    tpl: &MockNodeTemplate,
-    depth: usize,
-    bounds: AxBounds,
-    epoch: u64,
-    next_id: &mut usize,
-    handles: &mut HashMap<String, MockHandle>,
-    truncated: &mut bool,
-) -> AxNode {
+fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx) -> AxNode {
     let title = tpl
         .title
         .as_deref()
-        .map(|s| sanitize_text(&tpl.role, s, bounds.max_text_bytes));
+        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
     let value = tpl
         .value
         .as_deref()
-        .map(|s| sanitize_text(&tpl.role, s, bounds.max_text_bytes));
-    let id = *next_id;
-    *next_id = next_id.saturating_add(1);
-    let handle = format!("e{epoch}:n{id}");
-    if handles.len() < MAX_HANDLES {
-        handles.insert(
+        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
+    let id = ctx.next_id;
+    ctx.next_id = ctx.next_id.saturating_add(1);
+    let handle = format!("e{}:n{id}", ctx.epoch);
+    if ctx.handles.len() < MAX_HANDLES {
+        ctx.handles.insert(
             handle.clone(),
             MockHandle {
                 expected_role: tpl.role.clone(),
-                expected_title: title.clone(),
-                max_text_bytes: bounds.max_text_bytes,
+                expected_raw_title: tpl.title.clone(),
                 live_role: tpl.role.clone(),
                 live_title: tpl.title.clone(),
             },
@@ -51,24 +49,16 @@ fn walk_mock(
     }
 
     let mut children = Vec::new();
-    if depth < bounds.max_depth {
+    if depth < ctx.bounds.max_depth {
         for ch in &tpl.children {
-            if *next_id >= bounds.max_nodes || handles.len() >= MAX_HANDLES {
-                *truncated = true;
+            if ctx.next_id >= ctx.bounds.max_nodes || ctx.handles.len() >= MAX_HANDLES {
+                ctx.truncated = true;
                 break;
             }
-            children.push(walk_mock(
-                ch,
-                depth + 1,
-                bounds,
-                epoch,
-                next_id,
-                handles,
-                truncated,
-            ));
+            children.push(walk_mock(ch, depth + 1, ctx));
         }
     } else if !tpl.children.is_empty() {
-        *truncated = true;
+        ctx.truncated = true;
     }
 
     AxNode {
@@ -120,25 +110,27 @@ impl BackgroundAx for MockOs {
             .ok_or(OsError::WindowNotFound)?;
         g.epoch = g.epoch.saturating_add(1);
         let epoch = g.epoch;
-        g.handles.clear();
 
-        let mut next_id = 0usize;
-        let mut truncated = false;
-        let mut new_handles = HashMap::new();
-        let root = walk_mock(
-            &tpl,
-            1,
+        let mut ctx = WalkCtx {
             bounds,
             epoch,
-            &mut next_id,
-            &mut new_handles,
-            &mut truncated,
-        );
-        g.handles = new_handles;
+            next_id: 0,
+            handles: HashMap::new(),
+            truncated: false,
+        };
+        let root = walk_mock(&tpl, 1, &mut ctx);
+        g.handle_windows.retain(|(wid, _)| *wid != window);
+        while !g.handle_windows.is_empty()
+            && g.handle_windows.iter().map(|(_, t)| t.len()).sum::<usize>() + ctx.handles.len()
+                > MAX_HANDLES
+        {
+            g.handle_windows.pop_front();
+        }
+        g.handle_windows.push_back((window, ctx.handles));
         Ok(AxSnapshot {
             window,
             epoch,
-            truncated,
+            truncated: ctx.truncated,
             root,
         })
     }
@@ -154,18 +146,17 @@ impl BackgroundAx for MockOs {
         if g.fail_perform {
             return Err(OsError::ActionFailed("injected perform fault".into()));
         }
-        let ent = g.handles.get(handle).ok_or(OsError::StaleHandle)?;
+        let ent = g
+            .handle_windows
+            .iter()
+            .rev()
+            .find_map(|(_, t)| t.get(handle))
+            .ok_or(OsError::StaleHandle)?;
         if ent.live_role != ent.expected_role {
             return Err(OsError::StaleHandle);
         }
-        if let Some(exp_t) = &ent.expected_title {
-            let cur_t = ent
-                .live_title
-                .as_deref()
-                .map(|s| sanitize_text(&ent.expected_role, s, ent.max_text_bytes));
-            if cur_t.as_deref() != Some(exp_t.as_str()) {
-                return Err(OsError::StaleHandle);
-            }
+        if ent.live_title != ent.expected_raw_title {
+            return Err(OsError::StaleHandle);
         }
         let recorded = match action {
             AxAction::Press => RecordedAxAction::Press {

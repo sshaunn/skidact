@@ -1,5 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::sync::{mpsc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
 
@@ -12,16 +15,54 @@ use crate::ax::{
 };
 use crate::error::OsError;
 
+const WORKER_QUEUE_CAP: usize = 32;
+const WORKER_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+const WALK_DEADLINE: Duration = Duration::from_secs(2);
+
 struct HandleEntry {
     elem: arc::R<ax::UiElement>,
     expected_role: String,
-    expected_title: Option<String>,
-    max_text_bytes: usize,
+    expected_raw_title: Option<String>,
+}
+
+struct WindowHandles {
+    window: WindowId,
+    handles: HashMap<String, HandleEntry>,
 }
 
 struct WorkerState {
     epoch: u64,
-    handles: HashMap<String, HandleEntry>,
+    windows: VecDeque<WindowHandles>,
+}
+
+impl WorkerState {
+    fn total_handles(&self) -> usize {
+        self.windows.iter().map(|w| w.handles.len()).sum()
+    }
+
+    fn insert_window(&mut self, window: WindowId, handles: HashMap<String, HandleEntry>) {
+        self.windows.retain(|w| w.window != window);
+        while !self.windows.is_empty() && self.total_handles() + handles.len() > MAX_HANDLES {
+            self.windows.pop_front();
+        }
+        self.windows.push_back(WindowHandles { window, handles });
+    }
+
+    fn get_handle(&self, handle: &str) -> Option<&HandleEntry> {
+        self.windows
+            .iter()
+            .rev()
+            .find_map(|w| w.handles.get(handle))
+    }
+}
+
+struct WalkCtx {
+    bounds: AxBounds,
+    epoch: u64,
+    deadline: Instant,
+    next_id: usize,
+    table: HashMap<String, HandleEntry>,
+    truncated: bool,
 }
 
 enum AxCmd {
@@ -45,17 +86,27 @@ enum AxCmd {
 }
 
 pub struct NativeAx {
-    tx: Mutex<mpsc::Sender<AxCmd>>,
+    tx: Mutex<Option<mpsc::SyncSender<AxCmd>>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for NativeAx {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeAx").finish_non_exhaustive()
+    }
 }
 
 impl NativeAx {
     pub fn new() -> Result<Self, OsError> {
-        let (tx, rx) = mpsc::channel::<AxCmd>();
-        std::thread::Builder::new()
+        let (tx, rx) = mpsc::sync_channel::<AxCmd>(WORKER_QUEUE_CAP);
+        let worker = std::thread::Builder::new()
             .name("skidact-ax-worker".to_string())
             .spawn(move || worker_loop(rx))
             .map_err(|e| OsError::ActionFailed(format!("spawn ax worker: {e}")))?;
-        Ok(Self { tx: Mutex::new(tx) })
+        Ok(Self {
+            tx: Mutex::new(Some(tx)),
+            worker: Some(worker),
+        })
     }
 
     fn call<T>(
@@ -71,13 +122,37 @@ impl NativeAx {
                 .tx
                 .lock()
                 .map_err(|_| OsError::ActionFailed("ax worker lock poisoned".into()))?;
-            guard
-                .send(build(reply_tx))
-                .map_err(|_| OsError::ActionFailed("ax worker channel closed".into()))?;
+            let tx = guard
+                .as_ref()
+                .ok_or_else(|| OsError::ActionFailed("ax worker shutting down".into()))?;
+            tx.try_send(build(reply_tx)).map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => OsError::ActionFailed("ax worker queue full".into()),
+                mpsc::TrySendError::Disconnected(_) => {
+                    OsError::ActionFailed("ax worker channel closed".into())
+                }
+            })?;
         }
         reply_rx
-            .recv()
-            .map_err(|_| OsError::ActionFailed("ax worker dropped reply".into()))?
+            .recv_timeout(WORKER_REPLY_TIMEOUT)
+            .map_err(|e| match e {
+                mpsc::RecvTimeoutError::Timeout => {
+                    OsError::ActionFailed("ax worker timed out".into())
+                }
+                mpsc::RecvTimeoutError::Disconnected => {
+                    OsError::ActionFailed("ax worker dropped reply".into())
+                }
+            })?
+    }
+}
+
+impl Drop for NativeAx {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tx.lock() {
+            guard.take();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -115,7 +190,7 @@ impl BackgroundAx for NativeAx {
 fn worker_loop(rx: mpsc::Receiver<AxCmd>) {
     let mut state = WorkerState {
         epoch: 0,
-        handles: HashMap::new(),
+        windows: VecDeque::new(),
     };
     while let Ok(cmd) = rx.recv() {
         match cmd {
@@ -184,88 +259,69 @@ fn handle_snapshot(
     let win_elem = resolve_ax_window(window)?;
     state.epoch = state.epoch.saturating_add(1);
     let epoch = state.epoch;
-    state.handles.clear();
 
-    let mut next_id = 0usize;
-    let mut truncated = false;
-    let mut new_handles = HashMap::new();
-    let root = walk_node(
-        &win_elem,
-        1,
+    let mut ctx = WalkCtx {
         bounds,
         epoch,
-        &mut next_id,
-        &mut new_handles,
-        &mut truncated,
-    );
-    state.handles = new_handles;
+        deadline: Instant::now() + WALK_DEADLINE,
+        next_id: 0,
+        table: HashMap::new(),
+        truncated: false,
+    };
+    let root = walk_ax(&win_elem, 1, &mut ctx);
+    state.insert_window(window, ctx.table);
     Ok(AxSnapshot {
         window,
         epoch,
-        truncated,
+        truncated: ctx.truncated,
         root,
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "bounded recursive AX tree snapshot"
-)]
-fn walk_node(
-    elem: &ax::UiElement,
-    depth: usize,
-    bounds: AxBounds,
-    epoch: u64,
-    next_id: &mut usize,
-    table: &mut HashMap<String, HandleEntry>,
-    truncated: &mut bool,
-) -> AxNode {
+fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx) -> AxNode {
     let _ = elem.set_messaging_timeout_secs(0.5);
     let role = read_role(elem);
-    let title = read_label(elem).map(|s| sanitize_text(&role, &s, bounds.max_text_bytes));
+    let raw_title = read_label(elem);
+    let title = raw_title
+        .as_deref()
+        .map(|s| sanitize_text(&role, s, ctx.bounds.max_text_bytes));
     let value = read_str_attr(elem, ax::attr::value())
-        .map(|s| sanitize_text(&role, &s, bounds.max_text_bytes));
+        .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
     let actions = elem
         .actions()
         .map(|arr| arr.iter().map(|a| a.to_string()).collect())
         .unwrap_or_default();
 
-    let id = *next_id;
-    *next_id = next_id.saturating_add(1);
-    let handle = format!("e{epoch}:n{id}");
-    if table.len() < MAX_HANDLES {
-        table.insert(
+    let id = ctx.next_id;
+    ctx.next_id = ctx.next_id.saturating_add(1);
+    let handle = format!("e{}:n{id}", ctx.epoch);
+    if ctx.table.len() < MAX_HANDLES {
+        ctx.table.insert(
             handle.clone(),
             HandleEntry {
                 elem: elem.retained(),
                 expected_role: role.clone(),
-                expected_title: title.clone(),
-                max_text_bytes: bounds.max_text_bytes,
+                expected_raw_title: raw_title,
             },
         );
     }
 
     let mut children = Vec::new();
-    if depth < bounds.max_depth {
+    if depth < ctx.bounds.max_depth {
         if let Ok(arr) = elem.children() {
             for ch in arr.iter() {
-                if *next_id >= bounds.max_nodes || table.len() >= MAX_HANDLES {
-                    *truncated = true;
+                if ctx.next_id >= ctx.bounds.max_nodes
+                    || ctx.table.len() >= MAX_HANDLES
+                    || Instant::now() >= ctx.deadline
+                {
+                    ctx.truncated = true;
                     break;
                 }
-                children.push(walk_node(
-                    ch,
-                    depth + 1,
-                    bounds,
-                    epoch,
-                    next_id,
-                    table,
-                    truncated,
-                ));
+                children.push(walk_ax(ch, depth + 1, ctx));
             }
         }
     } else if elem.children().is_ok_and(|a| !a.is_empty()) {
-        *truncated = true;
+        ctx.truncated = true;
     }
 
     AxNode {
@@ -282,18 +338,14 @@ fn handle_perform(state: &WorkerState, handle: &str, action: AxAction) -> Result
     if !ax::is_process_trusted() {
         return Err(OsError::NotTrusted);
     }
-    let ent = state.handles.get(handle).ok_or(OsError::StaleHandle)?;
+    let ent = state.get_handle(handle).ok_or(OsError::StaleHandle)?;
     let mut elem = ent.elem.retained();
     let _ = elem.set_messaging_timeout_secs(0.5);
     if read_role(&elem) != ent.expected_role {
         return Err(OsError::StaleHandle);
     }
-    if let Some(exp_t) = &ent.expected_title {
-        let cur_t =
-            read_label(&elem).map(|s| sanitize_text(&ent.expected_role, &s, ent.max_text_bytes));
-        if cur_t.as_deref() != Some(exp_t.as_str()) {
-            return Err(OsError::StaleHandle);
-        }
+    if read_label(&elem) != ent.expected_raw_title {
+        return Err(OsError::StaleHandle);
     }
     match action {
         AxAction::Press => elem

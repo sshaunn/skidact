@@ -13,13 +13,14 @@ use crate::auth::AuthError;
 /// Maximum entries retained in the in-memory one-time replay cache.
 pub const MAX_REVOCATIONS: usize = 4096;
 #[cfg(target_os = "macos")]
-const MAX_WAL_RECORDS: usize = 65_536;
+const MAX_WAL_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[cfg(target_os = "macos")]
 #[derive(Debug)]
 struct WalFile {
     path: PathBuf,
     file: File,
+    wal_records: usize,
 }
 
 #[derive(Debug, Default)]
@@ -35,6 +36,16 @@ fn wall_now_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(target_os = "macos")]
+fn encode_wal_entries(entries: &[([u8; 16], u64)]) -> Vec<u8> {
+    let mut compacted = Vec::with_capacity(entries.len() * 24);
+    for (id, exp) in entries {
+        compacted.extend_from_slice(id);
+        compacted.extend_from_slice(&exp.to_le_bytes());
+    }
+    compacted
 }
 
 #[cfg(target_os = "macos")]
@@ -65,32 +76,41 @@ impl RevocationSet {
     /// atomically compacting expired burns on reload.
     #[cfg(target_os = "macos")]
     pub fn with_wal(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
+        Self::with_wal_at(path, wall_now_s())
+    }
+
+    /// Creates or reloads a `0600` persistent WAL-backed replay cache at an explicit wall-clock
+    /// timestamp `now_unix_s`, atomically compacting expired burns on reload.
+    #[cfg(target_os = "macos")]
+    pub fn with_wal_at(path: impl Into<PathBuf>, now_unix_s: u64) -> Result<Self, AuthError> {
         let path = path.into();
         let mut file = open_wal_rw(&path)?;
-        let now_s = wall_now_s();
-        let (entries, saw_expired) = stream_wal_records(&file, now_s)?;
+        let (entries, saw_expired, records_read) = stream_wal_records(&file, now_unix_s)?;
+        let mut wal_records = records_read;
 
         if saw_expired {
-            let mut compacted = Vec::with_capacity(entries.len() * 24);
-            for (id, exp) in &entries {
-                compacted.extend_from_slice(id);
-                compacted.extend_from_slice(&exp.to_le_bytes());
-            }
+            let compacted = encode_wal_entries(&entries);
             drop(file);
             crate::auth::write_secret_file(&path, &compacted)?;
             file = open_wal_rw(&path)?;
+            wal_records = entries.len();
         }
 
         Ok(Self {
             state: Mutex::new(RevocationState {
-                high_water_unix_s: now_s,
+                high_water_unix_s: now_unix_s,
                 entries,
-                wal: Some(WalFile { path, file }),
+                wal: Some(WalFile {
+                    path,
+                    file,
+                    wal_records,
+                }),
             }),
         })
     }
 
-    pub(crate) fn high_water_unix_s(&self) -> u64 {
+    /// Returns the monotonic high-water timestamp (seconds) observed by this replay cache.
+    pub fn high_water_unix_s(&self) -> u64 {
         self.state
             .lock()
             .map_or(u64::MAX, |guard| guard.high_water_unix_s)
@@ -125,8 +145,27 @@ impl RevocationSet {
             return Err(AuthError::RevocationFull);
         }
         #[cfg(target_os = "macos")]
-        if let Some(ref mut wal) = guard.wal {
-            write_wal_rec(wal, &ticket_id, exp_unix_s)?;
+        {
+            let needs_compact = guard
+                .wal
+                .as_ref()
+                .is_some_and(|w| w.wal_records >= 2 * MAX_REVOCATIONS);
+            let compacted = if needs_compact {
+                Some(encode_wal_entries(&guard.entries))
+            } else {
+                None
+            };
+            let entries_len = guard.entries.len();
+            if let Some(ref mut wal) = guard.wal {
+                if let Some(bytes) = compacted {
+                    let path = wal.path.clone();
+                    crate::auth::write_secret_file(&path, &bytes)?;
+                    wal.file = open_wal_rw(&path)?;
+                    wal.wal_records = entries_len;
+                }
+                write_wal_rec(wal, &ticket_id, exp_unix_s)?;
+                wal.wal_records += 1;
+            }
         }
         guard.entries.push((ticket_id, exp_unix_s));
         Ok(())
@@ -142,19 +181,23 @@ fn open_wal_rw(path: &Path) -> Result<File, AuthError> {
 type WalEntries = Vec<([u8; 16], u64)>;
 
 #[cfg(target_os = "macos")]
-fn stream_wal_records(file: &File, now_s: u64) -> Result<(WalEntries, bool), AuthError> {
+fn stream_wal_records(file: &File, now_s: u64) -> Result<(WalEntries, bool, usize), AuthError> {
+    if file.metadata()?.len() > MAX_WAL_FILE_BYTES {
+        return Err(AuthError::RevocationFull);
+    }
     let mut reader = BufReader::new(file);
     let mut saw_expired = false;
     let mut entries = Vec::new();
     let mut rec = [0u8; 24];
-    for _ in 0..MAX_WAL_RECORDS {
+    let max_records = (MAX_WAL_FILE_BYTES / 24) as usize;
+    for records_read in 0..max_records {
         let mut read = 0usize;
         while read < 24 {
             let buf = rec.get_mut(read..24).ok_or(AuthError::BadFormat)?;
             let n = reader.read(buf)?;
             if n == 0 {
                 if read == 0 {
-                    return Ok((entries, saw_expired));
+                    return Ok((entries, saw_expired, records_read));
                 }
                 return Err(AuthError::BadFormat);
             }
@@ -169,7 +212,7 @@ fn stream_wal_records(file: &File, now_s: u64) -> Result<(WalEntries, bool), Aut
                 .and_then(|s| s.try_into().ok())
                 .ok_or(AuthError::BadFormat)?,
         );
-        if exp <= now_s {
+        if exp.saturating_add(crate::auth::ticket::MAX_CLOCK_SKEW_S) <= now_s {
             saw_expired = true;
             continue;
         }

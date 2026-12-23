@@ -1,15 +1,16 @@
 use core::fmt;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use rand_core::{OsRng, RngCore};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::auth::{decode_hex, encode_hex, AuthError};
 
-/// Generates a 128-bit cryptographically random ticket ID from `OsRng`.
+/// Generates a 128-bit cryptographically random ticket ID from OS CSPRNG.
 pub fn random_ticket_id() -> [u8; 16] {
     let mut id = [0u8; 16];
-    OsRng.fill_bytes(&mut id);
+    if getrandom::fill(&mut id).is_err() {
+        std::process::abort();
+    }
     id
 }
 
@@ -44,6 +45,12 @@ impl fmt::Debug for NodeId {
     }
 }
 
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
 /// Ed25519 node signing keypair with redacted `Debug` and drop-time scrubbing.
 pub struct NodeKeypair(SigningKey);
 
@@ -58,7 +65,11 @@ impl fmt::Debug for NodeKeypair {
 impl NodeKeypair {
     /// Generates a fresh random Ed25519 keypair from OS CSPRNG.
     pub fn generate() -> Self {
-        Self(SigningKey::generate(&mut OsRng))
+        let mut seed = Zeroizing::new([0u8; 32]);
+        if getrandom::fill(&mut *seed).is_err() {
+            std::process::abort();
+        }
+        Self(SigningKey::from_bytes(&seed))
     }
 
     /// Constructs a keypair from a 32-byte secret seed.

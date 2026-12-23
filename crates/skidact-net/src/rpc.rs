@@ -20,6 +20,7 @@ use skidact_core::auth::{validate_topic_name, NodeId, RevocationSet, VerifiedTic
 
 /// Explicit RPC failure semantics: never auto-retry `OutcomeUnknown`!
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RpcCallError {
     NotSent(String),
     OutcomeUnknown(String),
@@ -40,6 +41,7 @@ type DynHandler = Arc<dyn Fn(NodeId, String, Vec<u8>) -> BoxFut + Send + Sync>;
 struct SessionState {
     peer_id: NodeId,
     peer_vt: Option<VerifiedTicket>,
+    revocations: Arc<RevocationSet>,
     conn: Connection,
     cfg: NetConfig,
     closed_rx: watch::Receiver<Option<DisconnectReason>>,
@@ -49,12 +51,25 @@ struct SessionState {
 pub struct PeerSession {
     state: Arc<SessionState>,
     shutdown_tx: watch::Sender<bool>,
-    ttl_task: JoinHandle<()>,
+    ttl_task: Option<JoinHandle<()>>,
     serve_task: Mutex<Option<JoinHandle<()>>>,
 }
 
+impl fmt::Debug for PeerSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerSession")
+            .field("peer_id", &self.state.peer_id)
+            .finish()
+    }
+}
+
 impl PeerSession {
+    pub fn peer_id(&self) -> NodeId {
+        self.state.peer_id
+    }
+
     pub(crate) async fn start_client(
+        revocations: Arc<RevocationSet>,
         cfg: NetConfig,
         peer_id: NodeId,
         conn: Connection,
@@ -67,7 +82,13 @@ impl PeerSession {
             return Err(e);
         }
         Ok(Self::spawn_lifecycle(
-            cfg, peer_id, None, conn, permit, slot,
+            revocations,
+            cfg,
+            peer_id,
+            None,
+            conn,
+            permit,
+            slot,
         ))
     }
 
@@ -95,6 +116,7 @@ impl PeerSession {
             }
         };
         Ok(Self::spawn_lifecycle(
+            revocations,
             cfg,
             peer_id,
             Some(vt),
@@ -105,6 +127,7 @@ impl PeerSession {
     }
 
     fn spawn_lifecycle(
+        revocations: Arc<RevocationSet>,
         cfg: NetConfig,
         peer_id: NodeId,
         peer_vt: Option<VerifiedTicket>,
@@ -118,6 +141,7 @@ impl PeerSession {
         let state = Arc::new(SessionState {
             peer_id,
             peer_vt,
+            revocations,
             conn: conn.clone(),
             cfg,
             closed_rx,
@@ -133,7 +157,7 @@ impl PeerSession {
         Self {
             state,
             shutdown_tx,
-            ttl_task,
+            ttl_task: Some(ttl_task),
             serve_task: Mutex::new(None),
         }
     }
@@ -214,7 +238,9 @@ impl PeerSession {
                 t.abort();
             }
         }
-        let _ = (&mut self.ttl_task).await;
+        if let Some(t) = self.ttl_task.take() {
+            let _ = t.await;
+        }
     }
 
     pub(crate) fn close_now(&self) {
@@ -231,7 +257,9 @@ impl Drop for PeerSession {
                 t.abort();
             }
         }
-        self.ttl_task.abort();
+        if let Some(t) = self.ttl_task.take() {
+            t.abort();
+        }
     }
 }
 
@@ -269,7 +297,8 @@ async fn handle_stream(
         let Some(ref vt) = st.peer_vt else {
             return write_response(&mut send, 1, b"unauthorized").await;
         };
-        if now_unix_s() >= vt.expires_at_unix_s() {
+        let eff_now = now_unix_s().max(st.revocations.high_water_unix_s());
+        if eff_now >= vt.expires_at_unix_s() {
             return write_response(&mut send, 1, b"ticket expired").await;
         }
         if !vt.can_pub(&service) {

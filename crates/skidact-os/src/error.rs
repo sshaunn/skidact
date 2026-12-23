@@ -30,7 +30,6 @@ pub enum OsError {
     StaleHandle,
     UnsupportedPlatform,
     InvalidInput(String),
-    FocusConsentRequired,
     WatchdogTriggered,
     ActionFailed(String),
 }
@@ -44,7 +43,6 @@ impl fmt::Display for OsError {
             Self::StaleHandle => write!(f, "stale or unknown element handle"),
             Self::UnsupportedPlatform => write!(f, "unsupported platform"),
             Self::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
-            Self::FocusConsentRequired => write!(f, "foreground focus consent required"),
             Self::WatchdogTriggered => write!(f, "input watchdog triggered"),
             Self::ActionFailed(msg) => write!(f, "os action failed: {msg}"),
         }

@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use std::sync::Arc;
+
 use skidact_core::auth::{
     decode_hex, encode_hex, random_ticket_id, validate_topic_name, AuthError, NodeId, NodeKeypair,
     RevocationSet, UnverifiedTicket, FLAG_ONE_TIME, MAX_REVOCATIONS,
 };
 #[cfg(target_os = "macos")]
 use skidact_core::auth::{load_or_create_keypair, read_secret_file, write_secret_file};
-use skidact_core::clock::{FakeClock, MonoClock, StdMonoClock, SystemWallClock, WallClock};
+use skidact_core::clock::{FakeClock, MonoClock, StdMonoClock};
 
 #[cfg(target_os = "macos")]
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
@@ -48,6 +50,7 @@ fn keypair_sign_verify_and_redacted_debug() {
     assert_eq!(format!("{kp:?}"), "NodeKeypair([REDACTED])");
     let id = NodeId::from_hex(&kp.id().to_hex()).unwrap();
     assert_eq!(id, kp.id());
+    assert_eq!(id.to_string(), kp.id().to_hex());
 
     let msg = b"hello skidact";
     let mut sig = kp.sign(msg);
@@ -82,6 +85,20 @@ fn ticket_verify_burn_and_replay_rejection() {
     let subject = NodeKeypair::generate();
     let wrong = NodeKeypair::generate();
     let rev = RevocationSet::new();
+
+    assert_eq!(
+        UnverifiedTicket::issue(
+            &issuer,
+            subject.id().0,
+            random_ticket_id(),
+            1000,
+            1000 + 86_401,
+            FLAG_ONE_TIME,
+            vec!["a.deadbeef".into()],
+        )
+        .unwrap_err(),
+        AuthError::TtlExceeded
+    );
 
     let raw = UnverifiedTicket::issue(
         &issuer,
@@ -283,7 +300,7 @@ fn ntp_rollback_blocked_by_high_water() {
 
 #[test]
 fn clock_traits_and_fake_clock_work() {
-    let fake = FakeClock::new(100, 500);
+    let fake = Arc::new(FakeClock::new(100, 500));
     assert_eq!(fake.now_unix_s(), 100);
     assert_eq!(fake.now_ms(), 500);
     fake.advance_s(5);
@@ -297,8 +314,121 @@ fn clock_traits_and_fake_clock_work() {
     assert_eq!(fake.now_unix_s(), 200);
     assert_eq!(fake.now_ms(), 9000);
 
-    let sys = SystemWallClock;
-    assert!(sys.now_unix_s() > 1_700_000_000);
     let mono = StdMonoClock::new();
-    let _ = mono.now_ms();
+    let mono_copy = mono;
+    let _ = mono_copy.now_ms();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn wal_skew_retention_online_compaction_and_large_expired_history() {
+    use std::io::Write;
+
+    let tmp = TempDir::new("wal_hardening");
+    let issuer = NodeKeypair::generate();
+    let subject = NodeKeypair::generate();
+    let base_now = 1_700_000_000u64;
+
+    // P1 #12: with_wal_at retains entries within MAX_CLOCK_SKEW_S (30s).
+    let wal_skew = tmp.path().join("skew.wal");
+    let tid_within = random_ticket_id();
+    let tid_expired = random_ticket_id();
+    {
+        let rev = RevocationSet::with_wal_at(&wal_skew, base_now).unwrap();
+        let t1 = UnverifiedTicket::issue(
+            &issuer,
+            subject.id().0,
+            tid_within,
+            base_now - 10,
+            base_now + 20,
+            FLAG_ONE_TIME,
+            vec!["a.one".into()],
+        )
+        .unwrap();
+        let t2 = UnverifiedTicket::issue(
+            &issuer,
+            subject.id().0,
+            tid_expired,
+            base_now - 10,
+            base_now + 5,
+            FLAG_ONE_TIME,
+            vec!["a.two".into()],
+        )
+        .unwrap();
+        UnverifiedTicket::decode(&t1)
+            .unwrap()
+            .verify(&issuer.id().0, &subject.id().0, base_now, true, &rev, true)
+            .unwrap();
+        UnverifiedTicket::decode(&t2)
+            .unwrap()
+            .verify(&issuer.id().0, &subject.id().0, base_now, true, &rev, true)
+            .unwrap();
+    }
+    // Reload at base_now + 35: tid_expired (exp = base_now + 5, +30 = base_now + 35) is dropped,
+    // tid_within (exp = base_now + 20, +30 = base_now + 50 > base_now + 35) is retained!
+    let rev_reloaded = RevocationSet::with_wal_at(&wal_skew, base_now + 35).unwrap();
+    assert!(rev_reloaded.is_revoked(&tid_within));
+    assert!(!rev_reloaded.is_revoked(&tid_expired));
+
+    // P0 #2: Online compaction in record_burn when wal_records >= 2 * MAX_REVOCATIONS.
+    let wal_online = tmp.path().join("online.wal");
+    let rev_online = RevocationSet::with_wal_at(&wal_online, base_now).unwrap();
+    let total_burns = 2 * MAX_REVOCATIONS + 5;
+    for i in 0..total_burns {
+        let mut tid = [0u8; 16];
+        tid[..8].copy_from_slice(&(i as u64).to_le_bytes());
+        let step_now = base_now + (i as u64) * 100;
+        let tik = UnverifiedTicket::issue(
+            &issuer,
+            subject.id().0,
+            tid,
+            step_now,
+            step_now + 50,
+            FLAG_ONE_TIME,
+            vec!["a.online".into()],
+        )
+        .unwrap();
+        UnverifiedTicket::decode(&tik)
+            .unwrap()
+            .verify(
+                &issuer.id().0,
+                &subject.id().0,
+                step_now + 1,
+                true,
+                &rev_online,
+                true,
+            )
+            .unwrap();
+    }
+    let meta_after = fs::metadata(&wal_online).unwrap();
+    assert!(
+        meta_after.len() < (total_burns as u64) * 24,
+        "expected online compaction to shrink WAL, got {} bytes",
+        meta_after.len()
+    );
+
+    // P0 #2: > 65,536 expired records in WAL must drain cleanly without bricking startup.
+    let wal_large = tmp.path().join("large_expired.wal");
+    {
+        fs::create_dir_all(wal_large.parent().unwrap()).unwrap();
+        fs::set_permissions(
+            wal_large.parent().unwrap(),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let mut f = fs::File::create(&wal_large).unwrap();
+        fs::set_permissions(&wal_large, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut buf = Vec::with_capacity(70_000 * 24);
+        for i in 0..70_000u64 {
+            let mut rec = [0u8; 24];
+            rec[..8].copy_from_slice(&i.to_le_bytes());
+            rec[16..24].copy_from_slice(&(base_now - 100).to_le_bytes());
+            buf.extend_from_slice(&rec);
+        }
+        f.write_all(&buf).unwrap();
+        f.sync_all().unwrap();
+    }
+    let rev_large = RevocationSet::with_wal_at(&wal_large, base_now).unwrap();
+    assert!(!rev_large.is_revoked(&[0u8; 16]));
+    assert_eq!(fs::metadata(&wal_large).unwrap().len(), 0);
 }

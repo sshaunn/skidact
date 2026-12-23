@@ -1,16 +1,18 @@
 #[cfg(feature = "ax")]
-use skidact_os::ax::{
-    sanitize_text, AxAction, AxBounds, AxNode, BackgroundAx, WindowBounds, WindowId, WindowInfo,
-};
+use skidact_os::ax::{sanitize_text, AxAction, AxBounds, BackgroundAx, WindowId, MAX_HANDLES};
+#[cfg(all(feature = "ax", feature = "mock"))]
+use skidact_os::ax::{AxNode, WindowBounds, WindowInfo};
 #[cfg(feature = "doctor")]
-use skidact_os::doctor::{DoctorReport, OsDoctor, PermissionStatus};
+use skidact_os::doctor::OsDoctor;
+#[cfg(all(feature = "doctor", feature = "mock"))]
+use skidact_os::doctor::{DoctorReport, PermissionStatus};
 use skidact_os::error::{OsError, PermissionKind};
-#[cfg(any(feature = "ax", feature = "doctor"))]
+#[cfg(all(feature = "mock", any(feature = "ax", feature = "doctor")))]
 use skidact_os::mock::MockOs;
-#[cfg(feature = "ax")]
+#[cfg(all(feature = "mock", feature = "ax"))]
 use skidact_os::mock::RecordedAxAction;
 
-#[cfg(feature = "doctor")]
+#[cfg(all(feature = "doctor", feature = "mock"))]
 #[test]
 fn tck_doctor_report_and_helpers() {
     let mock = MockOs::new();
@@ -48,7 +50,6 @@ fn tck_error_display_and_eq() {
         OsError::StaleHandle,
         OsError::UnsupportedPlatform,
         OsError::InvalidInput("bad".into()),
-        OsError::FocusConsentRequired,
         OsError::WatchdogTriggered,
         OsError::ActionFailed("boom".into()),
     ];
@@ -91,7 +92,7 @@ fn tck_native_ax_worker_and_untrusted_contract() {
     }
 }
 
-#[cfg(feature = "ax")]
+#[cfg(all(feature = "ax", feature = "mock"))]
 #[test]
 fn tck_mock_os_focused_pid_window_not_found_and_perform_fault() {
     let mock = MockOs::default();
@@ -115,7 +116,7 @@ fn tck_mock_os_focused_pid_window_not_found_and_perform_fault() {
     ));
 }
 
-#[cfg(feature = "ax")]
+#[cfg(all(feature = "ax", feature = "mock"))]
 fn sample_window(pid: i32, os_window_id: u64, title: &str) -> WindowInfo {
     WindowInfo {
         id: WindowId { pid, os_window_id },
@@ -130,7 +131,7 @@ fn sample_window(pid: i32, os_window_id: u64, title: &str) -> WindowInfo {
     }
 }
 
-#[cfg(feature = "ax")]
+#[cfg(all(feature = "ax", feature = "mock"))]
 #[test]
 fn tck_ax_untrusted_rejected_everywhere() {
     let mock = MockOs::new();
@@ -160,7 +161,7 @@ fn tck_ax_untrusted_rejected_everywhere() {
     assert_eq!(mock.focused_app_pid(), Err(OsError::NotTrusted));
 }
 
-#[cfg(feature = "ax")]
+#[cfg(all(feature = "ax", feature = "mock"))]
 #[test]
 fn tck_ax_list_windows_and_fault_injection() {
     let mock = MockOs::new();
@@ -201,7 +202,7 @@ fn tck_ax_list_windows_and_fault_injection() {
 
 #[cfg(feature = "ax")]
 #[test]
-fn tck_ax_snapshot_bounds_clamping_and_truncation() {
+fn tck_ax_bounds_clamping() {
     let clamped = AxBounds {
         max_depth: 0,
         max_nodes: 99_999,
@@ -209,9 +210,13 @@ fn tck_ax_snapshot_bounds_clamping_and_truncation() {
     }
     .clamp();
     assert_eq!(clamped.max_depth, 1);
-    assert_eq!(clamped.max_nodes, 1024);
+    assert_eq!(clamped.max_nodes, MAX_HANDLES);
     assert_eq!(clamped.max_text_bytes, 16);
+}
 
+#[cfg(all(feature = "ax", feature = "mock"))]
+#[test]
+fn tck_ax_snapshot_bounds_clamping_and_truncation() {
     let mock = MockOs::new();
     let win = sample_window(10, 1, "Tree");
     mock.add_window(
@@ -319,9 +324,32 @@ fn tck_sanitize_text_redaction_control_chars_and_utf8() {
         "Bearer   ! sk-!"
     );
     assert_eq!(sanitize_text("AXStaticText", "hello", 0), "");
+
+    // P0 #6: strip DEL/C1/BiDi before PEM/secret checks, case-insensitive PEM & bearer\t,
+    // and non-alphanumeric boundary before sk-/ghp_/AKIA.
+    assert_eq!(
+        sanitize_text("AXStaticText", "-----begin\u{202E} private key-----", 128),
+        "[REDACTED]"
+    );
+    assert_eq!(
+        sanitize_text(
+            "AXStaticText",
+            "a\x7Fb\u{0085}c\u{2066}d\u{200E}e\u{061C}f",
+            128
+        ),
+        "abcdef"
+    );
+    assert_eq!(
+        sanitize_text("AXStaticText", "bearer\tmy.jwt.token", 128),
+        "[REDACTED]"
+    );
+    assert_eq!(
+        sanitize_text("AXStaticText", "ask-cancel ask-confirm", 128),
+        "ask-cancel ask-confirm"
+    );
 }
 
-#[cfg(feature = "ax")]
+#[cfg(all(feature = "ax", feature = "mock"))]
 #[test]
 fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
     let mock = MockOs::new();
@@ -410,30 +438,86 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
     );
 }
 
+#[cfg(all(feature = "ax", feature = "mock"))]
+#[test]
+fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
+    let mock = MockOs::new();
+    let win_a = sample_window(10, 1, "WinA");
+    let win_b = sample_window(10, 2, "WinB");
+    mock.add_window(
+        win_a.clone(),
+        AxNode {
+            handle: String::new(),
+            role: "AXWindow".into(),
+            title: Some("WinA".into()),
+            value: None,
+            actions: vec![],
+            children: vec![AxNode {
+                handle: String::new(),
+                role: "AXButton".into(),
+                title: None,
+                value: None,
+                actions: vec!["AXPress".into()],
+                children: vec![],
+            }],
+        },
+    );
+    mock.add_window(
+        win_b.clone(),
+        AxNode {
+            handle: String::new(),
+            role: "AXWindow".into(),
+            title: Some("WinB".into()),
+            value: None,
+            actions: vec![],
+            children: vec![AxNode {
+                handle: String::new(),
+                role: "AXButton".into(),
+                title: Some("Other".into()),
+                value: None,
+                actions: vec!["AXPress".into()],
+                children: vec![],
+            }],
+        },
+    );
+
+    let snap_a = mock.snapshot(win_a.id, AxBounds::default()).unwrap();
+    let snap_b = mock.snapshot(win_b.id, AxBounds::default()).unwrap();
+    let btn_a = &snap_a.root.children[0].handle;
+    let btn_b = &snap_b.root.children[0].handle;
+
+    // Snapshotting WinB must NOT clobber WinA's handles.
+    mock.perform(btn_a, AxAction::Press).unwrap();
+    mock.perform(btn_b, AxAction::Press).unwrap();
+
+    // Mutating an unlabeled node's live title to Some(...) must fail with StaleHandle.
+    mock.mutate_live_title(btn_a, Some("Injected".into()));
+    assert_eq!(
+        mock.perform(btn_a, AxAction::Press),
+        Err(OsError::StaleHandle)
+    );
+}
+
 #[cfg(feature = "foreground-input")]
 mod input_tck {
+    #[cfg(feature = "mock")]
     use std::sync::Arc;
 
-    use skidact_core::clock::{FakeClock, MonoClock};
+    #[cfg(feature = "mock")]
+    use skidact_core::clock::FakeClock;
     use skidact_os::error::{OsError, PermissionKind};
-    use skidact_os::input::{
-        ForegroundFocusConsent, ForegroundInputBackend, InputSession, KeyCode, MouseButton,
-        DEFAULT_STUCK_KEY_TIMEOUT_MS,
-    };
+    use skidact_os::input::{ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton};
+    #[cfg(feature = "mock")]
+    use skidact_os::input::{InputSession, DEFAULT_STUCK_KEY_TIMEOUT_MS};
+    #[cfg(feature = "mock")]
     use skidact_os::mock::{MockInputBackend, RecordedInputEvent};
 
-    struct SharedClock(Arc<FakeClock>);
-    impl MonoClock for SharedClock {
-        fn now_ms(&self) -> u64 {
-            self.0.now_ms()
-        }
-    }
-
+    #[cfg(feature = "mock")]
     #[test]
     fn tck_input_permission_and_clamp() {
         let backend = MockInputBackend::new();
         backend.set_permitted(false);
-        let clock = SharedClock(Arc::new(FakeClock::new(1000, 0)));
+        let clock = Arc::new(FakeClock::new(1000, 0));
         let err = InputSession::open(
             backend.clone(),
             clock,
@@ -445,7 +529,7 @@ mod input_tck {
         assert_eq!(err, OsError::PermissionDenied(PermissionKind::InputPost));
 
         backend.set_permitted(true);
-        let clock2 = SharedClock(Arc::new(FakeClock::new(1000, 0)));
+        let clock2 = Arc::new(FakeClock::new(1000, 0));
         let s = InputSession::open(
             backend,
             clock2,
@@ -456,6 +540,7 @@ mod input_tck {
         assert_eq!(s.stuck_timeout_ms(), 100);
     }
 
+    #[cfg(feature = "mock")]
     #[test]
     fn tck_input_raii_drop_even_on_panic() {
         let backend = MockInputBackend::new();
@@ -463,7 +548,7 @@ mod input_tck {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut session = InputSession::open(
                 backend.clone(),
-                SharedClock(Arc::clone(&clock)),
+                Arc::clone(&clock),
                 ForegroundFocusConsent::acknowledge_focus_steal(),
                 DEFAULT_STUCK_KEY_TIMEOUT_MS,
             )
@@ -486,13 +571,14 @@ mod input_tck {
         }));
     }
 
+    #[cfg(feature = "mock")]
     #[test]
     fn tck_input_3s_stuck_watchdog_sweep() {
         let backend = MockInputBackend::new();
         let clock = Arc::new(FakeClock::new(1000, 100));
         let mut session = InputSession::open(
             backend.clone(),
-            SharedClock(Arc::clone(&clock)),
+            Arc::clone(&clock),
             ForegroundFocusConsent::acknowledge_focus_steal(),
             DEFAULT_STUCK_KEY_TIMEOUT_MS,
         )
@@ -552,11 +638,79 @@ mod input_tck {
         );
     }
 
+    #[cfg(feature = "mock")]
+    #[test]
+    fn tck_input_repeat_does_not_reset_watchdog_and_failed_sweep_keeps_held() {
+        let backend = MockInputBackend::new();
+        let clock = Arc::new(FakeClock::new(1000, 0));
+        let mut session = InputSession::open(
+            backend.clone(),
+            Arc::clone(&clock),
+            ForegroundFocusConsent::acknowledge_focus_steal(),
+            DEFAULT_STUCK_KEY_TIMEOUT_MS,
+        )
+        .unwrap();
+
+        session.key_down(KeyCode::A).unwrap();
+        session.mouse_down(MouseButton::Left, 10.0, 20.0).unwrap();
+
+        // Repeating key_down/mouse_down after 2000ms must NOT reset down_ms.
+        clock.advance_ms(2000);
+        session.key_down(KeyCode::A).unwrap();
+        session.mouse_down(MouseButton::Left, 10.0, 20.0).unwrap();
+
+        // At +1000ms (total 3000ms from first press), watchdog must fire.
+        clock.advance_ms(1000);
+        backend.set_fail_events(true);
+        let (k_fail, b_fail) = session.sweep_stuck();
+        assert!(k_fail.is_empty());
+        assert!(b_fail.is_empty());
+        assert_eq!(session.held_key_count(), 1);
+        assert_eq!(session.held_button_count(), 1);
+
+        backend.set_fail_events(false);
+        let (k_ok, b_ok) = session.sweep_stuck();
+        assert_eq!(k_ok, vec![KeyCode::A]);
+        assert_eq!(b_ok, vec![MouseButton::Left]);
+        assert_eq!(session.held_key_count(), 0);
+        assert_eq!(session.held_button_count(), 0);
+    }
+
+    #[cfg(feature = "mock")]
+    #[test]
+    fn tck_input_rejects_non_finite_coords() {
+        let backend = MockInputBackend::new();
+        let clock = Arc::new(FakeClock::new(1000, 0));
+        let mut session = InputSession::open(
+            backend,
+            clock,
+            ForegroundFocusConsent::acknowledge_focus_steal(),
+            DEFAULT_STUCK_KEY_TIMEOUT_MS,
+        )
+        .unwrap();
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                session.mouse_move(bad, 1.0),
+                Err(OsError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                session.mouse_down(MouseButton::Left, 1.0, bad),
+                Err(OsError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                session.mouse_up(MouseButton::Left, bad, bad),
+                Err(OsError::InvalidInput(_))
+            ));
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn tck_native_input_unpermitted_contract() {
         use skidact_os::input::MacOsInputBackend;
-        let native = MacOsInputBackend::new();
+        let consent = ForegroundFocusConsent::acknowledge_focus_steal();
+        let native = MacOsInputBackend::new(&consent);
         if !native.is_permitted() {
             assert_eq!(
                 native.key_down(KeyCode::A),

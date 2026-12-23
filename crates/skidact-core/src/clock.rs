@@ -1,32 +1,22 @@
-//! Wall-clock and monotonic-clock abstractions with a deterministic `FakeClock` for tests.
+//! Monotonic-clock abstraction with a deterministic `FakeClock` for tests.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-/// Unix epoch wall clock (seconds).
-pub trait WallClock: Send + Sync {
-    fn now_unix_s(&self) -> u64;
-}
+use std::sync::Arc;
+use std::time::Instant;
 
 /// Monotonic elapsed clock (milliseconds).
 pub trait MonoClock: Send + Sync {
     fn now_ms(&self) -> u64;
 }
 
-/// Production wall clock backed by `std::time::SystemTime`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemWallClock;
-
-impl WallClock for SystemWallClock {
-    fn now_unix_s(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
+impl<T: MonoClock + ?Sized> MonoClock for Arc<T> {
+    fn now_ms(&self) -> u64 {
+        (**self).now_ms()
     }
 }
 
 /// Production monotonic clock backed by `std::time::Instant`.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct StdMonoClock {
     start: Instant,
 }
@@ -51,7 +41,7 @@ impl MonoClock for StdMonoClock {
     }
 }
 
-/// Deterministic atomic clock implementing both `WallClock` and `MonoClock`.
+/// Deterministic atomic clock implementing `MonoClock`.
 #[derive(Debug, Default)]
 pub struct FakeClock {
     unix_s: AtomicU64,
@@ -84,10 +74,8 @@ impl FakeClock {
     pub fn set_ms(&self, ms: u64) {
         self.mono_ms.store(ms, Ordering::SeqCst);
     }
-}
 
-impl WallClock for FakeClock {
-    fn now_unix_s(&self) -> u64 {
+    pub fn now_unix_s(&self) -> u64 {
         self.unix_s.load(Ordering::SeqCst)
     }
 }
