@@ -1,10 +1,11 @@
 use core::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::{watch, OwnedSemaphorePermit};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -12,7 +13,7 @@ use crate::codec::{
     abort_stream, now_unix_s, read_request, read_response, watch_session_ttl, write_request,
     write_response,
 };
-use crate::config::MAX_RPC_BYTES;
+use crate::config::{MAX_CONCURRENT_STREAMS, MAX_RPC_BYTES};
 use crate::handshake::{client_handshake, host_handshake};
 use crate::node::PeerSlotGuard;
 use crate::{DisconnectReason, NetConfig, NetError};
@@ -35,24 +36,32 @@ impl fmt::Display for RpcCallError {
 
 impl std::error::Error for RpcCallError {}
 
+pub(crate) const RPC_PRIORITY: i32 = 10;
+pub(crate) const UNI_PRIORITY: i32 = -10;
+pub(crate) const UNI_SEND_BYTES_BUDGET: usize = 6 * 1024 * 1024;
+
 type BoxFut = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>>;
 type DynHandler = Arc<dyn Fn(NodeId, String, Vec<u8>) -> BoxFut + Send + Sync>;
 
-struct SessionState {
-    peer_id: NodeId,
-    peer_vt: Option<VerifiedTicket>,
-    revocations: Arc<RevocationSet>,
-    conn: Connection,
-    cfg: NetConfig,
-    closed_rx: watch::Receiver<Option<DisconnectReason>>,
+pub(crate) struct SessionState {
+    pub(crate) peer_id: NodeId,
+    pub(crate) peer_vt: Option<VerifiedTicket>,
+    pub(crate) revocations: Arc<RevocationSet>,
+    pub(crate) conn: Connection,
+    pub(crate) cfg: NetConfig,
+    pub(crate) closed_rx: watch::Receiver<Option<DisconnectReason>>,
+    pub(crate) uni_send_sem: Arc<Semaphore>,
+    pub(crate) uni_send_bytes_sem: Arc<Semaphore>,
+    pub(crate) uni_seq: AtomicU64,
 }
 
 /// Authenticated QUIC P2P RPC session over native bidirectional streams.
 pub struct PeerSession {
-    state: Arc<SessionState>,
+    pub(crate) state: Arc<SessionState>,
     shutdown_tx: watch::Sender<bool>,
     ttl_task: Option<JoinHandle<()>>,
     serve_task: Mutex<Option<JoinHandle<()>>>,
+    pub(crate) uni_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for PeerSession {
@@ -138,6 +147,7 @@ impl PeerSession {
         let (closed_tx, closed_rx) = watch::channel(None);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let exp = peer_vt.as_ref().map(VerifiedTicket::expires_at_unix_s);
+        let uni_permits = cfg.max_uni_streams.min(MAX_CONCURRENT_STREAMS) as usize;
         let state = Arc::new(SessionState {
             peer_id,
             peer_vt,
@@ -145,6 +155,9 @@ impl PeerSession {
             conn: conn.clone(),
             cfg,
             closed_rx,
+            uni_send_sem: Arc::new(Semaphore::new(uni_permits)),
+            uni_send_bytes_sem: Arc::new(Semaphore::new(UNI_SEND_BYTES_BUDGET)),
+            uni_seq: AtomicU64::new(1),
         });
         let ttl_task = tokio::spawn(watch_session_ttl(
             conn,
@@ -159,6 +172,7 @@ impl PeerSession {
             shutdown_tx,
             ttl_task: Some(ttl_task),
             serve_task: Mutex::new(None),
+            uni_task: Mutex::new(None),
         }
     }
 
@@ -181,6 +195,7 @@ impl PeerSession {
                 Ok(Err(e)) => return Err(RpcCallError::NotSent(e.to_string())),
                 Err(_) => return Err(RpcCallError::NotSent("open_bi timeout".into())),
             };
+        let _ = send.set_priority(RPC_PRIORITY);
         let res = timeout(self.state.cfg.stream_timeout, async {
             write_request(&mut send, service, &payload).await?;
             read_response(&mut recv).await
@@ -238,6 +253,11 @@ impl PeerSession {
                 t.abort();
             }
         }
+        if let Ok(mut guard) = self.uni_task.lock() {
+            if let Some(t) = guard.take() {
+                t.abort();
+            }
+        }
         if let Some(t) = self.ttl_task.take() {
             let _ = t.await;
         }
@@ -253,6 +273,11 @@ impl Drop for PeerSession {
         let _ = self.shutdown_tx.send(true);
         self.state.conn.close(0u32.into(), b"dropped");
         if let Ok(mut guard) = self.serve_task.lock() {
+            if let Some(t) = guard.take() {
+                t.abort();
+            }
+        }
+        if let Ok(mut guard) = self.uni_task.lock() {
             if let Some(t) = guard.take() {
                 t.abort();
             }
@@ -292,6 +317,7 @@ async fn handle_stream(
     mut send: SendStream,
     mut recv: RecvStream,
 ) {
+    let _ = send.set_priority(RPC_PRIORITY);
     let res = timeout(st.cfg.stream_timeout, async {
         let (service, payload) = read_request(&mut recv).await?;
         let Some(ref vt) = st.peer_vt else {

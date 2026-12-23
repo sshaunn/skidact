@@ -208,6 +208,7 @@ fn invariant_3_os_ax_no_foreground_focus_stealing() {
     let Ok(os_toml) = read_text(&root.join("crates/skidact-os/Cargo.toml")) else {
         panic!("failed to read crates/skidact-os/Cargo.toml");
     };
+    let forbidden_default_features = ["foreground-input", "capture", "clipboard"];
     let mut in_features = false;
     let mut in_default_array = false;
     for raw_line in os_toml.lines() {
@@ -222,10 +223,12 @@ fn invariant_3_os_ax_no_foreground_focus_stealing() {
         }
         if in_features {
             if in_default_array {
-                assert!(
-                    !line.contains("foreground-input"),
-                    "crates/skidact-os/Cargo.toml default features must NOT contain `foreground-input`: {line}"
-                );
+                for feat in forbidden_default_features {
+                    assert!(
+                        !line.contains(feat),
+                        "crates/skidact-os/Cargo.toml default features must NOT contain `{feat}`: {line}"
+                    );
+                }
                 if line.contains(']') {
                     in_default_array = false;
                 }
@@ -233,10 +236,12 @@ fn invariant_3_os_ax_no_foreground_focus_stealing() {
             }
             if let Some((lhs, rhs)) = line.split_once('=') {
                 if lhs.trim() == "default" {
-                    assert!(
-                        !rhs.contains("foreground-input"),
-                        "crates/skidact-os/Cargo.toml default features must NOT contain `foreground-input`: {line}"
-                    );
+                    for feat in forbidden_default_features {
+                        assert!(
+                            !rhs.contains(feat),
+                            "crates/skidact-os/Cargo.toml default features must NOT contain `{feat}`: {line}"
+                        );
+                    }
                     if rhs.contains('[') && !rhs.contains(']') {
                         in_default_array = true;
                     }
@@ -265,6 +270,13 @@ fn invariant_3_os_ax_no_foreground_focus_stealing() {
         "set_frontmost",
         "ax::attr::frontmost",
         "ax::action::raise",
+        "Pasteboard",
+        "NSPasteboard",
+        "ScreenshotManager",
+        "ShareableContent",
+        "capture_image",
+        "crate::clipboard",
+        "crate::capture",
     ];
     for path in ax_files {
         let Ok(content) = read_text(&path) else {
@@ -292,6 +304,10 @@ fn invariant_4_zero_mcp_or_app_contamination() {
         "obsidian",
         "lark-cli",
         "anyapp",
+        "fuckuu",
+        "h264",
+        "hevc",
+        "ffmpeg",
     ];
     let Ok(files) = all_crate_src_files(&root) else {
         panic!("failed to list crate src files");

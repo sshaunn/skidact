@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::{DisconnectReason, Invite, NetError, NetNode, PeerSession, RpcCallError};
+use crate::{DisconnectReason, Invite, NetError, NetNode, PeerSession, RpcCallError, UniSendError};
 
 const BACKOFF_INITIAL: Duration = Duration::from_millis(200);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -160,6 +160,22 @@ impl PeerLink {
             return Err(RpcCallError::NotSent("link not connected".into()));
         };
         sess.call(service, payload).await
+    }
+
+    /// Sends one unidirectional frame over the active session; never replays stale frames.
+    pub async fn send_uni(&self, topic: &str, payload: Vec<u8>) -> Result<(), UniSendError> {
+        let Some(sess) = self.session_rx.borrow().clone() else {
+            return Err(UniSendError::NotSent("link not connected".into()));
+        };
+        sess.send_uni(topic, payload).await
+    }
+
+    /// Non-blocking unidirectional frame send over the active session; never replays stale frames.
+    pub fn try_send_uni(&self, topic: &str, payload: Vec<u8>) -> Result<(), UniSendError> {
+        let Some(sess) = self.session_rx.borrow().clone() else {
+            return Err(UniSendError::NotSent("link not connected".into()));
+        };
+        sess.try_send_uni(topic, payload)
     }
 
     pub async fn shutdown(mut self) {

@@ -1,8 +1,16 @@
 #[cfg(feature = "ax")]
 mod ax;
+#[cfg(feature = "capture")]
+mod capture;
+#[cfg(feature = "clipboard")]
+mod clipboard;
 #[cfg(feature = "foreground-input")]
 mod input;
 
+#[cfg(feature = "capture")]
+pub use capture::MockCapture;
+#[cfg(feature = "clipboard")]
+pub use clipboard::MockClipboard;
 #[cfg(feature = "foreground-input")]
 pub use input::{MockInputBackend, RecordedInputEvent};
 

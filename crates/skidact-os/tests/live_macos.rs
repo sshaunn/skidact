@@ -1,12 +1,24 @@
 #![cfg(target_os = "macos")]
 
-#[cfg(any(feature = "doctor", feature = "ax", feature = "foreground-input"))]
+#[cfg(any(
+    feature = "doctor",
+    feature = "ax",
+    feature = "foreground-input",
+    feature = "capture",
+    feature = "clipboard"
+))]
 use std::sync::Mutex;
 
-#[cfg(any(feature = "doctor", feature = "ax", feature = "foreground-input"))]
+#[cfg(any(
+    feature = "doctor",
+    feature = "ax",
+    feature = "foreground-input",
+    feature = "capture",
+    feature = "clipboard"
+))]
 static LIVE_LOCK: Mutex<()> = Mutex::new(());
 
-#[cfg(any(feature = "ax", feature = "foreground-input"))]
+#[cfg(any(feature = "ax", feature = "foreground-input", feature = "capture"))]
 fn require_live_tcc() -> bool {
     std::env::var("SKIDACT_REQUIRE_LIVE_TCC").as_deref() == Ok("1")
 }
@@ -618,5 +630,252 @@ mod input_e2e {
             focused_before, focused_after,
             "swallowed synthetic input must not change focused_app_pid"
         );
+    }
+}
+
+#[cfg(feature = "capture")]
+mod capture_e2e {
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
+    use skidact_os::error::{OsError, PermissionKind};
+
+    use super::{require_live_tcc, LIVE_LOCK};
+
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        #[allow(clippy::expect_used, reason = "test helper")]
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let id = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+            let p =
+                std::env::temp_dir().join(format!("skidact-live-cap-{}-{id}", std::process::id()));
+            fs::create_dir_all(&p).expect("create temp dir");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700))
+                .expect("chmod 0o700 temp dir");
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct ChildGuard {
+        child: Child,
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            drop(self.child.stdin.take());
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    const PASSIVE_WIN_SWIFT: &str = r#"
+import Cocoa
+import CoreGraphics
+import Foundation
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var window: NSWindow!
+    var timer: Timer?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        window = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 240, height: 160),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "SkidactCapturePassive"
+        window.orderBack(nil)
+        let pid = getpid()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] t in
+            guard let self = self else { return }
+            let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+            guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return }
+            for entry in list {
+                let owner = entry[kCGWindowOwnerPID as String] as? Int32
+                let layer = entry[kCGWindowLayer as String] as? Int32
+                let winNum = entry[kCGWindowNumber as String] as? Int
+                if owner == pid && layer == 0, let winNum = winNum, winNum > 0, winNum == self.window.windowNumber {
+                    t.invalidate()
+                    self.timer = nil
+                    print("READY \(pid) \(winNum)")
+                    fflush(stdout)
+                    return
+                }
+            }
+        }
+        DispatchQueue.global(qos: .background).async {
+            _ = try? FileHandle.standardInput.readToEnd()
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+    }
+}
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
+"#;
+
+    #[test]
+    fn live_macos_capture_display_and_passive_window() {
+        let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = NativeScreenCapture::new();
+        if !cap.is_permitted() {
+            if require_live_tcc() {
+                panic!("SKIDACT_REQUIRE_LIVE_TCC=1 set, but ScreenCapture TCC is not granted");
+            }
+            assert_eq!(
+                cap.list_displays(),
+                Err(OsError::PermissionDenied(PermissionKind::ScreenCapture))
+            );
+            return;
+        }
+
+        let displays = cap.list_displays().expect("list_displays");
+        assert!(!displays.is_empty());
+        let primary = displays
+            .iter()
+            .find(|d| d.is_primary)
+            .unwrap_or(&displays[0]);
+
+        let frame = cap
+            .capture(
+                CaptureTarget::Display(primary.id),
+                CaptureOptions {
+                    max_width: 640,
+                    max_height: 640,
+                    ..Default::default()
+                },
+            )
+            .expect("capture primary display");
+        assert!(frame.width > 0 && frame.height > 0);
+        assert_eq!(frame.bytes_per_row, frame.width * 4);
+        assert_eq!(
+            frame.data.len(),
+            (frame.bytes_per_row as usize) * (frame.height as usize)
+        );
+
+        let tmp = TempDir::new();
+        let src = tmp.0.join("main.swift");
+        let bin = tmp.0.join("PassiveCapWindow");
+        fs::write(&src, PASSIVE_WIN_SWIFT).expect("write swift");
+        let mut cmd = Command::new("swiftc");
+        cmd.arg(&src).arg("-o").arg(&bin);
+        if std::env::var_os("SDKROOT").is_none()
+            && Path::new("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk").exists()
+        {
+            cmd.env(
+                "SDKROOT",
+                "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+            );
+        }
+        let compiled = cmd.output().expect("swiftc");
+        assert!(compiled.status.success(), "swiftc failed");
+
+        let mut child = Command::new(&bin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn PassiveCapWindow");
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let _child = ChildGuard { child };
+
+        let ready = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("READY line");
+        let parts: Vec<&str> = ready.split_whitespace().collect();
+        let pid: i32 = parts[1].parse().expect("pid");
+        let win_num: u64 = parts[2].parse().expect("win_num");
+
+        let wframe = cap
+            .capture(
+                CaptureTarget::Window {
+                    pid,
+                    os_window_id: win_num,
+                },
+                CaptureOptions::default(),
+            )
+            .expect("capture PassiveCapWindow");
+        assert!(wframe.width > 0 && wframe.height > 0);
+        assert_eq!(
+            cap.capture(
+                CaptureTarget::Window {
+                    pid,
+                    os_window_id: u64::MAX
+                },
+                CaptureOptions::default()
+            ),
+            Err(OsError::WindowNotFound)
+        );
+    }
+}
+
+#[cfg(feature = "clipboard")]
+mod clipboard_e2e {
+    use skidact_os::clipboard::{
+        Clipboard, ClipboardSensitivity, ClipboardWriteOptions, MacOsClipboard,
+    };
+
+    use super::LIVE_LOCK;
+
+    #[test]
+    fn live_macos_ephemeral_clipboard_roundtrip_and_cas() {
+        let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cb = MacOsClipboard::unique_ephemeral();
+
+        let c1 = cb
+            .write_text("skidact-ephemeral", ClipboardWriteOptions::default())
+            .expect("write_text");
+        assert_eq!(
+            cb.read_text().expect("read_text").as_deref(),
+            Some("skidact-ephemeral")
+        );
+
+        let snap = cb.snapshot(64 * 1024).expect("snapshot");
+        assert_eq!(snap.change_count, c1);
+        assert!(snap.complete);
+        assert!(!snap.entries.is_empty());
+
+        assert!(cb
+            .restore_if_unchanged(&snap)
+            .expect("restore_if_unchanged matches"));
+
+        let c2 = cb
+            .write_text(
+                "transient-secret",
+                ClipboardWriteOptions {
+                    sensitivity: ClipboardSensitivity::Transient,
+                },
+            )
+            .expect("write transient");
+        assert!(c2 > c1);
+        assert!(!cb
+            .restore_if_unchanged(&snap)
+            .expect("restore_if_unchanged rejects stale"));
+
+        let _ = cb.clear().expect("clear");
+        assert_eq!(cb.read_text().expect("read after clear"), None);
     }
 }

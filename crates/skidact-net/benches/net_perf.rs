@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet};
-use skidact_net::{Invite, NetConfig, NetNode, PeerSession};
+use skidact_net::{Invite, NetConfig, NetNode, PeerSession, UniBackpressure};
 
 fn percentile_ns(sorted: &[u64], pct: f64) -> u64 {
     let n = sorted.len();
@@ -64,6 +64,7 @@ fn local_cfg(issuer_pk: [u8; 32], allowed_peer: NodeId) -> NetConfig {
         .with_ticket_issuer(issuer_pk)
         .with_io_timeout(Duration::from_secs(5))
         .with_stream_timeout(Duration::from_secs(5))
+        .with_max_uni_streams(16)
 }
 
 async fn run_async() -> Result<(), String> {
@@ -102,9 +103,17 @@ async fn run_async() -> Result<(), String> {
     let host_accept = Arc::clone(&host);
     let accept_task = tokio::spawn(async move {
         let mut sessions: Vec<PeerSession> = Vec::new();
+        let mut drainers = Vec::new();
         while let Ok(sess) = host_accept.accept_peer().await {
             sess.serve(|_peer, _svc, body| async move { Ok(body) });
+            let mut rx = sess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 16 });
+            drainers.push(tokio::spawn(
+                async move { while rx.recv().await.is_some() {} },
+            ));
             sessions.push(sess);
+        }
+        for d in drainers {
+            d.abort();
         }
     });
 
@@ -225,6 +234,101 @@ async fn run_async() -> Result<(), String> {
     }
     let conc_total = conc_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
     report_row(&mut out, "rpc_concurrent_16x125", conc_samples, conc_total)?;
+
+    // 5. uni_stream_64kb
+    let uni_64k = vec![0x61u8; 65_536];
+    for _ in 0..20 {
+        shared_sess
+            .send_uni("bench.echo", uni_64k.clone())
+            .await
+            .map_err(|e| format!("warmup uni 64kb: {e}"))?;
+    }
+    let mut u64k_samples = Vec::with_capacity(500);
+    let u64k_start = Instant::now();
+    for _ in 0..500 {
+        let t0 = Instant::now();
+        shared_sess
+            .send_uni("bench.echo", uni_64k.clone())
+            .await
+            .map_err(|e| format!("uni 64kb: {e}"))?;
+        u64k_samples.push(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+    }
+    let u64k_total = u64k_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    report_row(&mut out, "uni_stream_64kb", u64k_samples, u64k_total)?;
+
+    // 6. uni_stream_1mb
+    let uni_1m = vec![0x62u8; 1024 * 1024];
+    for _ in 0..5 {
+        shared_sess
+            .send_uni("bench.echo", uni_1m.clone())
+            .await
+            .map_err(|e| format!("warmup uni 1mb: {e}"))?;
+    }
+    let mut u1m_samples = Vec::with_capacity(100);
+    let u1m_start = Instant::now();
+    for _ in 0..100 {
+        let t0 = Instant::now();
+        shared_sess
+            .send_uni("bench.echo", uni_1m.clone())
+            .await
+            .map_err(|e| format!("uni 1mb: {e}"))?;
+        u1m_samples.push(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+    }
+    let u1m_total = u1m_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    report_row(&mut out, "uni_stream_1mb", u1m_samples, u1m_total)?;
+
+    // 7. uni_drop_oldest_backpressure
+    let mut bp_samples = Vec::with_capacity(200);
+    let bp_start = Instant::now();
+    for _ in 0..200 {
+        let t0 = Instant::now();
+        let _ = shared_sess.try_send_uni("bench.echo", uni_64k.clone());
+        bp_samples.push(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+    }
+    let bp_total = bp_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    report_row(
+        &mut out,
+        "uni_drop_oldest_backpressure",
+        bp_samples,
+        bp_total,
+    )?;
+
+    // 8. rpc_64b_under_uni_saturation
+    let sat_sess = Arc::clone(&shared_sess);
+    let sat_task = tokio::spawn(async move {
+        let chunk = vec![0x77u8; 256 * 1024];
+        for _ in 0..40 {
+            if sat_sess
+                .send_uni("bench.echo", chunk.clone())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut sat_rpc_samples = Vec::with_capacity(200);
+    let sat_rpc_start = Instant::now();
+    for _ in 0..200 {
+        let t0 = Instant::now();
+        let resp = shared_sess
+            .call("bench.echo", payload_64.clone())
+            .await
+            .map_err(|e| format!("rpc under sat: {e}"))?;
+        sat_rpc_samples.push(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        if resp.len() != 64 {
+            return Err("unexpected 64b response under sat".into());
+        }
+    }
+    let sat_rpc_total = sat_rpc_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    sat_task.abort();
+    let _ = sat_task.await;
+    report_row(
+        &mut out,
+        "rpc_64b_under_uni_saturation",
+        sat_rpc_samples,
+        sat_rpc_total,
+    )?;
 
     if let Ok(mut s) = Arc::try_unwrap(shared_sess) {
         s.shutdown().await;

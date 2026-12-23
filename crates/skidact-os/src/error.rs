@@ -31,6 +31,7 @@ pub enum OsError {
     UnsupportedPlatform,
     InvalidInput(String),
     WatchdogTriggered,
+    Timeout,
     ActionFailed(String),
 }
 
@@ -44,6 +45,7 @@ impl fmt::Display for OsError {
             Self::UnsupportedPlatform => write!(f, "unsupported platform"),
             Self::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Self::WatchdogTriggered => write!(f, "input watchdog triggered"),
+            Self::Timeout => write!(f, "os operation timed out"),
             Self::ActionFailed(msg) => write!(f, "os action failed: {msg}"),
         }
     }
