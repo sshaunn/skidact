@@ -94,6 +94,7 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         if !backend.is_permitted() {
             return Err(OsError::PermissionDenied(PermissionKind::InputPost));
         }
+        let last_pos = backend.cursor_position().unwrap_or((0.0, 0.0));
         Ok(Self {
             backend,
             clock,
@@ -101,7 +102,7 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
                 .clamp(MIN_STUCK_KEY_TIMEOUT_MS, MAX_STUCK_KEY_TIMEOUT_MS),
             held_keys: HashMap::new(),
             held_buttons: HashMap::new(),
-            last_pos: (0.0, 0.0),
+            last_pos,
         })
     }
 
@@ -138,10 +139,10 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
 
     pub fn mouse_move_relative(&mut self, dx: i32, dy: i32) -> Result<(), OsError> {
         self.backend.mouse_move_relative(dx, dy)?;
-        self.last_pos = (
+        self.last_pos = self.backend.cursor_position().unwrap_or((
             self.last_pos.0 + f64::from(dx),
             self.last_pos.1 + f64::from(dy),
-        );
+        ));
         if !self.held_buttons.is_empty() {
             let now = self.clock.now_ms();
             for ts in self.held_buttons.values_mut() {

@@ -1984,3 +1984,167 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
         h.close().await;
     }
 }
+
+#[tokio::test]
+async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_and_revoke_outbound(
+) {
+    use skidact_core::auth::FLAG_ONE_TIME;
+
+    let issuer = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate();
+    let host_id = host_kp.id();
+    let client_kp = NodeKeypair::generate();
+    let client_id = client_kp.id();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_id])
+                .with_ticket_issuer(issuer.id().0)
+                .with_max_uni_streams(4)
+                .with_datagram_send_buffer_bytes(Some(1024 * 1024)),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_id])
+                .with_max_uni_streams(4)
+                .with_datagram_send_buffer_bytes(Some(1024 * 1024)),
+        )
+        .await
+        .unwrap(),
+    );
+
+    // M4: FLAG_ONE_TIME session ticket is rejected at host_handshake with PolicyDenied.
+    let now = now_s();
+    let one_time_tik = UnverifiedTicket::issue(
+        &issuer,
+        client_id.0,
+        skidact_core::auth::random_ticket_id(),
+        now.saturating_sub(1),
+        now + 60,
+        FLAG_ONE_TIME,
+        vec!["telemetry".into()],
+    )
+    .unwrap();
+    assert!(matches!(
+        client.connect_peer(&host.peer_addr(), one_time_tik).await,
+        Err(NetError::Rejected(_))
+    ));
+    assert!(matches!(
+        host.accept_peer().await,
+        Err(NetError::Auth(AuthError::PolicyDenied))
+    ));
+
+    // M5 + M6 + M7: PeerLink receivers close cleanly on shutdown; off-Tokio try_send_uni_with_priority works; revoke_peer closes outbound.
+    let valid_tik = UnverifiedTicket::issue(
+        &issuer,
+        client_id.0,
+        skidact_core::auth::random_ticket_id(),
+        now.saturating_sub(1),
+        now + 60,
+        0,
+        vec!["telemetry".into()],
+    )
+    .unwrap();
+    let acc = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    let valid_tik_c = valid_tik.clone();
+    let link = PeerLink::dial_with_refresh(Arc::clone(&client), host.peer_addr(), move || {
+        let t = valid_tik_c.clone();
+        async move { Ok(t) }
+    })
+    .await
+    .unwrap();
+    let hsess = acc.await.unwrap();
+    let mut l_uni = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
+    let mut l_dgram = link.open_datagram_receiver(4, None);
+
+    // M6: Call try_send_uni_with_priority from a non-Tokio std::thread.
+    let hsess_arc = Arc::new(hsess);
+    let hs_clone = Arc::clone(&hsess_arc);
+    std::thread::spawn(move || {
+        hs_clone
+            .try_send_uni_with_priority("telemetry", b"from-os-thread".to_vec(), 5)
+            .unwrap();
+    })
+    .join()
+    .unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(3), l_uni.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame.payload, b"from-os-thread");
+
+    // M5: link.shutdown() immediately unblocks and closes both uni and datagram receivers.
+    link.shutdown().await;
+    assert!(tokio::time::timeout(Duration::from_secs(1), l_uni.recv())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(tokio::time::timeout(Duration::from_secs(1), l_dgram.recv())
+        .await
+        .unwrap()
+        .is_none());
+
+    // M7 + M21: revoke_peer closes outbound connect_peer session.
+    let acc2 = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    let out_sess = client
+        .connect_peer(&host.peer_addr(), valid_tik)
+        .await
+        .unwrap();
+    let _in_sess = acc2.await.unwrap();
+    client.revoke_peer(&host_id);
+    assert_eq!(out_sess.wait_closed().await, DisconnectReason::Closed);
+
+    drop(hsess_arc);
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+}
+
+#[tokio::test]
+async fn v011_1_accept_peer_returns_closed_and_invite_6to4_unknown_fields_rejected() {
+    let kp = NodeKeypair::generate();
+    let kp_id = kp.id();
+    let node = NetNode::bind(&kp, Arc::new(RevocationSet::new()), NetConfig::default())
+        .await
+        .unwrap();
+    let bad_json_addr = format!(
+        "skaddr2_{}",
+        data_encoding::BASE64URL_NOPAD.encode(
+            br#"{"v":2,"node_id":"0000000000000000000000000000000000000000000000000000000000000000","relays":["https://[2002:7f00:0001::1]:443"],"addrs":[],"extra":1}"#
+        )
+    );
+    assert!(skidact_net::PeerAddr::decode(&bad_json_addr).is_err());
+
+    let bad_6to4 = format!(
+        "skaddr2_{}",
+        data_encoding::BASE64URL_NOPAD.encode(
+            format!(
+                "{{\"v\":2,\"node_id\":\"{}\",\"relays\":[\"https://[2002:7f00:0001::1]:443\"],\"addrs\":[]}}",
+                skidact_core::auth::encode_hex(&kp_id.0)
+            )
+            .as_bytes()
+        )
+    );
+    assert!(matches!(
+        skidact_net::PeerAddr::decode(&bad_6to4),
+        Err(NetError::InvalidRelayUrl)
+    ));
+    node.close().await;
+}

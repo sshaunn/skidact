@@ -77,9 +77,31 @@ impl MockNodeTemplate {
 }
 
 #[cfg(feature = "ax")]
+fn template_from_node(node: &AxNode) -> MockNodeTemplate {
+    let mut tpl = MockNodeTemplate::new(&node.role);
+    tpl.title = node.title.clone();
+    tpl.value = node.value.clone();
+    tpl.typed_value = node.typed_value.clone();
+    tpl.bounds = node.bounds;
+    tpl.subrole = node.subrole.clone();
+    tpl.identifier = node.identifier.clone();
+    tpl.enabled = node.enabled;
+    tpl.selected = node.selected;
+    tpl.placeholder = node.placeholder.clone();
+    tpl.help = node.help.clone();
+    tpl.url = node.url.clone();
+    tpl.focused = node.focused;
+    tpl.actions = node.actions.clone();
+    tpl.children = node.children.iter().map(template_from_node).collect();
+    tpl
+}
+
+#[cfg(feature = "ax")]
 #[derive(Debug, Clone)]
 pub(crate) struct MockHandle {
     pub window: WindowId,
+    pub epoch: u64,
+    pub seq: usize,
     pub tpl: MockNodeTemplate,
     pub expected_role: String,
     pub expected_raw_title: Option<String>,
@@ -216,7 +238,7 @@ impl MockOs {
         if let Ok(mut g) = self.state.lock() {
             let id = info.id;
             g.windows.push(info);
-            g.trees.insert(id, ax::template_from_node(&root));
+            g.trees.insert(id, template_from_node(&root));
         }
     }
 

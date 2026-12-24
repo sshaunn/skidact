@@ -200,7 +200,8 @@ impl PeerSession {
         let st = Arc::clone(&self.state);
         let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
         let topic_owned = topic.to_owned();
-        tokio::spawn(async move {
+        let rt = st.rt_handle.clone();
+        rt.spawn(async move {
             let _ = send_uni_with_permits(st, &topic_owned, seq, &payload, priority, sp, bp).await;
         });
         Ok(())
@@ -224,15 +225,34 @@ impl PeerSession {
         allowed_topics: Option<HashSet<String>>,
     ) -> UniReceiver {
         let rx = self.state.uni_demux.subscribe(backpressure, allowed_topics);
+        self.ensure_uni_task();
+        rx
+    }
+
+    pub(crate) fn attach_uni_queue(
+        &self,
+        queue: std::sync::Weak<crate::uni_queue::UniQueue>,
+        allowed_topics: Option<HashSet<String>>,
+    ) {
+        self.state
+            .uni_demux
+            .subscribe_existing(queue, allowed_topics);
+        self.ensure_uni_task();
+    }
+
+    fn ensure_uni_task(&self) {
         if let Ok(mut guard) = self.uni_task.lock() {
             let needs_spawn = guard
                 .as_ref()
                 .is_none_or(tokio::task::JoinHandle::is_finished);
             if needs_spawn {
-                *guard = Some(tokio::spawn(accept_uni_loop(Arc::clone(&self.state))));
+                *guard = Some(
+                    self.state
+                        .rt_handle
+                        .spawn(accept_uni_loop(Arc::clone(&self.state))),
+                );
             }
         }
-        rx
     }
 
     pub fn path_rtt(&self) -> Option<Duration> {
@@ -335,9 +355,8 @@ async fn handle_uni_stream(
             let _ = recv.stop(403u32.into());
             return;
         }
-        if st.uni_demux.all_drop_newest_full(&hdr.topic) {
+        if st.uni_demux.try_reject_if_all_drop_newest_full(&hdr.topic) {
             let _ = recv.stop(429u32.into());
-            st.uni_demux.inc_dropped_for(&hdr.topic);
             return;
         }
         let Ok(payload) = read_uni_payload(&mut recv, hdr.payload_len).await else {

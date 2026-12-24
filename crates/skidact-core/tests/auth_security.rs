@@ -538,3 +538,41 @@ fn revocation_wal_capacity_enforced_and_persists() {
     let big_reloaded = RevocationSet::with_wal_capacity(&wal_big, 5000).unwrap();
     assert!(big_reloaded.is_revoked(&[0xAAu8; 16]));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn v011_1_keypair_no_overwrite_and_wal_torn_tail_recovery() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let tmp = TempDir::new("v011_1_keypair_wal");
+    let dir_sym = tmp.path().join("symdir");
+    std::fs::create_dir(&dir_sym).unwrap();
+    std::fs::set_permissions(&dir_sym, std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(tmp.path().join("nonexistent"), dir_sym.join("node.key")).unwrap();
+    assert!(matches!(
+        load_or_create_keypair(&dir_sym),
+        Err(AuthError::Io(_))
+    ));
+    assert!(std::fs::symlink_metadata(dir_sym.join("node.key")).is_ok());
+
+    let wal_torn = tmp.path().join("torn.wal");
+    let now = 1_000_000u64;
+    let mut rec = [0u8; 24];
+    rec[..16].copy_from_slice(&[7u8; 16]);
+    rec[16..24].copy_from_slice(&(now + 300).to_le_bytes());
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&rec);
+    bytes.extend_from_slice(&rec[..9]); // 9-byte crash-truncated tail
+    write_secret_file(&wal_torn, &bytes).unwrap();
+    let recovered = RevocationSet::with_wal_at_capacity(&wal_torn, now, 4).unwrap();
+    assert!(recovered.is_revoked(&[7u8; 16]));
+    assert_eq!(std::fs::metadata(&wal_torn).unwrap().len(), 24);
+}
+
+#[test]
+fn v011_1_fake_clock_subsecond_accumulator() {
+    let clock = skidact_core::clock::FakeClock::new(100, 0);
+    clock.advance_ms(500);
+    assert_eq!(clock.now_unix_s(), 100);
+    clock.advance_ms(500);
+    assert_eq!(clock.now_unix_s(), 101);
+}

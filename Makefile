@@ -1,4 +1,4 @@
-.PHONY: dev verify-fast verify verify-live bench
+.PHONY: dev deny verify-fast verify verify-live bench
 
 ifeq ($(shell uname -s),Darwin)
   ifeq ($(wildcard /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk),/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk)
@@ -22,7 +22,14 @@ dev:
 	$(CARGO) clippy -p skidact-os --no-default-features --features clipboard --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features "capture,mock" --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features "clipboard,mock" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "doctor,mock" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "ax,mock" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "foreground-input,mock" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "default,mock" --all-targets -- -D warnings
 	$(CARGO) clippy --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets -- -D warnings
+
+deny:
+	$(CARGO) deny check
 
 verify-fast: dev
 	$(CARGO) test --workspace
@@ -30,8 +37,9 @@ verify-fast: dev
 	$(CARGO) test --workspace --doc
 	$(CARGO) test --manifest-path adapters/skidact-mcp/Cargo.toml
 
-verify: verify-fast
+verify: verify-fast deny
 	$(CARGO) llvm-cov --workspace --all-features --fail-under-lines 80
+	$(CARGO) llvm-cov --manifest-path adapters/skidact-mcp/Cargo.toml --fail-under-lines 80
 
 verify-live:
 	SKIDACT_REQUIRE_LIVE_TCC=1 $(CARGO) test -p skidact-os --all-features --test live_macos -- --nocapture

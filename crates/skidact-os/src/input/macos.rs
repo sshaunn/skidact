@@ -336,6 +336,14 @@ mod tests {
             canonicalize_key(KeyCode::Raw(cg::key_code::RIGHT_SHIFT)),
             KeyCode::RightShift
         );
+        assert_eq!(
+            canonicalize_key(KeyCode::Raw(cg::key_code::F1)),
+            KeyCode::F1
+        );
+        assert_eq!(
+            canonicalize_key(KeyCode::Raw(cg::key_code::ANSI_SLASH)),
+            KeyCode::Slash
+        );
         assert_eq!(modifier_flag(KeyCode::Shift), Some(cg::EventFlags::SHIFT));
         assert_eq!(modifier_flag(KeyCode::A), None);
         assert_eq!(mouse_button_number(MouseButton::Back), Some(3));

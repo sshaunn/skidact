@@ -759,3 +759,198 @@ async fn mcp_host_error_and_auth_paths() {
         skidact_mcp::mcp::wire::ApprovalRpcRes::DecisionAccepted
     ));
 }
+
+#[test]
+fn v011_1_approve_single_line_header_expiry_and_cli_help() {
+    use skidact_core::auth::{encode_hex, NodeKeypair, UnverifiedTicket};
+    use skidact_core::canonical::{canonicalize_json, parse_strict_json, schema_hash};
+    use skidact_mcp::cli::approve::{
+        sanitize_display, sign_approval_decision, validate_and_render_inspect,
+    };
+    use skidact_mcp::mcp::wire::{ApprovalDecision, ApprovalInspect};
+
+    // M22: sanitize_display strips U+061C, and validate_and_render_inspect flattens \n/\t in headers.
+    assert_eq!(sanitize_display("ab\u{061C}cd"), "abcd");
+    let schema = parse_strict_json(r#"{"type":"object"}"#).unwrap();
+    let schema_canon = canonicalize_json(&schema).unwrap();
+    let sh = schema_hash(&schema).unwrap();
+    let peer = NodeKeypair::generate();
+    let approver = NodeKeypair::generate();
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    let item = ApprovalInspect {
+        approval_id: "id\nwith\tbreaks".into(),
+        peer_id_hex: peer.id().to_hex(),
+        tool_name: "tool\nspoof".into(),
+        schema_hash_hex: encode_hex(&sh),
+        input_schema_canon: schema_canon.clone(),
+        canon_args: "{}".into(),
+        expires_at_unix_s: now_s + 30,
+    };
+    let (rendered, topic) = validate_and_render_inspect(&item).unwrap();
+    assert!(rendered.contains("id: id with breaks\n"));
+    assert!(rendered.contains("tool: tool spoof\n"));
+
+    let ApprovalDecision::Approve { ticket_hex } =
+        sign_approval_decision(&approver, &item, &topic).unwrap()
+    else {
+        panic!("expected Approve");
+    };
+    let tik_bytes = skidact_core::auth::decode_hex(&ticket_hex).unwrap();
+    let uv = UnverifiedTicket::decode(&tik_bytes).unwrap();
+    let rev = skidact_core::auth::RevocationSet::new();
+    assert!(uv
+        .verify(
+            &approver.id().0,
+            &peer.id().0,
+            now_s + 31,
+            true,
+            &rev,
+            false
+        )
+        .is_err());
+
+    let expired_item = ApprovalInspect {
+        expires_at_unix_s: now_s.saturating_sub(1),
+        ..item
+    };
+    assert!(sign_approval_decision(&approver, &expired_item, &topic).is_err());
+
+    // Exercise skidact-gate CLI error/help paths.
+    let bin = env!("CARGO_BIN_EXE_skidact-gate");
+    for args in [
+        &["--help"][..],
+        &["unknown-subcmd"][..],
+        &["keygen"][..],
+        &["expose"][..],
+        &["expose", "--cmd", "echo hi"][..],
+        &["expose", "--cmd", "echo hi", "--allow-peer", "00"][..],
+        &["approve"][..],
+        &["approve", "--invite-file", "/nonexistent/inv"][..],
+        &["client"][..],
+        &["client", "--invite-file", "/nonexistent/inv"][..],
+    ] {
+        let out = std::process::Command::new(bin).args(args).output().unwrap();
+        assert!(!out.status.success());
+    }
+}
+
+#[tokio::test]
+async fn v011_1_io_bounds_expose_poison_and_host_guard() {
+    use skidact_core::auth::{NodeKeypair, RevocationSet};
+    use skidact_core::gate::ApprovalVerifier;
+    use skidact_mcp::cli::expose::{ChildSandboxConfig, SandboxedChildMcp};
+    use skidact_mcp::mcp::host::McpHost;
+    use skidact_mcp::mcp::io::{read_bounded_line, LineRead};
+    use skidact_mcp::mcp::registry::ToolRegistry;
+    use skidact_mcp::mcp::wire::{McpRpcReq, McpRpcRes};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use tokio::io::BufReader;
+
+    // 1. mcp/io.rs: EOF, no-newline EOF, chunked drain TooLong, and >MAX_DRAIN_BYTES error.
+    let mut eof_reader = BufReader::new(&b""[..]);
+    let mut buf = Vec::new();
+    assert!(matches!(
+        read_bounded_line(&mut eof_reader, &mut buf).await.unwrap(),
+        LineRead::Eof
+    ));
+    let mut no_nl_reader = BufReader::with_capacity(4, &b"hello"[..]);
+    assert!(matches!(
+        read_bounded_line(&mut no_nl_reader, &mut buf)
+            .await
+            .unwrap(),
+        LineRead::Line(_)
+    ));
+    let mut oversized = vec![b'x'; 256 * 1024 + 64];
+    oversized.push(b'\n');
+    let mut big_reader = BufReader::with_capacity(4096, &oversized[..]);
+    assert!(matches!(
+        read_bounded_line(&mut big_reader, &mut buf).await.unwrap(),
+        LineRead::TooLong
+    ));
+    let huge = vec![b'y'; 4 * 1024 * 1024 + 4096];
+    let mut huge_reader = BufReader::with_capacity(4096, &huge[..]);
+    assert!(read_bounded_line(&mut huge_reader, &mut buf).await.is_err());
+
+    // 2. cli/expose.rs: bad JSON poisons SandboxedChildMcp so subsequent calls fail closed.
+    let bad_child = SandboxedChildMcp::spawn(ChildSandboxConfig {
+        cmd: vec![
+            "sh".into(),
+            "-c".into(),
+            r#"read line; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read line2; echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"d","inputSchema":{"type":"object"}}]}}'; read line3; echo 'not-json'"#.into(),
+        ],
+        env_allow: vec![],
+        read_only_tools: BTreeSet::new(),
+    })
+    .await
+    .unwrap();
+    let mut reg = ToolRegistry::new();
+    Arc::new(bad_child).register_into(&mut reg).unwrap();
+    let echo_handler = reg.get("echo").unwrap().clone();
+    assert!(echo_handler.execute(serde_json::json!({})).await.is_err());
+    assert!(echo_handler
+        .execute(serde_json::json!({}))
+        .await
+        .unwrap_err()
+        .contains("poisoned"));
+
+    // 3. mcp/host.rs: McpHost unknown approval_id + list_tools + ExecutingGuard rollback.
+    let approver = NodeKeypair::generate();
+    let client = NodeKeypair::generate();
+    let verifier = ApprovalVerifier::new(vec![approver.id().0], Arc::new(RevocationSet::new()));
+    let host = McpHost::new(reg, Arc::new(verifier), None);
+    let list_raw = serde_json::to_vec(&McpRpcReq::ListTools).unwrap();
+    let list_res: McpRpcRes =
+        serde_json::from_slice(&host.handle_mcp_rpc(client.id(), &list_raw).await.unwrap())
+            .unwrap();
+    assert!(matches!(list_res, McpRpcRes::Tools { .. }));
+
+    let exec_missing = serde_json::to_vec(&McpRpcReq::ExecuteApproved {
+        approval_id: "nonexistent".into(),
+    })
+    .unwrap();
+    let exec_res: McpRpcRes = serde_json::from_slice(
+        &host
+            .handle_mcp_rpc(client.id(), &exec_missing)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(exec_res, McpRpcRes::Err { .. }));
+
+    // 4. mcp/protocol.rs: serve_mcp_stdio handles invalid JSON, initialize, tools/list, tools/call, unknown method, and EOF cleanly.
+    let in_data = concat!(
+        "not-json\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"skidact_execute_approved\",\"arguments\":{\"approval_id\":\"a1\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"unknown/method\",\"params\":{}}\n",
+    );
+    let call_fn: skidact_mcp::mcp::protocol::RpcCallFn = Arc::new(|req| {
+        Box::pin(async move {
+            match req {
+                McpRpcReq::ListTools => Ok(McpRpcRes::Tools { tools: vec![] }),
+                McpRpcReq::Call { .. } => Ok(McpRpcRes::Ok {
+                    result: serde_json::json!({"ok": true}),
+                }),
+                McpRpcReq::ExecuteApproved { .. } => Ok(McpRpcRes::Err {
+                    message: "not found".into(),
+                }),
+            }
+        })
+    });
+    skidact_mcp::mcp::protocol::serve_mcp_stdio(
+        BufReader::new(in_data.as_bytes()),
+        tokio::io::sink(),
+        call_fn,
+    )
+    .await
+    .unwrap();
+}

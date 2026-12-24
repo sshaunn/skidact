@@ -92,10 +92,6 @@ impl Clipboard for MockClipboard {
         ))
     }
 
-    fn read_text(&self) -> Result<Option<String>, OsError> {
-        Ok(self.read_text_with_count()?.1)
-    }
-
     fn read_text_with_count(&self) -> Result<(i64, Option<String>), OsError> {
         let g = self
             .state
@@ -106,11 +102,15 @@ impl Clipboard for MockClipboard {
             .iter()
             .find(|e| e.uti == UTF8_TEXT_UTI)
             .and_then(|e| String::from_utf8(e.data.clone()).ok());
+        if text
+            .as_ref()
+            .is_some_and(|t| t.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES)
+        {
+            return Err(OsError::InvalidInput(
+                "mock clipboard text exceeds max".into(),
+            ));
+        }
         Ok((g.change_count, text))
-    }
-
-    fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
-        Ok(self.read_uti_with_count(uti)?.1)
     }
 
     fn read_uti_with_count(&self, uti: &str) -> Result<(i64, Option<Vec<u8>>), OsError> {
@@ -118,11 +118,22 @@ impl Clipboard for MockClipboard {
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
+        if crate::clipboard::is_promise_uti(uti) {
+            return Ok((g.change_count, None));
+        }
         let data = g
             .entries
             .iter()
             .find(|e| e.uti == uti)
             .map(|e| e.data.clone());
+        if data
+            .as_ref()
+            .is_some_and(|b| b.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES)
+        {
+            return Err(OsError::InvalidInput(
+                "mock clipboard UTI exceeds max".into(),
+            ));
+        }
         Ok((g.change_count, data))
     }
 
@@ -131,7 +142,10 @@ impl Clipboard for MockClipboard {
         entries: &[ClipboardEntry],
         options: ClipboardWriteOptions,
     ) -> Result<i64, OsError> {
-        let total: usize = entries.iter().map(|e| e.data.len()).sum();
+        let total: usize = entries
+            .iter()
+            .try_fold(0usize, |acc, e| acc.checked_add(e.data.len()))
+            .ok_or_else(|| OsError::InvalidInput("clipboard entries size overflow".into()))?;
         if total > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
             return Err(OsError::InvalidInput("clipboard entries exceed max".into()));
         }

@@ -1,8 +1,27 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Weak};
 
-use crate::datagram::DatagramReceiver;
-use crate::uni_demux::UniDemux;
+use crate::datagram::{DatagramQueue, DatagramReceiver};
+use crate::uni_queue::UniQueue;
 use crate::{PeerLink, UniBackpressure, UniReceiver};
+
+struct CloseUniOnDrop(Weak<UniQueue>);
+impl Drop for CloseUniOnDrop {
+    fn drop(&mut self) {
+        if let Some(q) = self.0.upgrade() {
+            q.close();
+        }
+    }
+}
+
+struct CloseDgramOnDrop(Weak<DatagramQueue>);
+impl Drop for CloseDgramOnDrop {
+    fn drop(&mut self) {
+        if let Some(q) = self.0.upgrade() {
+            q.close();
+        }
+    }
+}
 
 impl PeerLink {
     /// Opens a `UniReceiver` that automatically rebinds across `PeerLink` reconnects.
@@ -24,66 +43,33 @@ impl PeerLink {
         backpressure: UniBackpressure,
         allowed_topics: Option<Vec<String>>,
     ) -> UniReceiver {
-        let demux = UniDemux::default();
-        let receiver = demux.subscribe(backpressure, None);
-        let q_weak = Arc::downgrade(&receiver.queue);
+        let queue = Arc::new(UniQueue::new(backpressure));
+        let q_weak = Arc::downgrade(&queue);
+        let receiver = UniReceiver { queue };
+        let allowed_set: Option<HashSet<String>> = allowed_topics.map(|v| v.into_iter().collect());
         let mut session_rx = self.session_rx.clone();
         let mut shutdown_rx = self.shutdown_tx.subscribe();
         tokio::spawn(async move {
+            let _close_guard = CloseUniOnDrop(q_weak.clone());
             loop {
-                if *shutdown_rx.borrow() || q_weak.strong_count() == 0 {
+                if *shutdown_rx.borrow() {
                     break;
                 }
-                let sess_opt = session_rx.borrow_and_update().clone();
-                if let Some(sess) = sess_opt {
-                    let Some(q) = q_weak.upgrade() else {
-                        break;
-                    };
+                let Some(q) = q_weak.upgrade() else {
+                    break;
+                };
+                if let Some(sess) = session_rx.borrow_and_update().clone() {
                     q.reset_seq_tracking();
-                    drop(q);
-                    let mut rx = match &allowed_topics {
-                        Some(topics) => {
-                            sess.open_uni_receiver_filtered(backpressure, topics.clone())
-                        }
-                        None => sess.open_uni_receiver(backpressure),
-                    };
-                    let mut last_dropped = 0u64;
-                    let mut need_wait_change = false;
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = shutdown_rx.changed() => return,
-                            _ = session_rx.changed() => break,
-                            maybe_frame = rx.recv() => {
-                                let cur_dropped = rx.dropped_count();
-                                let delta = cur_dropped.saturating_sub(last_dropped);
-                                last_dropped = cur_dropped;
-                                let Some(q) = q_weak.upgrade() else { return; };
-                                if delta > 0 {
-                                    q.add_dropped(delta);
-                                }
-                                let Some(frame) = maybe_frame else {
-                                    need_wait_change = true;
-                                    break;
-                                };
-                                let _ = q.push(frame);
-                            }
-                        }
-                    }
-                    if !need_wait_change {
-                        continue;
-                    }
+                    sess.attach_uni_queue(q_weak.clone(), allowed_set.clone());
                 }
                 tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => break,
+                    _ = q.dropped_notified() => break,
                     res = session_rx.changed() => {
                         if res.is_err() { break; }
                     }
                 }
-            }
-            if let Some(q) = q_weak.upgrade() {
-                q.close();
             }
         });
         receiver
@@ -95,52 +81,34 @@ impl PeerLink {
         capacity: usize,
         allowed_topics: Option<Vec<String>>,
     ) -> DatagramReceiver {
-        let dummy_demux = crate::uni_demux::UniDemux::default();
-        drop(dummy_demux);
+        let queue = Arc::new(DatagramQueue::new(capacity));
+        let q_weak = Arc::downgrade(&queue);
+        let receiver = DatagramReceiver { queue };
+        let allowed_set: Option<HashSet<String>> = allowed_topics.map(|v| v.into_iter().collect());
         let mut session_rx = self.session_rx.clone();
         let mut shutdown_rx = self.shutdown_tx.subscribe();
-        let (rx, q_weak) = crate::datagram::DatagramDemux::standalone_receiver(capacity);
         tokio::spawn(async move {
+            let _close_guard = CloseDgramOnDrop(q_weak.clone());
             loop {
-                if *shutdown_rx.borrow() || q_weak.strong_count() == 0 {
+                if *shutdown_rx.borrow() {
                     break;
                 }
-                let sess_opt = session_rx.borrow_and_update().clone();
-                if let Some(sess) = sess_opt {
-                    let mut inner_rx =
-                        sess.open_datagram_receiver(capacity, allowed_topics.clone());
-                    let mut need_wait_change = false;
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = shutdown_rx.changed() => return,
-                            _ = session_rx.changed() => break,
-                            maybe_frame = inner_rx.recv() => {
-                                let Some(q) = q_weak.upgrade() else { return; };
-                                let Some(frame) = maybe_frame else {
-                                    need_wait_change = true;
-                                    break;
-                                };
-                                q.push(frame);
-                            }
-                        }
-                    }
-                    if !need_wait_change {
-                        continue;
-                    }
+                let Some(q) = q_weak.upgrade() else {
+                    break;
+                };
+                if let Some(sess) = session_rx.borrow_and_update().clone() {
+                    sess.attach_datagram_queue(q_weak.clone(), allowed_set.clone());
                 }
                 tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => break,
+                    _ = q.dropped_notified() => break,
                     res = session_rx.changed() => {
                         if res.is_err() { break; }
                     }
                 }
             }
-            if let Some(q) = q_weak.upgrade() {
-                q.close();
-            }
         });
-        rx
+        receiver
     }
 }

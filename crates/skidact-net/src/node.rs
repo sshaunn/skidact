@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use iroh::endpoint::{presets, ConnectOptions, Connection, Incoming};
 use iroh::{Endpoint, EndpointAddr, RelayProtocolVersion, SecretKey, TransportAddr};
 use skidact_core::auth::{random_ticket_id, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
-use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::config::MAX_PEERS;
@@ -18,6 +18,9 @@ const SKIDACT_ALPN: &[u8] = b"skidact/net/2";
 const MAX_PENDING_HANDSHAKES: usize = 32;
 
 fn is_poisoned_ip(ip: IpAddr) -> bool {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
@@ -32,12 +35,11 @@ fn is_poisoned_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Strips local VPN/TUN (`198.18.0.0/15`) and link-local (`169.254.0.0/16`) addresses from `addr`.
+/// Strips local VPN/TUN (`198.18.0.0/15`), link-local (`169.254.0.0/16`), unspecified, multicast, and port-0 addresses from `addr`.
 pub(crate) fn sanitize_addr(addr: EndpointAddr) -> EndpointAddr {
-    let clean = addr
-        .addrs
-        .into_iter()
-        .filter(|ta| !matches!(ta, TransportAddr::Ip(sa) if is_poisoned_ip(sa.ip())));
+    let clean = addr.addrs.into_iter().filter(
+        |ta| !matches!(ta, TransportAddr::Ip(sa) if sa.port() == 0 || is_poisoned_ip(sa.ip())),
+    );
     EndpointAddr::new(addr.id).with_addrs(clean)
 }
 
@@ -47,30 +49,34 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
         Ok(Err(e)) => {
             let _ = ctx
                 .accept_tx
-                .send(Err(NetError::Transport(e.to_string())))
-                .await;
+                .try_send(Err(NetError::Transport(e.to_string())));
             return;
         }
         Err(_) => {
-            let _ = ctx.accept_tx.send(Err(NetError::Timeout)).await;
+            let _ = ctx.accept_tx.try_send(Err(NetError::Timeout));
             return;
         }
     };
     let peer_id = NodeId(*conn.remote_id().as_bytes());
     if !ctx.access.is_peer_allowed(&peer_id) {
         conn.close(403u32.into(), b"unauthorized");
-        let _ = ctx.accept_tx.send(Err(NetError::UnauthorizedPeer)).await;
+        let _ = ctx.accept_tx.try_send(Err(NetError::UnauthorizedPeer));
         return;
     }
     let issuers = ctx.access.issuers();
     match acquire_peer_guards(
         &ctx.peer_sem,
         &ctx.peer_counts,
+        Some(Arc::clone(&ctx.slot_freed)),
         ctx.cfg.max_per_peer,
         peer_id,
     ) {
         Ok((mut slot, permit)) => {
-            slot.attach_conn(ctx.access.clone(), conn.clone());
+            if !slot.try_attach_conn_if_allowed(&ctx.access, conn.clone()) {
+                conn.close(403u32.into(), b"revoked");
+                let _ = ctx.accept_tx.try_send(Err(NetError::UnauthorizedPeer));
+                return;
+            }
             let res = PeerSession::start_host(
                 ctx.revocations,
                 ctx.cfg,
@@ -81,7 +87,14 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
                 slot,
             )
             .await;
-            let _ = ctx.accept_tx.send(res).await;
+            match res {
+                Ok(sess) => {
+                    let _ = ctx.accept_tx.send(Ok(sess)).await;
+                }
+                Err(e) => {
+                    let _ = ctx.accept_tx.try_send(Err(e));
+                }
+            }
         }
         Err(NetError::CapacityExceeded)
             if ctx.cfg.replace_oldest_on_peer_limit && ctx.access.has_active_conn(&peer_id) =>
@@ -90,7 +103,7 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
         }
         Err(e) => {
             conn.close(503u32.into(), b"capacity");
-            let _ = ctx.accept_tx.send(Err(e)).await;
+            let _ = ctx.accept_tx.try_send(Err(e));
         }
     }
 }
@@ -188,6 +201,7 @@ impl NetNode {
                 access: access.clone(),
                 peer_sem: Arc::clone(&peer_sem),
                 peer_counts: Arc::clone(&peer_counts),
+                slot_freed: Arc::new(Notify::new()),
                 cfg: cfg.clone(),
                 accept_tx,
             },
@@ -308,9 +322,10 @@ impl NetNode {
         if !self.access.is_peer_allowed(&peer_id) {
             return Err(NetError::UnauthorizedPeer);
         }
-        let (slot, permit) = acquire_peer_guards(
+        let (mut slot, permit) = acquire_peer_guards(
             &self.peer_sem,
             &self.peer_counts,
+            None,
             self.cfg.max_per_peer,
             peer_id,
         )?;
@@ -327,6 +342,10 @@ impl NetNode {
         })
         .await
         .map_err(|_| NetError::Timeout)??;
+        if !slot.try_attach_conn_if_allowed(&self.access, conn.clone()) {
+            conn.close(403u32.into(), b"revoked");
+            return Err(NetError::UnauthorizedPeer);
+        }
         PeerSession::start_client(
             Arc::clone(&self.revocations),
             self.cfg.clone(),
@@ -350,7 +369,7 @@ impl NetNode {
             .await
             .recv()
             .await
-            .ok_or_else(|| NetError::Transport("endpoint closed".into()))?
+            .ok_or(NetError::Closed)?
     }
 
     pub async fn close(mut self) {

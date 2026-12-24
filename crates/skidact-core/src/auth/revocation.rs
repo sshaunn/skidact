@@ -181,11 +181,12 @@ impl RevocationSet {
         exp_unix_s: u64,
         now_unix_s: u64,
     ) -> Result<(), AuthError> {
-        match self.record_burn(
+        match self.record_burn_checked(
             ticket_id,
             exp_unix_s,
             now_unix_s,
             crate::auth::ticket::MAX_CLOCK_SKEW_S,
+            false,
         ) {
             Ok(()) | Err(AuthError::RevokedOrReplayed) => Ok(()),
             Err(err) => Err(err),
@@ -199,12 +200,26 @@ impl RevocationSet {
         now_unix_s: u64,
         skew_s: u64,
     ) -> Result<(), AuthError> {
+        self.record_burn_checked(ticket_id, exp_unix_s, now_unix_s, skew_s, true)
+    }
+
+    fn record_burn_checked(
+        &self,
+        ticket_id: [u8; 16],
+        exp_unix_s: u64,
+        now_unix_s: u64,
+        skew_s: u64,
+        enforce_unexpired: bool,
+    ) -> Result<(), AuthError> {
         let Ok(mut guard) = self.state.lock() else {
             return Err(AuthError::RevocationFull);
         };
         guard.high_water_unix_s = guard.high_water_unix_s.max(now_unix_s);
         let eff_now = guard.high_water_unix_s;
         self.high_water.store(eff_now, Ordering::Release);
+        if enforce_unexpired && eff_now >= exp_unix_s {
+            return Err(AuthError::Expired);
+        }
         guard
             .entries
             .retain(|_, &mut exp| exp.saturating_add(skew_s) > eff_now);
@@ -260,20 +275,21 @@ fn stream_wal_records(
         return Err(AuthError::RevocationFull);
     }
     let mut reader = BufReader::new(file);
-    let mut saw_expired = false;
+    let mut needs_rewrite = false;
     let mut entries = HashMap::new();
     let mut rec = [0u8; 24];
     let max_records = (MAX_WAL_FILE_BYTES / 24) as usize;
-    for records_read in 0..max_records {
+    for records_read in 0..=max_records {
         let mut read = 0usize;
         while read < 24 {
             let buf = rec.get_mut(read..24).ok_or(AuthError::BadFormat)?;
             let n = reader.read(buf)?;
             if n == 0 {
                 if read == 0 {
-                    return Ok((entries, saw_expired, records_read));
+                    return Ok((entries, needs_rewrite, records_read));
                 }
-                return Err(AuthError::BadFormat);
+                // Crash-truncated trailing partial record: rewrite clean WAL instead of bricking startup.
+                return Ok((entries, true, records_read));
             }
             read += n;
         }
@@ -287,10 +303,10 @@ fn stream_wal_records(
                 .ok_or(AuthError::BadFormat)?,
         );
         if exp.saturating_add(crate::auth::ticket::MAX_CLOCK_SKEW_S) <= now_s {
-            saw_expired = true;
+            needs_rewrite = true;
             continue;
         }
-        if entries.len() >= capacity {
+        if !entries.contains_key(&id) && entries.len() >= capacity {
             return Err(AuthError::RevocationFull);
         }
         entries.insert(id, exp);

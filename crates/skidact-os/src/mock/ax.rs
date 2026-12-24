@@ -20,30 +20,45 @@ struct WalkCtx<'a> {
     truncated: bool,
 }
 
-pub(crate) fn template_from_node(node: &AxNode) -> MockNodeTemplate {
-    let mut tpl = MockNodeTemplate::new(&node.role);
-    tpl.title = node.title.clone();
-    tpl.value = node.value.clone();
-    tpl.typed_value = node.typed_value.clone();
-    tpl.bounds = node.bounds;
-    tpl.subrole = node.subrole.clone();
-    tpl.identifier = node.identifier.clone();
-    tpl.enabled = node.enabled;
-    tpl.selected = node.selected;
-    tpl.placeholder = node.placeholder.clone();
-    tpl.help = node.help.clone();
-    tpl.url = node.url.clone();
-    tpl.focused = node.focused;
-    tpl.actions = node.actions.clone();
-    tpl.children = node.children.iter().map(template_from_node).collect();
-    tpl
-}
-
 fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<AxNode> {
     ctx.visited = ctx.visited.saturating_add(1);
     let is_match = ctx
         .filter
         .is_none_or(|f| matches_tpl(&tpl.role, &tpl.actions, f));
+
+    let raw_id = tpl
+        .identifier
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let handle = if depth == 1 || is_match {
+        if ctx.next_id < ctx.bounds.max_nodes && ctx.handles.len() < ctx.max_handles_per_window {
+            let id = ctx.next_id;
+            ctx.next_id = ctx.next_id.saturating_add(1);
+            let h = format!("e{}:n{id}", ctx.epoch);
+            ctx.handles.insert(
+                h.clone(),
+                MockHandle {
+                    window: ctx.window,
+                    epoch: ctx.epoch,
+                    seq: id,
+                    tpl: tpl.clone(),
+                    expected_role: tpl.role.clone(),
+                    expected_raw_title: tpl.title.clone(),
+                    expected_identifier: raw_id.clone(),
+                    live_role: tpl.role.clone(),
+                    live_title: tpl.title.clone(),
+                    live_identifier: raw_id.clone(),
+                },
+            );
+            h
+        } else {
+            ctx.truncated = true;
+            String::new()
+        }
+    } else {
+        String::new()
+    };
 
     let mut children = Vec::new();
     if depth < ctx.bounds.max_depth {
@@ -86,6 +101,15 @@ fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Opt
         .value
         .as_deref()
         .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
+    let typed_value = tpl.typed_value.as_ref().map(|tv| match tv {
+        crate::ax::AxValue::Text(s) => {
+            crate::ax::AxValue::Text(sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes))
+        }
+        other => other.clone(),
+    });
+    let identifier = raw_id
+        .as_deref()
+        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
     let placeholder = tpl
         .placeholder
         .as_deref()
@@ -98,34 +122,16 @@ fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Opt
         .url
         .as_deref()
         .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
-    let id = ctx.next_id;
-    ctx.next_id = ctx.next_id.saturating_add(1);
-    let handle = format!("e{}:n{id}", ctx.epoch);
-    if ctx.handles.len() < ctx.max_handles_per_window {
-        ctx.handles.insert(
-            handle.clone(),
-            MockHandle {
-                window: ctx.window,
-                tpl: tpl.clone(),
-                expected_role: tpl.role.clone(),
-                expected_raw_title: tpl.title.clone(),
-                expected_identifier: tpl.identifier.clone(),
-                live_role: tpl.role.clone(),
-                live_title: tpl.title.clone(),
-                live_identifier: tpl.identifier.clone(),
-            },
-        );
-    }
 
     Some(AxNode {
         handle,
         role: tpl.role.clone(),
         title,
         value,
-        typed_value: tpl.typed_value.clone(),
+        typed_value,
         bounds: tpl.bounds,
         subrole: tpl.subrole.clone(),
-        identifier: tpl.identifier.clone(),
+        identifier,
         enabled: tpl.enabled,
         selected: tpl.selected,
         placeholder,
@@ -245,6 +251,7 @@ impl BackgroundAx for MockOs {
             .iter()
             .rev()
             .find_map(|(_, t)| t.get(handle))
+            .filter(|ent| ent.live_role == ent.expected_role)
             .map(|ent| (ent.window, ent.tpl.clone()))
             .ok_or(OsError::StaleHandle)?;
         let bounds = bounds.clamp_with_config(g.config);
@@ -274,7 +281,11 @@ impl BackgroundAx for MockOs {
         merged.extend(ctx.handles);
         let max_per_win = g.config.max_handles_per_window;
         while merged.len() > max_per_win {
-            let Some(oldest_key) = merged.keys().min().cloned() else {
+            let Some(oldest_key) = merged
+                .iter()
+                .min_by_key(|(_, e)| (e.epoch, e.seq))
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             merged.remove(&oldest_key);
@@ -327,7 +338,7 @@ impl BackgroundAx for MockOs {
         }
         if ent.live_title != ent.expected_raw_title {
             match (&ent.expected_identifier, &ent.live_identifier) {
-                (Some(exp), Some(cur)) if exp == cur => {}
+                (Some(exp), Some(cur)) if !exp.is_empty() && exp == cur => {}
                 _ => return Err(OsError::StaleHandle),
             }
         }

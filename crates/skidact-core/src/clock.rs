@@ -45,6 +45,7 @@ impl MonoClock for StdMonoClock {
 #[derive(Debug, Default)]
 pub struct FakeClock {
     unix_s: AtomicU64,
+    rem_ms: AtomicU64,
     mono_ms: AtomicU64,
 }
 
@@ -52,6 +53,7 @@ impl FakeClock {
     pub fn new(unix_s: u64, mono_ms: u64) -> Self {
         Self {
             unix_s: AtomicU64::new(unix_s),
+            rem_ms: AtomicU64::new(0),
             mono_ms: AtomicU64::new(mono_ms),
         }
     }
@@ -64,11 +66,14 @@ impl FakeClock {
 
     pub fn advance_ms(&self, ms: u64) {
         self.mono_ms.fetch_add(ms, Ordering::SeqCst);
-        self.unix_s.fetch_add(ms / 1000, Ordering::SeqCst);
+        let total = self.rem_ms.load(Ordering::SeqCst).saturating_add(ms);
+        self.unix_s.fetch_add(total / 1000, Ordering::SeqCst);
+        self.rem_ms.store(total % 1000, Ordering::SeqCst);
     }
 
     pub fn set_unix_s(&self, secs: u64) {
         self.unix_s.store(secs, Ordering::SeqCst);
+        self.rem_ms.store(0, Ordering::SeqCst);
     }
 
     pub fn set_ms(&self, ms: u64) {

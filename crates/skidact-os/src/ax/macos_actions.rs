@@ -10,23 +10,35 @@ pub(crate) fn handle_perform(
     handle: &str,
     action: AxAction,
 ) -> Result<(), OsError> {
+    let mut elem = validate_handle(state, handle)?;
+    dispatch_action(&mut elem, action)
+}
+
+fn validate_handle(
+    state: &WorkerState,
+    handle: &str,
+) -> Result<cidre::arc::R<ax::UiElement>, OsError> {
     if !ax::is_process_trusted() {
         return Err(OsError::NotTrusted);
     }
     let ent = state.get_handle(handle).ok_or(OsError::StaleHandle)?;
-    let mut elem = ent.elem.retained();
+    let elem = ent.elem.retained();
     let _ = elem.set_messaging_timeout_secs(0.5);
     if read_role(&elem) != ent.expected_role {
         return Err(OsError::StaleHandle);
     }
     if read_label(&elem) != ent.expected_raw_title {
         let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
-        let cur_id = read_str_attr(&elem, id_attr);
+        let cur_id = read_str_attr(&elem, id_attr).filter(|s| !s.is_empty());
         match (&ent.expected_identifier, &cur_id) {
-            (Some(exp), Some(cur)) if exp == cur => {}
+            (Some(exp), Some(cur)) if !exp.is_empty() && exp == cur => {}
             _ => return Err(OsError::StaleHandle),
         }
     }
+    Ok(elem)
+}
+
+fn dispatch_action(elem: &mut ax::UiElement, action: AxAction) -> Result<(), OsError> {
     match action {
         AxAction::Press => elem
             .perform_action(ax::action::press())

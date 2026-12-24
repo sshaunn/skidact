@@ -53,29 +53,52 @@ fn ensure_secure_dir(dir: &Path) -> Result<u32, AuthError> {
     Ok(meta.uid())
 }
 
-fn save_keypair(dir: &Path, keypair: &NodeKeypair) -> Result<(), AuthError> {
+fn save_keypair_exclusive(dir: &Path, keypair: &NodeKeypair) -> Result<(), AuthError> {
+    let _ = ensure_secure_dir(dir)?;
+    let path = dir.join("node.key");
+    let mut f = nofollow_opts()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
     let seed = keypair.to_bytes();
-    write_secret_file(&dir.join("node.key"), &*seed)
+    let res = (|| -> Result<(), AuthError> {
+        f.write_all(&*seed)?;
+        f.sync_all()?;
+        sync_parent_dir(&path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    res
 }
 
-fn load_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
+fn load_keypair(dir: &Path) -> Result<Option<NodeKeypair>, AuthError> {
     let dir_uid = ensure_secure_dir(dir)?;
-    let mut f = nofollow_opts().read(true).open(dir.join("node.key"))?;
+    let mut f = match nofollow_opts().read(true).open(dir.join("node.key")) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(AuthError::Io(e.to_string())),
+    };
     check_secure_meta(&f.metadata()?, Some(dir_uid), Some(32))?;
     let mut seed = Zeroizing::new([0u8; 32]);
     f.read_exact(&mut *seed)?;
-    Ok(NodeKeypair::from_bytes(&seed))
+    Ok(Some(NodeKeypair::from_bytes(&seed)))
 }
 
 /// Loads an existing keypair from `dir` or generates and saves a `0600` keypair.
 pub fn load_or_create_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
-    match load_keypair(dir) {
-        Ok(k) => Ok(k),
-        Err(AuthError::Io(_)) => {
-            let k = NodeKeypair::generate();
-            save_keypair(dir, &k)?;
-            Ok(k)
-        }
+    if let Some(k) = load_keypair(dir)? {
+        return Ok(k);
+    }
+    let k = NodeKeypair::generate();
+    match save_keypair_exclusive(dir, &k) {
+        Ok(()) => Ok(k),
+        Err(AuthError::Io(_)) => match load_keypair(dir)? {
+            Some(existing) => Ok(existing),
+            None => save_keypair_exclusive(dir, &k).map(|()| k),
+        },
         Err(e) => Err(e),
     }
 }
@@ -115,9 +138,9 @@ pub fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, AuthError> {
         return Err(AuthError::BadFormat);
     }
     let mut raw = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
-    let mut chunk = [0u8; 4096];
+    let mut chunk = Zeroizing::new([0u8; 4096]);
     loop {
-        let n = f.read(&mut chunk)?;
+        let n = f.read(&mut *chunk)?;
         if n == 0 {
             break;
         }
