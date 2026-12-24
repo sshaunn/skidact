@@ -144,6 +144,11 @@ impl UnverifiedTicket {
         })
     }
 
+    /// Returns the raw ticket flags bitmask (e.g., `FLAG_ONE_TIME`).
+    pub fn flags(&self) -> u8 {
+        self.flags
+    }
+
     /// Verifies signature, binding, clock bounds, and replay cache.
     /// When `burn == true` and `FLAG_ONE_TIME` is set, records the burn in `revocations` (fsync-before-return).
     pub fn verify(
@@ -171,11 +176,11 @@ impl UnverifiedTicket {
             !revocations.is_revoked(&self.ticket_id),
             AuthError::RevokedOrReplayed
         );
+        let eff_now = now_unix_s.max(revocations.high_water_unix_s());
         req!(
-            self.iat_unix_s <= now_unix_s.saturating_add(MAX_CLOCK_SKEW_S),
+            self.iat_unix_s <= eff_now.saturating_add(MAX_CLOCK_SKEW_S),
             AuthError::NotYetValid
         );
-        let eff_now = now_unix_s.max(revocations.high_water_unix_s());
         req!(eff_now < self.exp_unix_s, AuthError::Expired);
         NodeId(self.issuer_pk).verify(&[DOMAIN_PREFIX, &self.body].concat(), &self.sig)?;
         if burn && (self.flags & FLAG_ONE_TIME) != 0 {

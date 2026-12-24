@@ -28,17 +28,12 @@ pub async fn bind_host_node(
     relay_urls: Vec<String>,
     max_per_peer: usize,
 ) -> Result<NetNode, NetError> {
-    let transport_mode = if relay_urls.is_empty() {
-        TransportMode::DirectAndRelay
-    } else {
-        TransportMode::RelayOnly
-    };
     let node = NetNode::bind(
         kp,
         rev,
         NetConfig::default()
             .with_relay_urls(relay_urls.clone())
-            .with_transport_mode(transport_mode)
+            .with_transport_mode(TransportMode::DirectAndRelay)
             .with_allow_peers(allow_peers)
             .with_ticket_issuer(kp.id().0)
             .with_max_per_peer(max_per_peer),
@@ -56,11 +51,6 @@ pub async fn dial_invite_link(
     inv: &Invite,
 ) -> Result<(Arc<NetNode>, Arc<PeerLink>), NetError> {
     let relay_urls = inv.relay_urls();
-    let transport_mode = if relay_urls.is_empty() {
-        TransportMode::DirectAndRelay
-    } else {
-        TransportMode::RelayOnly
-    };
     let peer_id = inv.node_id();
     let node = Arc::new(
         NetNode::bind(
@@ -68,7 +58,7 @@ pub async fn dial_invite_link(
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_relay_urls(relay_urls)
-                .with_transport_mode(transport_mode)
+                .with_transport_mode(TransportMode::DirectAndRelay)
                 .with_allow_peers(vec![peer_id])
                 .with_ticket_issuer(peer_id.0),
         )

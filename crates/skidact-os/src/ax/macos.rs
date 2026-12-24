@@ -98,9 +98,7 @@ impl NativeAx {
         reply_rx
             .recv_timeout(WORKER_REPLY_TIMEOUT)
             .map_err(|e| match e {
-                mpsc::RecvTimeoutError::Timeout => {
-                    OsError::ActionFailed("ax worker timed out".into())
-                }
+                mpsc::RecvTimeoutError::Timeout => OsError::Timeout,
                 mpsc::RecvTimeoutError::Disconnected => {
                     OsError::ActionFailed("ax worker dropped reply".into())
                 }

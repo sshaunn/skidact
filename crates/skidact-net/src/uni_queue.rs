@@ -38,6 +38,7 @@ pub(crate) struct UniQueue {
     capacity: usize,
     dropped_count: AtomicU64,
     notify: Notify,
+    drop_notify: Notify,
 }
 
 impl UniQueue {
@@ -58,15 +59,20 @@ impl UniQueue {
             capacity,
             dropped_count: AtomicU64::new(0),
             notify: Notify::new(),
+            drop_notify: Notify::new(),
         }
+    }
+
+    pub(crate) fn mark_dropped(&self) {
+        self.drop_notify.notify_waiters();
+    }
+
+    pub(crate) fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.drop_notify.notified()
     }
 
     pub(crate) fn inc_dropped(&self) {
         self.dropped_count.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn add_dropped(&self, n: u64) {
-        self.dropped_count.fetch_add(n, Ordering::Relaxed);
     }
 
     pub(crate) fn is_drop_newest_full(&self) -> bool {
@@ -178,6 +184,12 @@ impl UniReceiver {
 
     pub fn dropped_count(&self) -> u64 {
         self.queue.dropped_count.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for UniReceiver {
+    fn drop(&mut self) {
+        self.queue.mark_dropped();
     }
 }
 

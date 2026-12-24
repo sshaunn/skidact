@@ -1,6 +1,7 @@
 use iroh::endpoint::{
     ApplicationClose, Connection, ConnectionError, RecvStream, SendStream, VarInt,
 };
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{watch, OwnedSemaphorePermit};
 use tokio::time::timeout;
@@ -8,7 +9,7 @@ use tokio::time::timeout;
 use crate::config::MAX_RPC_BYTES;
 use crate::node_access::PeerSlotGuard;
 use crate::DisconnectReason;
-use skidact_core::auth::{validate_topic_name, MAX_TOPIC_LEN};
+use skidact_core::auth::{validate_topic_name, RevocationSet, MAX_TOPIC_LEN};
 
 const READ_CHUNK_BYTES: usize = 8192;
 
@@ -38,6 +39,7 @@ fn close_reason(err: &ConnectionError) -> DisconnectReason {
 pub(crate) async fn watch_session_ttl(
     conn: Connection,
     exp_unix_s: Option<u64>,
+    revocations: Arc<RevocationSet>,
     mut shutdown_rx: watch::Receiver<bool>,
     closed_tx: watch::Sender<Option<DisconnectReason>>,
     _permit: OwnedSemaphorePermit,
@@ -45,7 +47,8 @@ pub(crate) async fn watch_session_ttl(
 ) {
     let reason = match exp_unix_s {
         Some(exp) => {
-            let rem = Duration::from_secs(exp.saturating_sub(now_unix_s()));
+            let eff_now = now_unix_s().max(revocations.high_water_unix_s());
+            let rem = Duration::from_secs(exp.saturating_sub(eff_now));
             tokio::select! {
                 biased;
                 _ = shutdown_rx.changed() => DisconnectReason::Closed,

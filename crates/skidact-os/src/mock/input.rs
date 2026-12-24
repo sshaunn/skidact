@@ -112,6 +112,9 @@ impl ForegroundInputBackend for MockInputBackend {
     }
 
     fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(OsError::InvalidInput("non-finite coordinates".into()));
+        }
         self.push(RecordedInputEvent::MouseMove { x, y })
     }
 
@@ -130,6 +133,9 @@ impl ForegroundInputBackend for MockInputBackend {
         y: f64,
         click_count: u32,
     ) -> Result<(), OsError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(OsError::InvalidInput("non-finite coordinates".into()));
+        }
         self.push(RecordedInputEvent::MouseDown {
             button,
             x,
@@ -139,6 +145,9 @@ impl ForegroundInputBackend for MockInputBackend {
     }
 
     fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(OsError::InvalidInput("non-finite coordinates".into()));
+        }
         self.push(RecordedInputEvent::MouseUp { button, x, y })
     }
 
@@ -162,17 +171,18 @@ impl ForegroundInputBackend for MockInputBackend {
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock input lock poisoned".into()))?;
-        if !g.permitted {
-            return Err(OsError::PermissionDenied(PermissionKind::InputPost));
-        }
-        for ev in g.events.iter().rev() {
+        let mut pos = (0.0, 0.0);
+        for ev in &g.events {
             match *ev {
                 RecordedInputEvent::MouseMove { x, y }
                 | RecordedInputEvent::MouseDown { x, y, .. }
-                | RecordedInputEvent::MouseUp { x, y, .. } => return Ok((x, y)),
+                | RecordedInputEvent::MouseUp { x, y, .. } => pos = (x, y),
+                RecordedInputEvent::MouseMoveRelative { dx, dy } => {
+                    pos = (pos.0 + f64::from(dx), pos.1 + f64::from(dy));
+                }
                 _ => {}
             }
         }
-        Ok((0.0, 0.0))
+        Ok(pos)
     }
 }

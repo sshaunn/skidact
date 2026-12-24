@@ -17,6 +17,7 @@ const MAX_IPS: usize = 16;
 const MAX_RELAY_URL_LEN: usize = 256;
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InviteWire {
     v: u8,
     node_id: String,
@@ -30,6 +31,7 @@ struct InviteWire {
 pub struct PeerAddr(pub(crate) EndpointAddr);
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PeerAddrWire {
     v: u8,
     node_id: String,
@@ -299,6 +301,9 @@ fn is_forbidden_v6(v6: Ipv6Addr) -> bool {
         || v6.is_unicast_link_local()
         || v6.is_multicast()
         || (s0 & 0xffc0) == 0xfec0
+        || s0 == 0x2002
+        || (s0 == 0x0100 && s1 == 0 && s2 == 0 && s3 == 0)
+        || (s0 == 0x2001 && s1 == 0x0db8)
         || (s0 == 0x0064 && s1 == 0xff9b && ((s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0) || s2 == 1))
         || v6.to_ipv4().is_some_and(is_forbidden_v4)
         || v6.to_ipv4_mapped().is_some_and(is_forbidden_v4)

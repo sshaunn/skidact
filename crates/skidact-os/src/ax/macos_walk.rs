@@ -14,6 +14,8 @@ const WALK_DEADLINE: Duration = Duration::from_secs(2);
 
 pub(crate) struct HandleEntry {
     pub(crate) window: WindowId,
+    pub(crate) epoch: u64,
+    pub(crate) seq: usize,
     pub(crate) elem: arc::R<ax::UiElement>,
     pub(crate) expected_role: String,
     pub(crate) expected_raw_title: Option<String>,
@@ -64,7 +66,11 @@ impl WorkerState {
         };
         merged.extend(new_handles);
         while merged.len() > self.config.max_handles_per_window {
-            let Some(oldest_key) = merged.keys().min().cloned() else {
+            let Some(oldest_key) = merged
+                .iter()
+                .min_by_key(|(_, e)| (e.epoch, e.seq))
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             merged.remove(&oldest_key);
@@ -257,6 +263,37 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         .filter
         .is_none_or(|f| matches_filter(&role, &actions, f));
 
+    let raw_title = read_label(elem);
+    let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
+    let raw_identifier = read_str_attr(elem, id_attr).filter(|s| !s.is_empty());
+
+    // Pre-order handle allocation ensures root & ancestors never become phantom handles when children hit the cap.
+    let handle = if depth == 1 || is_match {
+        if ctx.next_id < ctx.bounds.max_nodes && ctx.table.len() < ctx.max_handles_per_window {
+            let id = ctx.next_id;
+            ctx.next_id = ctx.next_id.saturating_add(1);
+            let h = format!("e{}:n{id}", ctx.epoch);
+            ctx.table.insert(
+                h.clone(),
+                HandleEntry {
+                    window: ctx.window,
+                    epoch: ctx.epoch,
+                    seq: id,
+                    elem: elem.retained(),
+                    expected_role: role.clone(),
+                    expected_raw_title: raw_title.clone(),
+                    expected_identifier: raw_identifier.clone(),
+                },
+            );
+            h
+        } else {
+            ctx.truncated = true;
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
     let mut children = Vec::new();
     if depth < ctx.bounds.max_depth {
         if let Ok(arr) = elem.children() {
@@ -293,13 +330,13 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         });
     }
 
-    let raw_title = read_label(elem);
     let title = raw_title
         .as_deref()
         .map(|s| sanitize_text(&role, s, ctx.bounds.max_text_bytes));
     let (value, typed_value) = read_value_and_typed(elem, &role, ctx.bounds.max_text_bytes);
-    let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
-    let identifier = read_str_attr(elem, id_attr);
+    let identifier = raw_identifier
+        .as_deref()
+        .map(|s| sanitize_text(&role, s, ctx.bounds.max_text_bytes));
     let enabled = read_bool_attr(elem, ax::attr::enabled());
     let selected = read_bool_attr(elem, ax::attr::selected());
     let placeholder = read_str_attr(elem, ax::attr::placeholder_value())
@@ -309,22 +346,6 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
     let url = read_url_attr(elem).map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
     let focused = read_bool_attr(elem, ax::attr::focused());
     let bounds = read_bounds(elem);
-
-    let id = ctx.next_id;
-    ctx.next_id = ctx.next_id.saturating_add(1);
-    let handle = format!("e{}:n{id}", ctx.epoch);
-    if ctx.table.len() < ctx.max_handles_per_window {
-        ctx.table.insert(
-            handle.clone(),
-            HandleEntry {
-                window: ctx.window,
-                elem: elem.retained(),
-                expected_role: role.clone(),
-                expected_raw_title: raw_title,
-                expected_identifier: identifier.clone(),
-            },
-        );
-    }
 
     Some(AxNode {
         handle,

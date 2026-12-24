@@ -51,6 +51,7 @@ pub enum NetError {
     CapacityExceeded,
     Protocol(String),
     Transport(String),
+    Closed,
 }
 
 impl fmt::Display for NetError {
@@ -291,11 +292,11 @@ impl NetConfig {
 
     pub(crate) fn effective_issuers(&self) -> Vec<[u8; 32]> {
         let mut out = Vec::new();
-        if self.ticket_issuer != [0u8; 32] || self.ticket_issuers.is_empty() {
+        if self.ticket_issuer != [0u8; 32] {
             out.push(self.ticket_issuer);
         }
         for issuer in &self.ticket_issuers {
-            if !out.contains(issuer) {
+            if *issuer != [0u8; 32] && !out.contains(issuer) {
                 out.push(*issuer);
             }
         }
@@ -306,17 +307,22 @@ impl NetConfig {
         if self.relay_urls.is_empty() {
             return Ok(RelayMode::Disabled);
         }
+        let auth_token = self
+            .relay_auth_token
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
         let mut cfgs = Vec::with_capacity(self.relay_urls.len());
         for raw in &self.relay_urls {
-            if !raw.starts_with("https://") {
+            let url: RelayUrl = raw.parse().map_err(|_| NetError::InvalidRelayUrl)?;
+            if url.scheme() != "https" {
                 return Err(NetError::InvalidRelayUrl);
             }
-            let url: RelayUrl = raw.parse().map_err(|_| NetError::InvalidRelayUrl)?;
             if !self.allow_private_relays {
                 crate::invite::validate_relay_url_safe(&url)?;
             }
             let mut relay_cfg = RelayConfig::from(url);
-            relay_cfg.auth_token = self.relay_auth_token.clone();
+            relay_cfg.auth_token = auth_token.clone();
             cfgs.push(relay_cfg);
         }
         Ok(RelayMode::Custom(RelayMap::from_iter(cfgs)))

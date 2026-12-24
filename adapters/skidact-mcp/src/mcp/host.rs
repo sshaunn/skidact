@@ -240,16 +240,19 @@ impl McpHost {
                     }
                 }
             };
+        let mut exec_guard = ExecutingGuard {
+            pending: &self.pending,
+            approval_id: approval_id.to_string(),
+            rollback: Some((ticket_bytes.clone(), approver_pk)),
+            burned: false,
+            disarmed: false,
+        };
         let Some(handler) = self.registry.get(&item.action_name).cloned() else {
-            self.pending
-                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
             return McpRpcRes::Err {
                 message: "UnknownTool".into(),
             };
         };
         if handler.def().schema_hash != item.schema_hash {
-            self.pending
-                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
             return McpRpcRes::Err {
                 message: "SchemaMismatch: tool schema changed after approval".into(),
             };
@@ -266,15 +269,11 @@ impl McpHost {
             self.verifier
                 .dry_run_verify(&ticket_bytes, &item.peer_id, &expected_topic, now_s)
         {
-            self.pending
-                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
             return McpRpcRes::Err {
                 message: e.to_string(),
             };
         }
         if let Err(e) = handler.check_preconditions(&item.meta.args_value).await {
-            self.pending
-                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
             return McpRpcRes::Err {
                 message: format!("PreconditionFailed: {e}"),
             };
@@ -284,18 +283,41 @@ impl McpHost {
             self.verifier
                 .verify_and_burn(&ticket_bytes, &item.peer_id, &expected_topic, burn_now)
         {
-            self.pending
-                .revert_to_approved(approval_id, ticket_bytes, approver_pk);
             return McpRpcRes::Err {
                 message: e.to_string(),
             };
         }
+        exec_guard.burned = true;
+        exec_guard.rollback = None;
         let res = match handler.execute(item.meta.args_value).await {
             Ok(result) => McpRpcRes::Ok { result },
             Err(message) => McpRpcRes::Err { message },
         };
+        exec_guard.disarmed = true;
         self.pending.remove_completed(approval_id);
         res
+    }
+}
+
+struct ExecutingGuard<'a> {
+    pending: &'a PendingApprovalStore<McpApprovalMeta>,
+    approval_id: String,
+    rollback: Option<(Vec<u8>, [u8; 32])>,
+    burned: bool,
+    disarmed: bool,
+}
+
+impl Drop for ExecutingGuard<'_> {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        if self.burned {
+            self.pending.remove_completed(&self.approval_id);
+        } else if let Some((ticket_bytes, approver_pk)) = self.rollback.take() {
+            self.pending
+                .revert_to_approved(&self.approval_id, ticket_bytes, approver_pk);
+        }
     }
 }
 

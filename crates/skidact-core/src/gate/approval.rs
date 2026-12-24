@@ -109,13 +109,18 @@ impl<M: Clone> PendingApprovalStore<M> {
     }
 
     pub fn insert(&self, item: PendingApproval<M>, now_unix_s: u64) -> Result<(), GateError> {
+        if !matches!(item.status, ApprovalStatus::Pending) {
+            return Err(GateError::NotPending);
+        }
         let mut g = self.state.lock().map_err(|_| GateError::LockPoisoned)?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;
-        g.items.retain(|_, v| {
-            matches!(v.status, ApprovalStatus::Executing)
-                || (!matches!(v.status, ApprovalStatus::Denied | ApprovalStatus::Expired)
-                    && v.expires_at_unix_s > eff_now)
+        g.items.retain(|_, v| match v.status {
+            ApprovalStatus::Executing => {
+                v.expires_at_unix_s.saturating_add(MAX_APPROVAL_TTL_S) > eff_now
+            }
+            ApprovalStatus::Denied | ApprovalStatus::Expired => false,
+            _ => v.expires_at_unix_s > eff_now,
         });
         if g.items.contains_key(&item.approval_id) {
             return Err(GateError::AlreadyExists);

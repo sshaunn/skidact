@@ -49,13 +49,22 @@ pub struct ClipboardSnapshot {
     pub complete: bool,
 }
 
+pub(crate) fn is_promise_uti(uti: &str) -> bool {
+    let lower = uti.to_ascii_lowercase();
+    lower.contains("promise") || lower.starts_with("com.apple.nsfilepromise")
+}
+
 /// Cross-platform clipboard interface with CAS snapshot/restore support.
 pub trait Clipboard: Send + Sync {
     fn change_count(&self) -> Result<i64, OsError>;
     fn available_utis(&self) -> Result<(i64, Vec<String>), OsError>;
-    fn read_text(&self) -> Result<Option<String>, OsError>;
+    fn read_text(&self) -> Result<Option<String>, OsError> {
+        Ok(self.read_text_with_count()?.1)
+    }
     fn read_text_with_count(&self) -> Result<(i64, Option<String>), OsError>;
-    fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError>;
+    fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
+        Ok(self.read_uti_with_count(uti)?.1)
+    }
     fn read_uti_with_count(&self, uti: &str) -> Result<(i64, Option<Vec<u8>>), OsError>;
     fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError>;
     fn write_entries_with_options(

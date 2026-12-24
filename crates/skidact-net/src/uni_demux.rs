@@ -6,6 +6,7 @@ use crate::uni_queue::{UniBackpressure, UniFrame, UniQueue, UniReceiver};
 struct UniSub {
     allowed: Option<HashSet<String>>,
     queue: Weak<UniQueue>,
+    close_on_session_end: bool,
 }
 
 impl UniSub {
@@ -27,14 +28,32 @@ impl UniDemux {
         allowed: Option<HashSet<String>>,
     ) -> UniReceiver {
         let queue = Arc::new(UniQueue::new(backpressure));
+        self.push_sub(Arc::downgrade(&queue), allowed, true);
+        UniReceiver { queue }
+    }
+
+    pub(crate) fn subscribe_existing(
+        &self,
+        queue: Weak<UniQueue>,
+        allowed: Option<HashSet<String>>,
+    ) {
+        self.push_sub(queue, allowed, false);
+    }
+
+    fn push_sub(
+        &self,
+        queue: Weak<UniQueue>,
+        allowed: Option<HashSet<String>>,
+        close_on_session_end: bool,
+    ) {
         if let Ok(mut g) = self.subs.lock() {
-            g.retain(|s| s.queue.strong_count() > 0);
+            g.retain(|s| s.queue.strong_count() > 0 && !Weak::ptr_eq(&s.queue, &queue));
             g.push(UniSub {
                 allowed,
-                queue: Arc::downgrade(&queue),
+                queue,
+                close_on_session_end,
             });
         }
-        UniReceiver { queue }
     }
 
     pub(crate) fn has_interest(&self, topic: &str) -> bool {
@@ -45,38 +64,30 @@ impl UniDemux {
         g.iter().any(|s| s.matches(topic))
     }
 
-    pub(crate) fn all_drop_newest_full(&self, topic: &str) -> bool {
+    pub(crate) fn try_reject_if_all_drop_newest_full(&self, topic: &str) -> bool {
         let Ok(mut g) = self.subs.lock() else {
             return false;
         };
         g.retain(|s| s.queue.strong_count() > 0);
-        let mut matched = 0usize;
-        let mut full_newest = 0usize;
+        let mut matched = Vec::new();
         for s in g.iter() {
             if !s.matches(topic) {
                 continue;
             }
             if let Some(q) = s.queue.upgrade() {
-                matched += 1;
-                if q.is_drop_newest_full() {
-                    full_newest += 1;
+                if !q.is_drop_newest_full() {
+                    return false;
                 }
+                matched.push(q);
             }
         }
-        matched > 0 && matched == full_newest
-    }
-
-    pub(crate) fn inc_dropped_for(&self, topic: &str) {
-        let Ok(g) = self.subs.lock() else {
-            return;
-        };
-        for s in g.iter() {
-            if s.matches(topic) {
-                if let Some(q) = s.queue.upgrade() {
-                    q.inc_dropped();
-                }
-            }
+        if matched.is_empty() {
+            return false;
         }
+        for q in matched {
+            q.inc_dropped();
+        }
+        true
     }
 
     pub(crate) fn dispatch(&self, frame: UniFrame) -> bool {
@@ -110,8 +121,10 @@ impl UniDemux {
             return;
         };
         for s in g.drain(..) {
-            if let Some(q) = s.queue.upgrade() {
-                q.close();
+            if s.close_on_session_end {
+                if let Some(q) = s.queue.upgrade() {
+                    q.close();
+                }
             }
         }
     }

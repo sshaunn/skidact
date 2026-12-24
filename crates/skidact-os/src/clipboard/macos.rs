@@ -89,14 +89,10 @@ impl Drop for MacOsClipboard {
     }
 }
 
-fn is_promise_uti(uti: &str) -> bool {
-    uti.contains("promise")
-        || uti.starts_with("com.apple.NSFilePromise")
-        || uti == "com.apple.pasteboard.promised-file-content"
-        || uti == "com.apple.pasteboard.promised-file-url"
-}
-
-fn apply_sensitivity_markers(pb: &mut ns::Pasteboard, sensitivity: ClipboardSensitivity) {
+fn apply_sensitivity_markers(
+    pb: &mut ns::Pasteboard,
+    sensitivity: ClipboardSensitivity,
+) -> Result<(), OsError> {
     let markers: &[&str] = match sensitivity {
         ClipboardSensitivity::Normal => &[],
         ClipboardSensitivity::Transient => &[TRANSIENT_TYPE],
@@ -105,8 +101,33 @@ fn apply_sensitivity_markers(pb: &mut ns::Pasteboard, sensitivity: ClipboardSens
     for uti in markers {
         let ns_uti = ns::String::with_str(uti);
         let empty = ns::Data::with_bytes(&[]);
-        let _ = pb.set_data_for_type(Some(&empty), &ns_uti);
+        if !pb.set_data_for_type(Some(&empty), &ns_uti) {
+            let _ = pb.clear_contents();
+            return Err(OsError::ActionFailed(format!(
+                "NSPasteboard failed to set sensitivity marker {uti}"
+            )));
+        }
     }
+    Ok(())
+}
+
+fn read_stable_pb<T: Clone>(
+    cb: &MacOsClipboard,
+    mut f: impl FnMut(&mut ns::Pasteboard) -> Result<T, OsError>,
+) -> Result<(i64, T), OsError> {
+    cb.with_locked_pb(|pb| {
+        for _ in 0..2 {
+            let before = pb.change_count() as i64;
+            let val = f(pb)?;
+            let after = pb.change_count() as i64;
+            if before == after {
+                return Ok((after, val));
+            }
+        }
+        Err(OsError::ActionFailed(
+            "clipboard changed concurrently during read".into(),
+        ))
+    })?
 }
 
 impl Clipboard for MacOsClipboard {
@@ -115,27 +136,28 @@ impl Clipboard for MacOsClipboard {
     }
 
     fn available_utis(&self) -> Result<(i64, Vec<String>), OsError> {
-        self.with_locked_pb(|pb| {
-            let change_count = pb.change_count() as i64;
-            let utis = pb
+        read_stable_pb(self, |pb| {
+            Ok(pb
                 .types()
                 .map(|types| types.iter().map(|u| u.to_string()).collect())
-                .unwrap_or_default();
-            (change_count, utis)
+                .unwrap_or_default())
         })
     }
 
-    fn read_text(&self) -> Result<Option<String>, OsError> {
-        Ok(self.read_text_with_count()?.1)
-    }
-
     fn read_text_with_count(&self) -> Result<(i64, Option<String>), OsError> {
-        self.with_locked_pb(|pb| {
-            let change_count = pb.change_count() as i64;
-            let text = pb
-                .string_for_type(ns::pasteboard_types::string())
-                .map(|s| s.to_string());
-            (change_count, text)
+        read_stable_pb(self, |pb| {
+            let Some(s) = pb.string_for_type(ns::pasteboard_types::string()) else {
+                return Ok(None);
+            };
+            let text = s.to_string();
+            if text.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
+                return Err(OsError::InvalidInput(format!(
+                    "clipboard text size {} exceeds max {}",
+                    text.len(),
+                    crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES
+                )));
+            }
+            Ok(Some(text))
         })
     }
 
@@ -155,7 +177,7 @@ impl Clipboard for MacOsClipboard {
                     "NSPasteboard setString:forType: failed".into(),
                 ));
             }
-            apply_sensitivity_markers(pb, options.sensitivity);
+            apply_sensitivity_markers(pb, options.sensitivity)?;
             Ok(pb.change_count() as i64)
         })?
     }
@@ -188,7 +210,7 @@ impl Clipboard for MacOsClipboard {
 
             for uti_ns in types.iter() {
                 let uti = uti_ns.to_string();
-                if is_promise_uti(&uti) {
+                if crate::clipboard::is_promise_uti(&uti) {
                     complete = false;
                     continue;
                 }
@@ -216,31 +238,26 @@ impl Clipboard for MacOsClipboard {
         })
     }
 
-    fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
-        Ok(self.read_uti_with_count(uti)?.1)
-    }
-
     fn read_uti_with_count(&self, uti: &str) -> Result<(i64, Option<Vec<u8>>), OsError> {
-        if is_promise_uti(uti) {
+        if crate::clipboard::is_promise_uti(uti) {
             let cc = self.change_count()?;
             return Ok((cc, None));
         }
-        let (cc, res) = self.with_locked_pb(|pb| {
-            let change_count = pb.change_count() as i64;
+        read_stable_pb(self, |pb| {
             let ns_uti = ns::String::with_str(uti);
-            let data = pb.data_for_type(&ns_uti).map(|d| d.as_slice().to_vec());
-            (change_count, data)
-        })?;
-        if let Some(ref bytes) = res {
-            if bytes.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
+            let Some(data) = pb.data_for_type(&ns_uti) else {
+                return Ok(None);
+            };
+            let slice = data.as_slice();
+            if slice.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
                 return Err(OsError::InvalidInput(format!(
                     "clipboard UTI {uti} size {} exceeds max {}",
-                    bytes.len(),
+                    slice.len(),
                     crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES
                 )));
             }
-        }
-        Ok((cc, res))
+            Ok(Some(slice.to_vec()))
+        })
     }
 
     fn write_entries_with_options(
@@ -270,7 +287,7 @@ impl Clipboard for MacOsClipboard {
                     )));
                 }
             }
-            apply_sensitivity_markers(pb, options.sensitivity);
+            apply_sensitivity_markers(pb, options.sensitivity)?;
             Ok(pb.change_count() as i64)
         })?
     }

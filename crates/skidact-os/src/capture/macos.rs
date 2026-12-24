@@ -333,9 +333,19 @@ impl ScreenCapture for NativeScreenCapture {
         }
 
         let opts = options.clamp();
+        let deadline = std::time::Instant::now() + Duration::from_millis(opts.timeout_ms);
         let content = fetch_shareable_content(opts.timeout_ms)?;
         let (filter, origin_x, origin_y) = build_filter(&content, target)?;
         let dims = compute_capture_dimensions(&filter, origin_x, origin_y, &opts)?;
+        let est_bytes = (dims.cap_w as usize)
+            .saturating_mul(dims.cap_h as usize)
+            .saturating_mul(4);
+        if est_bytes > opts.max_bytes {
+            return Err(OsError::InvalidInput(format!(
+                "capture size {est_bytes} exceeds max_bytes {}",
+                opts.max_bytes
+            )));
+        }
 
         let mut cfg = sc::StreamCfg::new();
         cfg.set_width(dims.cap_w as usize);
@@ -353,7 +363,11 @@ impl ScreenCapture for NativeScreenCapture {
             ));
         }
 
-        let image = await_result_ch(opts.timeout_ms, "capture_image", |block| {
+        let rem_ms = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_millis()
+            .max(1) as u64;
+        let image = await_result_ch(rem_ms, "capture_image", |block| {
             sc::ScreenshotManager::capture_image_ch(&filter, &cfg, Some(block));
         })?;
 

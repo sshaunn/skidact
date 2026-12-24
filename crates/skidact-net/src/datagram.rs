@@ -26,10 +26,11 @@ pub(crate) struct DatagramQueue {
     dropped: AtomicU64,
     closed: Mutex<bool>,
     notify: Notify,
+    drop_notify: Notify,
 }
 
 impl DatagramQueue {
-    fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         let cap = capacity.max(1);
         Self {
             buf: Mutex::new(VecDeque::with_capacity(cap.min(256))),
@@ -37,7 +38,16 @@ impl DatagramQueue {
             dropped: AtomicU64::new(0),
             closed: Mutex::new(false),
             notify: Notify::new(),
+            drop_notify: Notify::new(),
         }
+    }
+
+    pub(crate) fn mark_dropped(&self) {
+        self.drop_notify.notify_waiters();
+    }
+
+    pub(crate) fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.drop_notify.notified()
     }
 
     pub(crate) fn push(&self, frame: DatagramFrame) {
@@ -64,6 +74,7 @@ impl DatagramQueue {
 struct DgramSub {
     allowed: Option<HashSet<String>>,
     queue: Weak<DatagramQueue>,
+    close_on_session_end: bool,
 }
 
 impl DgramSub {
@@ -78,22 +89,34 @@ pub(crate) struct DatagramDemux {
 }
 
 impl DatagramDemux {
-    pub(crate) fn standalone_receiver(capacity: usize) -> (DatagramReceiver, Weak<DatagramQueue>) {
-        let queue = Arc::new(DatagramQueue::new(capacity));
-        let weak = Arc::downgrade(&queue);
-        (DatagramReceiver { queue }, weak)
-    }
-
     fn subscribe(&self, capacity: usize, allowed: Option<HashSet<String>>) -> DatagramReceiver {
         let queue = Arc::new(DatagramQueue::new(capacity));
+        self.push_sub(Arc::downgrade(&queue), allowed, true);
+        DatagramReceiver { queue }
+    }
+
+    pub(crate) fn subscribe_existing(
+        &self,
+        queue: Weak<DatagramQueue>,
+        allowed: Option<HashSet<String>>,
+    ) {
+        self.push_sub(queue, allowed, false);
+    }
+
+    fn push_sub(
+        &self,
+        queue: Weak<DatagramQueue>,
+        allowed: Option<HashSet<String>>,
+        close_on_session_end: bool,
+    ) {
         if let Ok(mut g) = self.subs.lock() {
-            g.retain(|s| s.queue.strong_count() > 0);
+            g.retain(|s| s.queue.strong_count() > 0 && !Weak::ptr_eq(&s.queue, &queue));
             g.push(DgramSub {
                 allowed,
-                queue: Arc::downgrade(&queue),
+                queue,
+                close_on_session_end,
             });
         }
-        DatagramReceiver { queue }
     }
 
     fn dispatch(&self, frame: DatagramFrame) {
@@ -122,8 +145,10 @@ impl DatagramDemux {
             return;
         };
         for s in g.drain(..) {
-            if let Some(q) = s.queue.upgrade() {
-                q.close();
+            if s.close_on_session_end {
+                if let Some(q) = s.queue.upgrade() {
+                    q.close();
+                }
             }
         }
     }
@@ -131,7 +156,7 @@ impl DatagramDemux {
 
 /// Bounded receiver for inbound unreliable QUIC datagrams.
 pub struct DatagramReceiver {
-    queue: Arc<DatagramQueue>,
+    pub(crate) queue: Arc<DatagramQueue>,
 }
 
 impl fmt::Debug for DatagramReceiver {
@@ -167,6 +192,12 @@ impl DatagramReceiver {
 
     pub fn dropped_count(&self) -> u64 {
         self.queue.dropped.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for DatagramReceiver {
+    fn drop(&mut self) {
+        self.queue.mark_dropped();
     }
 }
 
@@ -258,15 +289,34 @@ impl PeerSession {
     ) -> DatagramReceiver {
         let allowed = allowed_topics.map(|v| v.into_iter().collect::<HashSet<String>>());
         let rx = self.state.dgram_demux.subscribe(capacity, allowed);
+        self.ensure_datagram_task();
+        rx
+    }
+
+    pub(crate) fn attach_datagram_queue(
+        &self,
+        queue: Weak<DatagramQueue>,
+        allowed_topics: Option<HashSet<String>>,
+    ) {
+        self.state
+            .dgram_demux
+            .subscribe_existing(queue, allowed_topics);
+        self.ensure_datagram_task();
+    }
+
+    fn ensure_datagram_task(&self) {
         if let Ok(mut guard) = self.datagram_task.lock() {
             let needs_spawn = guard
                 .as_ref()
                 .is_none_or(tokio::task::JoinHandle::is_finished);
             if needs_spawn {
-                *guard = Some(tokio::spawn(accept_datagrams(Arc::clone(&self.state))));
+                *guard = Some(
+                    self.state
+                        .rt_handle
+                        .spawn(accept_datagrams(Arc::clone(&self.state))),
+                );
             }
         }
-        rx
     }
 }
 

@@ -100,14 +100,27 @@ pub fn validate_and_render_inspect(item: &ApprovalInspect) -> Result<(String, St
     let pretty_args = serde_json::to_string_pretty(&args_val).unwrap_or(args_canon);
     let rendered = format!(
         "=== SKIDACT APPROVAL ===\nid: {}\ntool: {}\npeer: {}\nschema_hash: {}\nexpires_unix: {}\nmode: one_time\nargs:\n{}\n",
-        sanitize_display(&item.approval_id),
-        sanitize_display(&item.tool_name),
-        sanitize_display(&item.peer_id_hex),
-        sanitize_display(&item.schema_hash_hex),
+        sanitize_single_line(&item.approval_id),
+        sanitize_single_line(&item.tool_name),
+        sanitize_single_line(&item.peer_id_hex),
+        sanitize_single_line(&item.schema_hash_hex),
         item.expires_at_unix_s,
         sanitize_display(&pretty_args),
     );
     Ok((rendered, topic))
+}
+
+fn sanitize_single_line(s: &str) -> String {
+    sanitize_display(s)
+        .chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 pub fn sanitize_display(s: &str) -> String {
@@ -127,7 +140,7 @@ pub fn sanitize_display(s: &str) -> String {
         }
         if matches!(
             c,
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
         ) {
             continue;
         }
@@ -148,7 +161,10 @@ pub fn sign_approval_decision(
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let exp = now_s.saturating_add(120);
+    if now_s >= item.expires_at_unix_s {
+        return Err("approval request already expired".to_string());
+    }
+    let exp = now_s.saturating_add(120).min(item.expires_at_unix_s);
     let raw = UnverifiedTicket::issue(
         approver_kp,
         subject.0,

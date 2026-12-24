@@ -52,6 +52,7 @@ pub(crate) struct SessionState {
     pub(crate) conn: Connection,
     pub(crate) cfg: NetConfig,
     pub(crate) closed_rx: watch::Receiver<Option<DisconnectReason>>,
+    pub(crate) rt_handle: tokio::runtime::Handle,
     pub(crate) uni_send_sem: Arc<Semaphore>,
     pub(crate) uni_send_bytes_sem: Arc<Semaphore>,
     pub(crate) uni_send_bytes_budget: usize,
@@ -184,10 +185,11 @@ impl PeerSession {
         let state = Arc::new(SessionState {
             peer_id,
             peer_vt,
-            revocations,
+            revocations: Arc::clone(&revocations),
             conn: conn.clone(),
             cfg,
             closed_rx,
+            rt_handle: tokio::runtime::Handle::current(),
             uni_send_sem: Arc::new(Semaphore::new(uni_permits)),
             uni_send_bytes_sem: Arc::new(Semaphore::new(bytes_budget)),
             uni_send_bytes_budget: bytes_budget,
@@ -198,6 +200,7 @@ impl PeerSession {
         let ttl_task = tokio::spawn(watch_session_ttl(
             conn,
             exp,
+            revocations,
             shutdown_rx,
             closed_tx,
             permit,
@@ -285,6 +288,13 @@ impl PeerSession {
     pub async fn shutdown(&mut self) {
         let _ = self.shutdown_tx.send(true);
         self.state.conn.close(0u32.into(), b"shutdown");
+        self.abort_tasks();
+        if let Some(t) = self.ttl_task.take() {
+            let _ = t.await;
+        }
+    }
+
+    fn abort_tasks(&mut self) {
         if let Ok(mut guard) = self.serve_task.lock() {
             if let Some(t) = guard.take() {
                 t.abort();
@@ -299,9 +309,6 @@ impl PeerSession {
             if let Some(t) = guard.take() {
                 t.abort();
             }
-        }
-        if let Some(t) = self.ttl_task.take() {
-            let _ = t.await;
         }
     }
 
@@ -314,21 +321,7 @@ impl Drop for PeerSession {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
         self.state.conn.close(0u32.into(), b"dropped");
-        if let Ok(mut guard) = self.serve_task.lock() {
-            if let Some(t) = guard.take() {
-                t.abort();
-            }
-        }
-        if let Ok(mut guard) = self.uni_task.lock() {
-            if let Some(t) = guard.take() {
-                t.abort();
-            }
-        }
-        if let Ok(mut guard) = self.datagram_task.lock() {
-            if let Some(t) = guard.take() {
-                t.abort();
-            }
-        }
+        self.abort_tasks();
         if let Some(t) = self.ttl_task.take() {
             t.abort();
         }

@@ -1,5 +1,5 @@
 #[cfg(feature = "ax")]
-use skidact_os::ax::{sanitize_text, AxAction, AxBounds, BackgroundAx, WindowId, MAX_HANDLES};
+use skidact_os::ax::{sanitize_text, AxAction, AxBounds, BackgroundAx, WindowId};
 #[cfg(all(feature = "ax", feature = "mock"))]
 use skidact_os::ax::{AxNode, WindowBounds, WindowInfo};
 #[cfg(feature = "doctor")]
@@ -216,7 +216,7 @@ fn tck_ax_bounds_clamping() {
     }
     .clamp();
     assert_eq!(clamped.max_depth, 1);
-    assert_eq!(clamped.max_nodes, MAX_HANDLES);
+    assert_eq!(clamped.max_nodes, skidact_os::ax::MAX_HANDLES_PER_WINDOW);
     assert_eq!(clamped.max_text_bytes, 16);
 }
 
@@ -1441,5 +1441,102 @@ mod m5_ergonomics_tck {
         cap.set_permitted(false);
         assert!(cap.list_displays().is_err());
         assert!(!cap.active_displays().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tck_v011_1_ax_preorder_root_handle_epoch10_eviction_empty_id_and_mock_capture_bounds() {
+        // M13: Window with > max_handles_per_window children still assigns valid root.handle ("e1:n0").
+        let mock = MockOs::with_ax_config(AxConfig {
+            max_handles: 32,
+            max_handles_per_window: 16,
+        });
+        let win = WindowInfo {
+            id: WindowId {
+                pid: 91,
+                os_window_id: 1,
+            },
+            title: "Big".into(),
+            app_name: "Demo".into(),
+            bounds: WindowBounds {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+        };
+        let children: Vec<AxNode> = (0..20)
+            .map(|i| AxNode {
+                role: "AXButton".into(),
+                title: Some(format!("B{i}")),
+                identifier: if i == 0 { Some(String::new()) } else { None },
+                ..AxNode::default()
+            })
+            .collect();
+        mock.add_window(
+            win.clone(),
+            AxNode {
+                role: "AXWindow".into(),
+                title: Some("Big".into()),
+                children,
+                ..AxNode::default()
+            },
+        );
+        let snap = mock
+            .snapshot(
+                win.id,
+                AxBounds {
+                    max_depth: 8,
+                    max_nodes: 16,
+                    max_text_bytes: 64,
+                },
+            )
+            .unwrap();
+        assert_eq!(snap.root.handle, "e1:n0");
+        assert!(snap.truncated);
+        assert!(mock
+            .perform(&snap.root.handle, AxAction::SetPosition { x: 1.0, y: 2.0 })
+            .is_ok());
+
+        // M15: Empty AXIdentifier ("") must fail closed on title change.
+        let b0 = &snap.root.children[0];
+        assert!(b0.identifier.is_none());
+        mock.mutate_live_title(&b0.handle, Some("Delete".into()));
+        assert!(matches!(
+            mock.perform(&b0.handle, AxAction::Press),
+            Err(OsError::StaleHandle)
+        ));
+
+        // M14: At epoch >= 10, snapshot_subtree keeps brand-new handles and evicts oldest epoch.
+        let mut sub_target = snap.root.children[1].handle.clone();
+        for _ in 0..9 {
+            sub_target = mock
+                .snapshot_subtree(&sub_target, AxBounds::default())
+                .unwrap()
+                .root
+                .handle;
+        }
+        let sub11 = mock
+            .snapshot_subtree(&sub_target, AxBounds::default())
+            .unwrap();
+        assert!(sub11.epoch >= 10);
+        assert!(mock.perform(&sub11.root.handle, AxAction::Press).is_ok());
+
+        // M17: MockCapture rejects OOB source_rect and preserves display origin.
+        let cap = MockCapture::new();
+        assert!(matches!(
+            cap.capture(
+                skidact_os::capture::CaptureTarget::Display(skidact_os::capture::DisplayId(1)),
+                skidact_os::capture::CaptureOptions {
+                    source_rect: Some(skidact_os::capture::DisplayBounds {
+                        x: 1900,
+                        y: 0,
+                        width: 100,
+                        height: 100,
+                    }),
+                    ..Default::default()
+                },
+            ),
+            Err(OsError::InvalidInput(_))
+        ));
     }
 }

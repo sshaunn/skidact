@@ -122,40 +122,72 @@ impl ScreenCapture for MockCapture {
         }
 
         let opts = options.clamp();
-        let (raw_w, raw_h, scale_factor_milli) = match target {
+        let (origin_x, origin_y, full_w_pt, full_h_pt, scale_factor_milli) = match target {
             CaptureTarget::Display(did) => g
                 .displays
                 .iter()
                 .find(|d| d.id == did)
-                .map(|d| (d.width_px, d.height_px, d.scale_factor_milli))
+                .map(|d| {
+                    (
+                        d.bounds_points.x,
+                        d.bounds_points.y,
+                        d.bounds_points.width.max(1),
+                        d.bounds_points.height.max(1),
+                        d.scale_factor_milli.max(1000),
+                    )
+                })
                 .ok_or_else(|| OsError::InvalidInput(format!("display {} not found", did.0)))?,
             CaptureTarget::Window { pid, os_window_id } => g
                 .windows
                 .get(&(pid, os_window_id))
                 .copied()
-                .map(|(w, h)| (w, h, 1000))
+                .map(|(w, h)| (0, 0, w.max(1), h.max(1), 1000))
                 .ok_or(OsError::WindowNotFound)?,
         };
-        let (eff_w, eff_h, content_rect_points) = if let Some(src) = opts.source_rect {
-            (src.width.max(1), src.height.max(1), Some(src))
+        let local_rect = if let Some(src) = opts.source_rect {
+            if src.x < 0 || src.y < 0 || src.width == 0 || src.height == 0 {
+                return Err(OsError::InvalidInput(
+                    "invalid source_rect dimensions".into(),
+                ));
+            }
+            let end_x = u32::try_from(src.x)
+                .ok()
+                .and_then(|x| x.checked_add(src.width))
+                .ok_or_else(|| OsError::InvalidInput("source_rect x overflow".into()))?;
+            let end_y = u32::try_from(src.y)
+                .ok()
+                .and_then(|y| y.checked_add(src.height))
+                .ok_or_else(|| OsError::InvalidInput("source_rect y overflow".into()))?;
+            if end_x > full_w_pt || end_y > full_h_pt {
+                return Err(OsError::InvalidInput(format!(
+                    "source_rect ({},{} {}x{}) exceeds target {}x{}",
+                    src.x, src.y, src.width, src.height, full_w_pt, full_h_pt
+                )));
+            }
+            src
         } else {
-            (
-                raw_w,
-                raw_h,
-                Some(DisplayBounds {
-                    x: 0,
-                    y: 0,
-                    width: raw_w,
-                    height: raw_h,
-                }),
-            )
+            DisplayBounds {
+                x: 0,
+                y: 0,
+                width: full_w_pt,
+                height: full_h_pt,
+            }
         };
+        let content_rect_points = Some(DisplayBounds {
+            x: origin_x.saturating_add(local_rect.x),
+            y: origin_y.saturating_add(local_rect.y),
+            width: local_rect.width,
+            height: local_rect.height,
+        });
+        let scale = f64::from(scale_factor_milli) / 1000.0;
+        let raw_w = (f64::from(local_rect.width) * scale).round().max(1.0) as u32;
+        let raw_h = (f64::from(local_rect.height) * scale).round().max(1.0) as u32;
 
-        let scale_w = (opts.max_width as f64) / (eff_w.max(1) as f64);
-        let scale_h = (opts.max_height as f64) / (eff_h.max(1) as f64);
+        let scale_w = (opts.max_width as f64) / (raw_w as f64);
+        let scale_h = (opts.max_height as f64) / (raw_h as f64);
         let k = scale_w.min(scale_h).min(1.0);
-        let width = ((eff_w.max(1) as f64) * k).round().max(1.0) as u32;
-        let height = ((eff_h.max(1) as f64) * k).round().max(1.0) as u32;
+        let width = ((raw_w as f64) * k).round().max(1.0) as u32;
+        let height = ((raw_h as f64) * k).round().max(1.0) as u32;
 
         let bytes_per_row = width
             .checked_mul(4)

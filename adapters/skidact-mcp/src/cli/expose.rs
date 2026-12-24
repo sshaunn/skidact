@@ -26,6 +26,7 @@ struct ChildIo {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: AtomicU64,
+    poisoned: bool,
 }
 
 /// Sandboxed child stdio MCP proxy with `env_clear()`, startup `tools/list` pinning,
@@ -60,6 +61,7 @@ impl SandboxedChildMcp {
             stdin,
             stdout,
             next_id: AtomicU64::new(1),
+            poisoned: false,
         }));
 
         let _ = Self::rpc_raw(
@@ -115,6 +117,9 @@ impl SandboxedChildMcp {
         if rug_pulled.load(Ordering::Acquire) {
             return Err("child mcp locked: tools/list_changed rug pull detected".into());
         }
+        if g.poisoned {
+            return Err("child mcp locked: stdio framing poisoned after prior error".into());
+        }
         let id = g.next_id.fetch_add(1, Ordering::Relaxed);
         let mut line = serde_json::to_string(&json!({
             "jsonrpc": "2.0",
@@ -124,7 +129,7 @@ impl SandboxedChildMcp {
         }))
         .map_err(|e| e.to_string())?;
         line.push('\n');
-        tokio::time::timeout(CALL_TIMEOUT, async {
+        let res = tokio::time::timeout(CALL_TIMEOUT, async {
             g.stdin
                 .write_all(line.as_bytes())
                 .await
@@ -159,8 +164,20 @@ impl SandboxedChildMcp {
                 }
             }
         })
-        .await
-        .map_err(|_| "child mcp timeout".to_string())?
+        .await;
+        match res {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => {
+                if !e.starts_with("child error:") {
+                    g.poisoned = true;
+                }
+                Err(e)
+            }
+            Err(_) => {
+                g.poisoned = true;
+                Err("child mcp timeout".to_string())
+            }
+        }
     }
 
     pub fn register_into(self: &Arc<Self>, registry: &mut ToolRegistry) -> Result<(), String> {

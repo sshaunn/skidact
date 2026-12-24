@@ -2514,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-core"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-net"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "data-encoding",
  "iroh",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-os"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "cidre",
  "core-graphics",

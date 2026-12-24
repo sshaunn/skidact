@@ -267,4 +267,18 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
         store.insert(mk_pending("third", peer, 260), 200),
         Err(GateError::StoreFull)
     );
+
+    // M3: non-Pending insert is rejected, and stale Executing is evicted after expires_at + MAX_APPROVAL_TTL_S.
+    let mut bad = mk_pending("bad", peer, 300);
+    bad.status = ApprovalStatus::Executing;
+    assert_eq!(store.insert(bad, 200), Err(GateError::NotPending));
+
+    let stale_cutoff = 150 + skidact_core::gate::MAX_APPROVAL_TTL_S;
+    store
+        .insert(
+            mk_pending("after_stale", peer, stale_cutoff + 30),
+            stale_cutoff,
+        )
+        .unwrap();
+    assert!(store.get("exec_id", stale_cutoff).is_none());
 }

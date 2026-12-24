@@ -1,8 +1,9 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use iroh::endpoint::{Connection, SendStream};
+use iroh::endpoint::{ApplicationClose, Connection, ConnectionError, SendStream, VarInt};
 use skidact_core::auth::{
-    AuthError, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket, MAX_TICKET_BYTES,
+    AuthError, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket, FLAG_ONE_TIME,
+    MAX_TICKET_BYTES,
 };
 use tokio::time::timeout;
 
@@ -51,7 +52,22 @@ pub(crate) async fn client_handshake(
                 ACK_EXPIRED => Err(NetError::Auth(AuthError::Expired)),
                 _ => Err(NetError::Rejected("handshake rejected".into())),
             },
-            Err(e) => Err(NetError::Rejected(format!("handshake rejected: {e}"))),
+            Err(e) => match conn.close_reason() {
+                Some(ConnectionError::ApplicationClosed(ApplicationClose {
+                    error_code, ..
+                })) if error_code == VarInt::from_u32(503) => Err(NetError::CapacityExceeded),
+                Some(ConnectionError::ApplicationClosed(ApplicationClose {
+                    error_code, ..
+                })) if error_code == VarInt::from_u32(401) => {
+                    Err(NetError::Auth(AuthError::Expired))
+                }
+                Some(ConnectionError::ApplicationClosed(ApplicationClose {
+                    error_code, ..
+                })) if error_code == VarInt::from_u32(403) => {
+                    Err(NetError::Rejected(format!("handshake rejected: {e}")))
+                }
+                _ => Err(NetError::Transport(format!("handshake read failed: {e}"))),
+            },
         }
     })
     .await
@@ -87,9 +103,7 @@ pub(crate) async fn host_handshake(
             send_ack_and_wait(s0, ACK_REJECTED).await;
             return Err(NetError::Transport(e.to_string()));
         }
-        let now_s = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now_s = crate::codec::now_unix_s();
         let uv = match UnverifiedTicket::decode(&buf) {
             Ok(uv) => uv,
             Err(e) => {
@@ -97,22 +111,16 @@ pub(crate) async fn host_handshake(
                 return Err(NetError::Auth(e));
             }
         };
-        let mut res = Err(AuthError::BadSignature);
-        for issuer in issuers {
-            match uv.verify(issuer, &peer_id.0, now_s, false, revocations, true) {
-                Ok(vt) => {
-                    res = Ok(vt);
-                    break;
-                }
-                Err(e @ (AuthError::WrongIssuer | AuthError::BadSignature)) => {
-                    res = Err(e);
-                }
-                Err(e) => {
-                    res = Err(e);
-                    break;
-                }
-            }
+        if (uv.flags() & FLAG_ONE_TIME) != 0 {
+            send_ack_and_wait(s0, ACK_REJECTED).await;
+            return Err(NetError::Auth(AuthError::PolicyDenied));
         }
+        let issuer = uv.issuer_pk();
+        let res = if issuers.contains(&issuer) {
+            uv.verify(&issuer, &peer_id.0, now_s, false, revocations, false)
+        } else {
+            Err(AuthError::WrongIssuer)
+        };
         match res {
             Ok(vt) => {
                 s0.write_all(&[ACK_OK])

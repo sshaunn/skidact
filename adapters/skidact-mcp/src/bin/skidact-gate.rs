@@ -119,13 +119,17 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     writeln!(std::io::stderr().lock(), "HOST_PK {}", kp.id().to_hex())?;
 
     loop {
-        if let Ok(mut sess) = node.accept_peer().await {
-            let h = Arc::clone(&host);
-            tokio::spawn(async move {
-                serve_mcp_session(&sess, h);
-                let _ = sess.wait_closed().await;
-                sess.shutdown().await;
-            });
+        match node.accept_peer().await {
+            Ok(mut sess) => {
+                let h = Arc::clone(&host);
+                tokio::spawn(async move {
+                    serve_mcp_session(&sess, h);
+                    let _ = sess.wait_closed().await;
+                    sess.shutdown().await;
+                });
+            }
+            Err(skidact_net::NetError::Closed) => break Ok(()),
+            Err(_) => {}
         }
     }
 }

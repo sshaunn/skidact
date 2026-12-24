@@ -193,7 +193,11 @@ fn invariant_2_forbid_unsafe_code() {
             panic!("failed to read {}", path.display());
         };
         assert!(
-            !content.contains("unsafe {") && !content.contains("unsafe fn"),
+            !content.contains("unsafe {")
+                && !content.contains("unsafe fn")
+                && !content.contains("unsafe impl")
+                && !content.contains("unsafe trait")
+                && !content.contains("unsafe extern"),
             "forbidden `unsafe` construct found in {}",
             path.display()
         );
@@ -316,9 +320,10 @@ fn invariant_4_zero_mcp_or_app_contamination() {
         let Ok(content) = read_text(&path) else {
             panic!("failed to read {}", path.display());
         };
+        let lower = content.to_ascii_lowercase();
         for needle in forbidden {
             assert!(
-                !content.contains(needle),
+                !lower.contains(needle),
                 "forbidden MCP/app symbol `{needle}` found in {}",
                 path.display()
             );
