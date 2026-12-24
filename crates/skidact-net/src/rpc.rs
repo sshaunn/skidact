@@ -330,10 +330,11 @@ async fn handle_stream(
         };
         let eff_now = now_unix_s().max(st.revocations.high_water_unix_s());
         if eff_now >= vt.expires_at_unix_s() {
+            st.conn.close(401u32.into(), b"expired");
             return write_response(&mut send, 1, b"ticket expired").await;
         }
         if st.revocations.is_revoked(&vt.ticket_id()) {
-            st.conn.close(401u32.into(), b"revoked");
+            st.conn.close(403u32.into(), b"revoked");
             return write_response(&mut send, 1, b"ticket revoked").await;
         }
         if !vt.can_pub(&service) {

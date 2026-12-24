@@ -16,7 +16,7 @@ pub use macos::MacOsInputBackend;
 
 pub const DEFAULT_STUCK_KEY_TIMEOUT_MS: u64 = 3_000;
 pub const MIN_STUCK_KEY_TIMEOUT_MS: u64 = 100;
-pub const MAX_STUCK_KEY_TIMEOUT_MS: u64 = 10_000;
+pub const MAX_STUCK_KEY_TIMEOUT_MS: u64 = 60_000;
 
 /// Explicit opt-in token acknowledging that foreground input steals OS focus.
 #[derive(Debug)]

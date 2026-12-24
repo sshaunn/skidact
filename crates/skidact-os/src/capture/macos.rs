@@ -71,7 +71,7 @@ fn fetch_shareable_content(timeout_ms: u64) -> Result<arc::R<sc::ShareableConten
 fn build_filter(
     content: &sc::ShareableContent,
     target: CaptureTarget,
-) -> Result<arc::R<sc::ContentFilter>, OsError> {
+) -> Result<(arc::R<sc::ContentFilter>, i32, i32), OsError> {
     match target {
         CaptureTarget::Display(did) => {
             let displays = content.displays();
@@ -79,9 +79,13 @@ fn build_filter(
                 .iter()
                 .find(|d| d.display_id().0 == did.0)
                 .ok_or_else(|| OsError::InvalidInput(format!("display {} not found", did.0)))?;
-            Ok(sc::ContentFilter::with_display_excluding_windows(
-                display,
-                &ns::Array::new(),
+            let frame = display.frame();
+            let filter =
+                sc::ContentFilter::with_display_excluding_windows(display, &ns::Array::new());
+            Ok((
+                filter,
+                frame.origin.x.round() as i32,
+                frame.origin.y.round() as i32,
             ))
         }
         CaptureTarget::Window { pid, os_window_id } => {
@@ -93,38 +97,92 @@ fn build_filter(
                         && w.owning_app().is_some_and(|app| app.process_id() == pid)
                 })
                 .ok_or(OsError::WindowNotFound)?;
-            Ok(sc::ContentFilter::with_desktop_independent_window(win))
+            let frame = win.frame();
+            let filter = sc::ContentFilter::with_desktop_independent_window(win);
+            Ok((
+                filter,
+                frame.origin.x.round() as i32,
+                frame.origin.y.round() as i32,
+            ))
         }
     }
 }
 
+struct CaptureDims {
+    cap_w: u32,
+    cap_h: u32,
+    scaled_down: bool,
+    validated_crop: Option<DisplayBounds>,
+    content_rect: DisplayBounds,
+    scale_factor_milli: u32,
+}
+
 fn compute_capture_dimensions(
     filter: &sc::ContentFilter,
+    origin_x: i32,
+    origin_y: i32,
     opts: &CaptureOptions,
-) -> (u32, u32, bool, DisplayBounds, u32) {
+) -> Result<CaptureDims, OsError> {
     let info = sc::ShareableContent::info_for_filter(filter);
     let rect = info.content_rect();
     let scale = f64::from(info.point_pixel_scale().max(1.0));
     let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
-    let target_rect = opts.source_rect.unwrap_or(DisplayBounds {
-        x: rect.origin.x.round() as i32,
-        y: rect.origin.y.round() as i32,
-        width: rect.size.width.max(1.0).round() as u32,
-        height: rect.size.height.max(1.0).round() as u32,
-    });
-    let raw_w = (f64::from(target_rect.width.max(1)) * scale)
-        .round()
-        .max(1.0) as u32;
-    let raw_h = (f64::from(target_rect.height.max(1)) * scale)
-        .round()
-        .max(1.0) as u32;
+    let full_w = rect.size.width.max(1.0).round() as u32;
+    let full_h = rect.size.height.max(1.0).round() as u32;
+    let (local_rect, validated_crop) = if let Some(src) = opts.source_rect {
+        if src.x < 0 || src.y < 0 || src.width == 0 || src.height == 0 {
+            return Err(OsError::InvalidInput(
+                "invalid source_rect dimensions".into(),
+            ));
+        }
+        let end_x = u32::try_from(src.x)
+            .ok()
+            .and_then(|x| x.checked_add(src.width))
+            .ok_or_else(|| OsError::InvalidInput("source_rect x overflow".into()))?;
+        let end_y = u32::try_from(src.y)
+            .ok()
+            .and_then(|y| y.checked_add(src.height))
+            .ok_or_else(|| OsError::InvalidInput("source_rect y overflow".into()))?;
+        if end_x > full_w || end_y > full_h {
+            return Err(OsError::InvalidInput(format!(
+                "source_rect ({},{} {}x{}) exceeds target {}x{}",
+                src.x, src.y, src.width, src.height, full_w, full_h
+            )));
+        }
+        (src, Some(src))
+    } else {
+        (
+            DisplayBounds {
+                x: 0,
+                y: 0,
+                width: full_w,
+                height: full_h,
+            },
+            None,
+        )
+    };
+    let global_rect = DisplayBounds {
+        x: origin_x.saturating_add(local_rect.x),
+        y: origin_y.saturating_add(local_rect.y),
+        width: local_rect.width,
+        height: local_rect.height,
+    };
+    let raw_w = (f64::from(local_rect.width) * scale).round().max(1.0) as u32;
+    let raw_h = (f64::from(local_rect.height) * scale).round().max(1.0) as u32;
 
     let scale_w = (opts.max_width as f64) / (raw_w as f64);
     let scale_h = (opts.max_height as f64) / (raw_h as f64);
     let k = scale_w.min(scale_h).min(1.0);
     let cap_w = ((raw_w as f64) * k).round().max(1.0) as u32;
     let cap_h = ((raw_h as f64) * k).round().max(1.0) as u32;
-    (cap_w, cap_h, k < 1.0, target_rect, scale_factor_milli)
+    Ok(CaptureDims {
+        cap_w,
+        cap_h,
+        scaled_down: k < 1.0,
+        validated_crop,
+        content_rect: global_rect,
+        scale_factor_milli,
+    })
 }
 
 fn resolve_cg_color_space(cs: ColorSpace) -> Result<arc::R<cg::ColorSpace>, OsError> {
@@ -272,23 +330,22 @@ impl ScreenCapture for NativeScreenCapture {
 
         let opts = options.clamp();
         let content = fetch_shareable_content(opts.timeout_ms)?;
-        let filter = build_filter(&content, target)?;
-        let (cap_w, cap_h, scaled_down, content_rect, scale_factor_milli) =
-            compute_capture_dimensions(&filter, &opts);
+        let (filter, origin_x, origin_y) = build_filter(&content, target)?;
+        let dims = compute_capture_dimensions(&filter, origin_x, origin_y, &opts)?;
 
         let mut cfg = sc::StreamCfg::new();
-        cfg.set_width(cap_w as usize);
-        cfg.set_height(cap_h as usize);
-        cfg.set_scales_to_fit(scaled_down);
+        cfg.set_width(dims.cap_w as usize);
+        cfg.set_height(dims.cap_h as usize);
+        cfg.set_scales_to_fit(dims.scaled_down);
         cfg.set_shows_cursor(opts.include_cursor);
         cfg.set_should_be_opaque(true);
         cfg.set_capture_resolution(sc::CaptureResolution::Best);
-        if let Some(src) = opts.source_rect {
+        if let Some(src) = dims.validated_crop {
             cfg.set_src_rect(cg::Rect::new(
                 f64::from(src.x),
                 f64::from(src.y),
-                f64::from(src.width.max(1)),
-                f64::from(src.height.max(1)),
+                f64::from(src.width),
+                f64::from(src.height),
             ));
         }
 
@@ -296,6 +353,6 @@ impl ScreenCapture for NativeScreenCapture {
             sc::ScreenshotManager::capture_image_ch(&filter, &cfg, Some(block));
         })?;
 
-        rasterize_cg_image(&image, &opts, content_rect, scale_factor_milli)
+        rasterize_cg_image(&image, &opts, dims.content_rect, dims.scale_factor_milli)
     }
 }

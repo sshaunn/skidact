@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
 
-use crate::ax::macos_win::{read_bounds, read_label, read_role, read_str_attr, resolve_ax_window};
+use crate::ax::macos_win::{
+    read_bounds, read_label, read_role, read_role_and_subrole, read_str_attr, resolve_ax_window,
+};
 use crate::ax::sanitize::sanitize_text;
 use crate::ax::{
     AxBounds, AxFilter, AxNode, AxSnapshot, AxValue, WindowId, MAX_HANDLES, MAX_HANDLES_PER_WINDOW,
@@ -46,6 +48,34 @@ impl WorkerState {
         self.windows.push_back(WindowHandles { window, handles });
     }
 
+    pub(crate) fn merge_window(
+        &mut self,
+        window: WindowId,
+        new_handles: HashMap<String, HandleEntry>,
+    ) {
+        let mut merged = if let Some(pos) = self.windows.iter().position(|w| w.window == window) {
+            self.windows
+                .remove(pos)
+                .map_or_else(HashMap::new, |w| w.handles)
+        } else {
+            HashMap::new()
+        };
+        merged.extend(new_handles);
+        while merged.len() > MAX_HANDLES_PER_WINDOW {
+            let Some(oldest_key) = merged.keys().min().cloned() else {
+                break;
+            };
+            merged.remove(&oldest_key);
+        }
+        while !self.windows.is_empty() && self.total_handles() + merged.len() > MAX_HANDLES {
+            self.windows.pop_front();
+        }
+        self.windows.push_back(WindowHandles {
+            window,
+            handles: merged,
+        });
+    }
+
     pub(crate) fn get_handle(&self, handle: &str) -> Option<&HandleEntry> {
         self.windows
             .iter()
@@ -54,12 +84,15 @@ impl WorkerState {
     }
 }
 
-struct WalkCtx {
+struct WalkCtx<'a> {
     window: WindowId,
     bounds: AxBounds,
+    filter: Option<&'a AxFilter>,
     epoch: u64,
     deadline: Instant,
     next_id: usize,
+    visited: usize,
+    max_visited: usize,
     table: HashMap<String, HandleEntry>,
     truncated: bool,
 }
@@ -114,7 +147,7 @@ pub(crate) fn handle_snapshot(
         return Err(OsError::NotTrusted);
     }
     let win_elem = resolve_ax_window(window)?;
-    snapshot_from_elem(state, window, &win_elem, bounds, filter)
+    snapshot_from_elem(state, window, &win_elem, bounds, filter, false)
 }
 
 pub(crate) fn handle_snapshot_subtree(
@@ -134,7 +167,7 @@ pub(crate) fn handle_snapshot_subtree(
         }
         (ent.window, el)
     };
-    snapshot_from_elem(state, window, &elem, bounds, None)
+    snapshot_from_elem(state, window, &elem, bounds, None, true)
 }
 
 fn snapshot_from_elem(
@@ -143,26 +176,39 @@ fn snapshot_from_elem(
     root_elem: &ax::UiElement,
     bounds: AxBounds,
     filter: Option<&AxFilter>,
+    merge_handles: bool,
 ) -> Result<AxSnapshot, OsError> {
     let bounds = bounds.clamp();
+    let active_filter = filter.filter(|f| !f.roles.is_empty() || f.interactive_only);
     state.epoch = state.epoch.saturating_add(1);
     let epoch = state.epoch;
+    let max_visited = if active_filter.is_some() {
+        bounds.max_nodes.saturating_mul(8).min(4096)
+    } else {
+        bounds.max_nodes
+    };
     let mut ctx = WalkCtx {
         window,
         bounds,
+        filter: active_filter,
         epoch,
         deadline: Instant::now() + WALK_DEADLINE,
         next_id: 0,
+        visited: 0,
+        max_visited,
         table: HashMap::new(),
         truncated: false,
     };
-    let mut root = walk_ax(root_elem, 1, &mut ctx);
-    if let Some(f) = filter {
-        if !f.roles.is_empty() || f.interactive_only {
-            filter_children(&mut root, f);
-        }
+    let root = walk_ax(root_elem, 1, &mut ctx).unwrap_or_else(|| AxNode {
+        handle: format!("e{epoch}:n0"),
+        role: "AXWindow".to_string(),
+        ..AxNode::default()
+    });
+    if merge_handles {
+        state.merge_window(window, ctx.table);
+    } else {
+        state.insert_window(window, ctx.table);
     }
-    state.insert_window(window, ctx.table);
     Ok(AxSnapshot {
         window,
         epoch,
@@ -171,41 +217,70 @@ fn snapshot_from_elem(
     })
 }
 
-fn node_matches_filter(node: &AxNode, filter: &AxFilter) -> bool {
-    let role_ok = filter.roles.is_empty() || filter.roles.iter().any(|r| r == &node.role);
-    let interactive_ok = !filter.interactive_only || !node.actions.is_empty();
+fn matches_filter(role: &str, actions: &[String], filter: &AxFilter) -> bool {
+    let role_ok = filter.roles.is_empty() || filter.roles.iter().any(|r| r == role);
+    let interactive_ok = !filter.interactive_only || !actions.is_empty();
     role_ok && interactive_ok
 }
 
-fn filter_children(node: &mut AxNode, filter: &AxFilter) {
-    let mut kept = Vec::new();
-    for mut ch in std::mem::take(&mut node.children) {
-        filter_children(&mut ch, filter);
-        if node_matches_filter(&ch, filter) || !ch.children.is_empty() {
-            kept.push(ch);
-        }
-    }
-    node.children = kept;
-}
-
-fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx) -> AxNode {
+fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<AxNode> {
+    ctx.visited = ctx.visited.saturating_add(1);
     let _ = elem.set_messaging_timeout_secs(0.5);
-    let role = read_role(elem);
+    let (role, subrole) = read_role_and_subrole(elem);
+    let actions: Vec<String> = elem
+        .actions()
+        .map(|arr| arr.iter().map(|a| a.to_string()).collect())
+        .unwrap_or_default();
+    let is_match = ctx
+        .filter
+        .is_none_or(|f| matches_filter(&role, &actions, f));
+
+    let mut children = Vec::new();
+    if depth < ctx.bounds.max_depth {
+        if let Ok(arr) = elem.children() {
+            for ch in arr.iter() {
+                if ctx.next_id >= ctx.bounds.max_nodes
+                    || ctx.visited >= ctx.max_visited
+                    || ctx.table.len() >= MAX_HANDLES_PER_WINDOW
+                    || Instant::now() >= ctx.deadline
+                {
+                    ctx.truncated = true;
+                    break;
+                }
+                if let Some(child_node) = walk_ax(ch, depth + 1, ctx) {
+                    children.push(child_node);
+                }
+            }
+        }
+    } else if elem.children().is_ok_and(|a| !a.is_empty()) {
+        ctx.truncated = true;
+    }
+
+    if depth > 1 && !is_match && children.is_empty() {
+        return None;
+    }
+
+    if !is_match && depth > 1 {
+        return Some(AxNode {
+            handle: String::new(),
+            role,
+            subrole,
+            actions,
+            children,
+            ..AxNode::default()
+        });
+    }
+
     let raw_title = read_label(elem);
     let title = raw_title
         .as_deref()
         .map(|s| sanitize_text(&role, s, ctx.bounds.max_text_bytes));
     let (value, typed_value) = read_value_and_typed(elem, &role, ctx.bounds.max_text_bytes);
-    let subrole = read_str_attr(elem, ax::attr::subrole());
     let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
     let identifier = read_str_attr(elem, id_attr);
     let enabled = read_bool_attr(elem, ax::attr::enabled());
     let selected = read_bool_attr(elem, ax::attr::selected());
     let bounds = read_bounds(elem);
-    let actions = elem
-        .actions()
-        .map(|arr| arr.iter().map(|a| a.to_string()).collect())
-        .unwrap_or_default();
 
     let id = ctx.next_id;
     ctx.next_id = ctx.next_id.saturating_add(1);
@@ -222,25 +297,7 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx) -> AxNode {
         );
     }
 
-    let mut children = Vec::new();
-    if depth < ctx.bounds.max_depth {
-        if let Ok(arr) = elem.children() {
-            for ch in arr.iter() {
-                if ctx.next_id >= ctx.bounds.max_nodes
-                    || ctx.table.len() >= MAX_HANDLES_PER_WINDOW
-                    || Instant::now() >= ctx.deadline
-                {
-                    ctx.truncated = true;
-                    break;
-                }
-                children.push(walk_ax(ch, depth + 1, ctx));
-            }
-        }
-    } else if elem.children().is_ok_and(|a| !a.is_empty()) {
-        ctx.truncated = true;
-    }
-
-    AxNode {
+    Some(AxNode {
         handle,
         role,
         title,
@@ -253,5 +310,5 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx) -> AxNode {
         selected,
         actions,
         children,
-    }
+    })
 }

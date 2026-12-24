@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::fs::File;
 #[cfg(target_os = "macos")]
 use std::io::{BufReader, Read, Write};
 #[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 #[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,7 +29,7 @@ struct WalFile {
 struct RevocationState {
     capacity: usize,
     high_water_unix_s: u64,
-    entries: Vec<([u8; 16], u64)>,
+    entries: HashMap<[u8; 16], u64>,
     #[cfg(target_os = "macos")]
     wal: Option<WalFile>,
 }
@@ -37,7 +39,7 @@ impl Default for RevocationState {
         Self {
             capacity: MAX_REVOCATIONS,
             high_water_unix_s: 0,
-            entries: Vec::new(),
+            entries: HashMap::new(),
             #[cfg(target_os = "macos")]
             wal: None,
         }
@@ -52,7 +54,7 @@ fn wall_now_s() -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn encode_wal_entries(entries: &[([u8; 16], u64)]) -> Vec<u8> {
+fn encode_wal_entries(entries: &HashMap<[u8; 16], u64>) -> Vec<u8> {
     let mut compacted = Vec::with_capacity(entries.len() * 24);
     for (id, exp) in entries {
         compacted.extend_from_slice(id);
@@ -77,6 +79,7 @@ fn write_wal_rec(wal: &mut WalFile, id: &[u8; 16], exp: u64) -> Result<(), AuthE
 /// Bounded fail-closed replay cache with monotonic high-water mark and atomic WAL compaction.
 #[derive(Debug, Default)]
 pub struct RevocationSet {
+    high_water: AtomicU64,
     state: Mutex<RevocationState>,
 }
 
@@ -88,6 +91,7 @@ impl RevocationSet {
     /// Creates an in-memory replay/revocation cache with an explicit entry capacity.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
+            high_water: AtomicU64::new(0),
             state: Mutex::new(RevocationState {
                 capacity,
                 ..RevocationState::default()
@@ -126,7 +130,7 @@ impl RevocationSet {
     ) -> Result<Self, AuthError> {
         let path = path.into();
         let mut file = open_wal_rw(&path)?;
-        let (entries, saw_expired, records_read) = stream_wal_records(&file, now_unix_s)?;
+        let (entries, saw_expired, records_read) = stream_wal_records(&file, now_unix_s, capacity)?;
         if entries.len() > capacity {
             return Err(AuthError::RevocationFull);
         }
@@ -141,6 +145,7 @@ impl RevocationSet {
         }
 
         Ok(Self {
+            high_water: AtomicU64::new(now_unix_s),
             state: Mutex::new(RevocationState {
                 capacity,
                 high_water_unix_s: now_unix_s,
@@ -156,16 +161,17 @@ impl RevocationSet {
 
     /// Returns the monotonic high-water timestamp (seconds) observed by this replay cache.
     pub fn high_water_unix_s(&self) -> u64 {
-        self.state
-            .lock()
-            .map_or(u64::MAX, |guard| guard.high_water_unix_s)
+        if self.state.is_poisoned() {
+            return u64::MAX;
+        }
+        self.high_water.load(Ordering::Acquire)
     }
 
     /// Fail-closed: returns `true` when the lock is poisoned so replayed tickets are never accepted.
     pub fn is_revoked(&self, ticket_id: &[u8; 16]) -> bool {
-        self.state.lock().map_or(true, |guard| {
-            guard.entries.iter().any(|(id, _)| id == ticket_id)
-        })
+        self.state
+            .lock()
+            .map_or(true, |guard| guard.entries.contains_key(ticket_id))
     }
 
     /// Explicitly revokes `ticket_id` until `exp_unix_s` (idempotent if already revoked).
@@ -175,7 +181,12 @@ impl RevocationSet {
         exp_unix_s: u64,
         now_unix_s: u64,
     ) -> Result<(), AuthError> {
-        match self.record_burn(ticket_id, exp_unix_s, now_unix_s, 0) {
+        match self.record_burn(
+            ticket_id,
+            exp_unix_s,
+            now_unix_s,
+            crate::auth::ticket::MAX_CLOCK_SKEW_S,
+        ) {
             Ok(()) | Err(AuthError::RevokedOrReplayed) => Ok(()),
             Err(err) => Err(err),
         }
@@ -193,10 +204,11 @@ impl RevocationSet {
         };
         guard.high_water_unix_s = guard.high_water_unix_s.max(now_unix_s);
         let eff_now = guard.high_water_unix_s;
+        self.high_water.store(eff_now, Ordering::Release);
         guard
             .entries
-            .retain(|&(_, exp)| exp.saturating_add(skew_s) > eff_now);
-        if guard.entries.iter().any(|(id, _)| *id == ticket_id) {
+            .retain(|_, &mut exp| exp.saturating_add(skew_s) > eff_now);
+        if guard.entries.contains_key(&ticket_id) {
             return Err(AuthError::RevokedOrReplayed);
         }
         if guard.entries.len() >= guard.capacity {
@@ -225,7 +237,7 @@ impl RevocationSet {
                 wal.wal_records += 1;
             }
         }
-        guard.entries.push((ticket_id, exp_unix_s));
+        guard.entries.insert(ticket_id, exp_unix_s);
         Ok(())
     }
 }
@@ -236,16 +248,20 @@ fn open_wal_rw(path: &Path) -> Result<File, AuthError> {
 }
 
 #[cfg(target_os = "macos")]
-type WalEntries = Vec<([u8; 16], u64)>;
+type WalEntries = HashMap<[u8; 16], u64>;
 
 #[cfg(target_os = "macos")]
-fn stream_wal_records(file: &File, now_s: u64) -> Result<(WalEntries, bool, usize), AuthError> {
+fn stream_wal_records(
+    file: &File,
+    now_s: u64,
+    capacity: usize,
+) -> Result<(WalEntries, bool, usize), AuthError> {
     if file.metadata()?.len() > MAX_WAL_FILE_BYTES {
         return Err(AuthError::RevocationFull);
     }
     let mut reader = BufReader::new(file);
     let mut saw_expired = false;
-    let mut entries = Vec::new();
+    let mut entries = HashMap::new();
     let mut rec = [0u8; 24];
     let max_records = (MAX_WAL_FILE_BYTES / 24) as usize;
     for records_read in 0..max_records {
@@ -274,10 +290,10 @@ fn stream_wal_records(file: &File, now_s: u64) -> Result<(WalEntries, bool, usiz
             saw_expired = true;
             continue;
         }
-        if entries.len() >= MAX_REVOCATIONS {
+        if entries.len() >= capacity {
             return Err(AuthError::RevocationFull);
         }
-        entries.push((id, exp));
+        entries.insert(id, exp);
     }
     Err(AuthError::RevocationFull)
 }

@@ -64,7 +64,7 @@ impl PeerLink {
     /// Connects to an `Invite` and waits until the initial session is established.
     pub async fn dial_invite(node: Arc<NetNode>, invite: &Invite) -> Result<Self, NetError> {
         let ticket = invite.ticket().to_vec();
-        Self::dial_with_refresh(node, invite.peer_addr().clone(), move || {
+        Self::dial_inner(node, invite.peer_addr().clone(), false, move || {
             let t = ticket.clone();
             async move { Ok(t) }
         })
@@ -75,6 +75,19 @@ impl PeerLink {
     pub async fn dial_with_refresh<F, Fut>(
         node: Arc<NetNode>,
         addr: PeerAddr,
+        refresh: F,
+    ) -> Result<Self, NetError>
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Vec<u8>, NetError>> + Send,
+    {
+        Self::dial_inner(node, addr, true, refresh).await
+    }
+
+    async fn dial_inner<F, Fut>(
+        node: Arc<NetNode>,
+        addr: PeerAddr,
+        can_refresh: bool,
         mut refresh: F,
     ) -> Result<Self, NetError>
     where
@@ -91,6 +104,8 @@ impl PeerLink {
 
         let task = tokio::spawn(async move {
             let mut attempt = 0u32;
+            let mut last_ticket: Option<Vec<u8>> = None;
+            let mut expired_once = false;
             loop {
                 if *shutdown_rx.borrow() {
                     break;
@@ -108,6 +123,11 @@ impl PeerLink {
                         return;
                     }
                 };
+                if can_refresh && expired_once && last_ticket.as_ref() == Some(&ticket) {
+                    let _ = state_tx.send(LinkState::Terminal(NetError::Auth(AuthError::Expired)));
+                    return;
+                }
+                last_ticket = Some(ticket.clone());
                 let res = tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => break,
@@ -115,6 +135,7 @@ impl PeerLink {
                 };
                 match res {
                     Ok(session) => {
+                        expired_once = false;
                         let session = Arc::new(session);
                         let connected_at = Instant::now();
                         let _ = session_tx.send(Some(Arc::clone(&session)));
@@ -132,13 +153,30 @@ impl PeerLink {
                         if connected_at.elapsed() >= HEALTHY_RESET {
                             attempt = 0;
                         }
-                        if reason == DisconnectReason::Expired {
-                            let _ = state_tx
-                                .send(LinkState::Terminal(NetError::Auth(AuthError::Expired)));
+                        if reason == DisconnectReason::Revoked {
+                            let _ = state_tx.send(LinkState::Terminal(NetError::Auth(
+                                AuthError::RevokedOrReplayed,
+                            )));
                             return;
+                        }
+                        if reason == DisconnectReason::Expired {
+                            if !can_refresh {
+                                let _ = state_tx
+                                    .send(LinkState::Terminal(NetError::Auth(AuthError::Expired)));
+                                return;
+                            }
+                            expired_once = true;
+                            continue;
                         }
                     }
                     Err(err) => {
+                        if matches!(err, NetError::Auth(AuthError::Expired))
+                            && can_refresh
+                            && !expired_once
+                        {
+                            expired_once = true;
+                            continue;
+                        }
                         if matches!(err, NetError::Auth(_) | NetError::Rejected(_))
                             || !matches!(
                                 err,
@@ -222,29 +260,45 @@ impl PeerLink {
         let queue = Arc::new(UniQueue::new(backpressure));
         let mut session_rx = self.session_rx.clone();
         let mut shutdown_rx = self.shutdown_tx.subscribe();
-        let q_clone = Arc::clone(&queue);
+        let q_weak = Arc::downgrade(&queue);
         tokio::spawn(async move {
             loop {
-                if *shutdown_rx.borrow() {
+                if *shutdown_rx.borrow() || q_weak.strong_count() == 0 {
                     break;
                 }
                 let sess_opt = session_rx.borrow_and_update().clone();
                 if let Some(sess) = sess_opt {
-                    q_clone.reset_seq_tracking();
+                    let Some(q) = q_weak.upgrade() else {
+                        break;
+                    };
+                    q.reset_seq_tracking();
+                    drop(q);
                     let mut rx = sess.open_uni_receiver(backpressure);
+                    let mut last_dropped = 0u64;
+                    let mut need_wait_change = false;
                     loop {
                         tokio::select! {
                             biased;
-                            _ = shutdown_rx.changed() => {
-                                q_clone.close();
-                                return;
-                            }
+                            _ = shutdown_rx.changed() => return,
                             _ = session_rx.changed() => break,
                             maybe_frame = rx.recv() => {
-                                let Some(frame) = maybe_frame else { break; };
-                                let _ = q_clone.push(frame);
+                                let cur_dropped = rx.dropped_count();
+                                let delta = cur_dropped.saturating_sub(last_dropped);
+                                last_dropped = cur_dropped;
+                                let Some(q) = q_weak.upgrade() else { return; };
+                                if delta > 0 {
+                                    q.add_dropped(delta);
+                                }
+                                let Some(frame) = maybe_frame else {
+                                    need_wait_change = true;
+                                    break;
+                                };
+                                let _ = q.push(frame);
                             }
                         }
+                    }
+                    if !need_wait_change {
+                        continue;
                     }
                 }
                 tokio::select! {
@@ -255,7 +309,9 @@ impl PeerLink {
                     }
                 }
             }
-            q_clone.close();
+            if let Some(q) = q_weak.upgrade() {
+                q.close();
+            }
         });
         UniReceiver { queue }
     }

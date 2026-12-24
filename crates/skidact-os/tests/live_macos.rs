@@ -923,6 +923,23 @@ mod clipboard_e2e {
         assert!(!cb
             .restore_if_unchanged(&incomplete)
             .expect("incomplete restore returns false"));
+
+        // A7: CAS restore_if_change_count after intermediate write_text.
+        let c_orig = cb
+            .write_text("orig-live", ClipboardWriteOptions::default())
+            .expect("write orig-live");
+        let snap_orig = cb.snapshot(64 * 1024).expect("snap orig");
+        assert_eq!(snap_orig.change_count, c_orig);
+        let c_temp = cb
+            .write_text("temp-live", ClipboardWriteOptions::default())
+            .expect("write temp-live");
+        assert!(cb
+            .restore_if_change_count(&snap_orig, c_temp)
+            .expect("restore_if_change_count succeeds"));
+        assert_eq!(
+            cb.read_text().expect("restored").as_deref(),
+            Some("orig-live")
+        );
     }
 }
 

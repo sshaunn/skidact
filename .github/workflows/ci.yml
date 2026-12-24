@@ -6,22 +6,16 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Linux/Windows runners are paused; macOS is the active CI target.
-  fast-gate:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: make verify-fast
-
-  coverage-gate:
+  # Linux/Windows runners are paused; single macOS job runs verify (which includes verify-fast + coverage).
+  verify:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

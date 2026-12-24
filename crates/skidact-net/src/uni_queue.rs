@@ -65,6 +65,10 @@ impl UniQueue {
         self.dropped_count.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(crate) fn add_dropped(&self, n: u64) {
+        self.dropped_count.fetch_add(n, Ordering::Relaxed);
+    }
+
     pub(crate) fn is_drop_newest_full(&self) -> bool {
         matches!(self.backpressure, UniBackpressure::DropNewest { .. })
             && self

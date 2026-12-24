@@ -451,10 +451,18 @@ fn revocation_with_capacity_and_explicit_revoke() {
     // At capacity: third active revocation fails closed.
     assert_eq!(rev.revoke(id3, 1000, 900), Err(AuthError::RevocationFull));
 
-    // Advancing past expiration prunes old entries and frees capacity.
-    rev.revoke(id3, 1500, 1001).unwrap();
+    // Advancing past expiration + 30s clock skew prunes old entries and frees capacity.
+    rev.revoke(id3, 1500, 1031).unwrap();
     assert!(!rev.is_revoked(&id1));
     assert!(rev.is_revoked(&id3));
+
+    // Verify revoke() preserves burned entries still inside the 30s skew window.
+    let skew_id = [9u8; 16];
+    let other_id = [8u8; 16];
+    let rev_skew = RevocationSet::with_capacity(4);
+    rev_skew.revoke(skew_id, 1000, 1000).unwrap();
+    rev_skew.revoke(other_id, 1500, 1020).unwrap();
+    assert!(rev_skew.is_revoked(&skew_id));
 
     // Verify a ticket signed for an explicit revoked id is rejected.
     let issuer = NodeKeypair::generate();
@@ -508,4 +516,25 @@ fn revocation_wal_capacity_enforced_and_persists() {
         RevocationSet::with_wal_capacity(&wal_path, 1).unwrap_err(),
         AuthError::RevocationFull
     );
+
+    // Regression (A3): reloading a WAL with > 4096 live entries under capacity=5000 must succeed.
+    let wal_big = tmp.path().join("big_5000.wal");
+    {
+        let mut buf = Vec::with_capacity(4100 * 24);
+        for i in 0..4100u64 {
+            let mut rec = [0u8; 24];
+            rec[..8].copy_from_slice(&(i + 1).to_le_bytes());
+            rec[16..24].copy_from_slice(&(now + 600).to_le_bytes());
+            buf.extend_from_slice(&rec);
+        }
+        write_secret_file(&wal_big, &buf).unwrap();
+    }
+    let big_rev = RevocationSet::with_wal_capacity(&wal_big, 5000).unwrap();
+    let mut probe = [0u8; 16];
+    probe[..8].copy_from_slice(&4100u64.to_le_bytes());
+    assert!(big_rev.is_revoked(&probe));
+    big_rev.revoke([0xAAu8; 16], now + 600, now).unwrap();
+    drop(big_rev);
+    let big_reloaded = RevocationSet::with_wal_capacity(&wal_big, 5000).unwrap();
+    assert!(big_reloaded.is_revoked(&[0xAAu8; 16]));
 }
