@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use iroh::endpoint::Connection;
 use skidact_core::auth::{NodeId, RevocationSet};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
@@ -12,10 +14,14 @@ struct AccessState {
     issuers: Vec<[u8; 32]>,
 }
 
-/// Thread-safe dynamic peer allowlist and ticket issuer registry for `NetNode`.
+type ActiveConnMap = Arc<Mutex<HashMap<NodeId, Vec<(u64, Connection)>>>>;
+
+/// Thread-safe dynamic peer allowlist, issuer registry, and active connection tracker for `NetNode`.
 #[derive(Debug, Clone)]
 pub(crate) struct AccessPolicy {
     inner: Arc<RwLock<AccessState>>,
+    active_conns: ActiveConnMap,
+    next_conn_id: Arc<AtomicU64>,
 }
 
 impl AccessPolicy {
@@ -25,6 +31,8 @@ impl AccessPolicy {
                 allow_peers: cfg.allow_peers.clone(),
                 issuers: cfg.effective_issuers(),
             })),
+            active_conns: Arc::new(Mutex::new(HashMap::new())),
+            next_conn_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -48,9 +56,64 @@ impl AccessPolicy {
         }
     }
 
-    pub(crate) fn revoke_peer(&self, peer_id: &NodeId) {
+    pub(crate) fn revoke_peer_and_close(&self, peer_id: &NodeId) {
         if let Ok(mut g) = self.inner.write() {
             g.allow_peers.retain(|id| id != peer_id);
+        }
+        let conns = self
+            .active_conns
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(peer_id));
+        if let Some(list) = conns {
+            for (_, conn) in list {
+                conn.close(403u32.into(), b"revoked");
+            }
+        }
+    }
+
+    pub(crate) fn register_conn(&self, peer_id: NodeId, conn: Connection) -> u64 {
+        let id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut g) = self.active_conns.lock() {
+            g.entry(peer_id).or_default().push((id, conn));
+        }
+        id
+    }
+
+    pub(crate) fn unregister_conn(&self, peer_id: &NodeId, conn_id: u64) {
+        if conn_id == 0 {
+            return;
+        }
+        if let Ok(mut g) = self.active_conns.lock() {
+            if let Some(list) = g.get_mut(peer_id) {
+                list.retain(|(id, _)| *id != conn_id);
+                if list.is_empty() {
+                    g.remove(peer_id);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn has_active_conn(&self, peer_id: &NodeId) -> bool {
+        self.active_conns
+            .lock()
+            .is_ok_and(|g| g.get(peer_id).is_some_and(|v| !v.is_empty()))
+    }
+
+    pub(crate) fn evict_oldest_conn(&self, peer_id: &NodeId) -> bool {
+        let evicted = self.active_conns.lock().ok().and_then(|mut g| {
+            let list = g.get_mut(peer_id)?;
+            if list.is_empty() {
+                None
+            } else {
+                Some(list.remove(0).1)
+            }
+        });
+        if let Some(conn) = evicted {
+            conn.close(409u32.into(), b"replaced");
+            true
+        } else {
+            false
         }
     }
 
@@ -72,10 +135,23 @@ impl AccessPolicy {
 pub(crate) struct PeerSlotGuard {
     peer_id: NodeId,
     counts: Arc<Mutex<HashMap<NodeId, usize>>>,
+    access: Option<AccessPolicy>,
+    conn_id: u64,
+}
+
+impl PeerSlotGuard {
+    pub(crate) fn attach_conn(&mut self, access: AccessPolicy, conn: Connection) {
+        let id = access.register_conn(self.peer_id, conn);
+        self.access = Some(access);
+        self.conn_id = id;
+    }
 }
 
 impl Drop for PeerSlotGuard {
     fn drop(&mut self) {
+        if let Some(ref access) = self.access {
+            access.unregister_conn(&self.peer_id, self.conn_id);
+        }
         if let Ok(mut g) = self.counts.lock() {
             if let Some(c) = g.get_mut(&self.peer_id) {
                 *c = c.saturating_sub(1);
@@ -107,6 +183,8 @@ pub(crate) fn acquire_peer_guards(
     let slot = PeerSlotGuard {
         peer_id,
         counts: Arc::clone(peer_counts),
+        access: None,
+        conn_id: 0,
     };
     Ok((slot, permit))
 }
@@ -119,4 +197,59 @@ pub(crate) struct AcceptorCtx {
     pub(crate) peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
     pub(crate) cfg: NetConfig,
     pub(crate) accept_tx: mpsc::Sender<Result<PeerSession, NetError>>,
+}
+
+pub(crate) async fn accept_replacing_oldest(
+    ctx: AcceptorCtx,
+    peer_id: NodeId,
+    conn: Connection,
+    issuers: &[[u8; 32]],
+) {
+    // SECURITY: authenticate incoming peer BEFORE evicting any existing session.
+    let vt = match crate::handshake::host_handshake(
+        &conn,
+        issuers,
+        peer_id,
+        &ctx.revocations,
+        ctx.cfg.io_timeout,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            conn.close(401u32.into(), b"unauthorized");
+            let _ = ctx.accept_tx.send(Err(e)).await;
+            return;
+        }
+    };
+    ctx.access.evict_oldest_conn(&peer_id);
+    let wait_cap = ctx.cfg.io_timeout.min(std::time::Duration::from_secs(2));
+    let deadline = tokio::time::Instant::now() + wait_cap;
+    loop {
+        if let Ok((mut slot, permit)) = acquire_peer_guards(
+            &ctx.peer_sem,
+            &ctx.peer_counts,
+            ctx.cfg.max_per_peer,
+            peer_id,
+        ) {
+            slot.attach_conn(ctx.access.clone(), conn.clone());
+            let sess = PeerSession::start_host_verified(
+                ctx.revocations,
+                ctx.cfg,
+                peer_id,
+                vt,
+                conn,
+                permit,
+                slot,
+            );
+            let _ = ctx.accept_tx.send(Ok(sess)).await;
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            conn.close(503u32.into(), b"capacity");
+            let _ = ctx.accept_tx.send(Err(NetError::CapacityExceeded)).await;
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
 }

@@ -9,7 +9,9 @@ use cidre::ax;
 use crate::ax::macos_actions::handle_perform;
 use crate::ax::macos_walk::{handle_snapshot, handle_snapshot_subtree, WorkerState};
 use crate::ax::macos_win::cg_list_windows;
-use crate::ax::{AxAction, AxBounds, AxFilter, AxSnapshot, BackgroundAx, WindowId, WindowInfo};
+use crate::ax::{
+    AxAction, AxBounds, AxConfig, AxFilter, AxSnapshot, BackgroundAx, WindowId, WindowInfo,
+};
 use crate::error::OsError;
 
 const WORKER_QUEUE_CAP: usize = 32;
@@ -54,10 +56,15 @@ impl fmt::Debug for NativeAx {
 
 impl NativeAx {
     pub fn new() -> Result<Self, OsError> {
+        Self::with_config(AxConfig::default())
+    }
+
+    pub fn with_config(cfg: AxConfig) -> Result<Self, OsError> {
+        let cfg = cfg.clamp();
         let (tx, rx) = mpsc::sync_channel::<AxCmd>(WORKER_QUEUE_CAP);
         let worker = std::thread::Builder::new()
             .name("skidact-ax-worker".to_string())
-            .spawn(move || worker_loop(rx))
+            .spawn(move || worker_loop(rx, cfg))
             .map_err(|e| OsError::ActionFailed(format!("spawn ax worker: {e}")))?;
         Ok(Self {
             tx: Mutex::new(Some(tx)),
@@ -168,9 +175,10 @@ impl BackgroundAx for NativeAx {
     }
 }
 
-fn worker_loop(rx: mpsc::Receiver<AxCmd>) {
+fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig) {
     let mut state = WorkerState {
         epoch: 0,
+        config,
         windows: VecDeque::new(),
     };
     while let Ok(cmd) = rx.recv() {

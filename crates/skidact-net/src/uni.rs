@@ -12,11 +12,11 @@ use tokio::time::timeout;
 
 use crate::codec::now_unix_s;
 use crate::config::{MAX_ALLOWED_UNI_BYTES, MAX_CONCURRENT_STREAMS};
-use crate::rpc::{PeerSession, SessionState, UNI_PRIORITY, UNI_SEND_BYTES_BUDGET};
+use crate::rpc::{PeerSession, SessionState, UNI_PRIORITY};
 use crate::uni_codec::{
     read_uni_header, read_uni_payload, write_uni_frame, UniHeaderError, UniWriteError,
 };
-use crate::uni_queue::UniQueue;
+use crate::uni_demux::UniDemux;
 
 pub use crate::uni_queue::{UniBackpressure, UniFrame, UniReceiver};
 
@@ -52,6 +52,8 @@ pub struct TransportStats {
     pub bandwidth_estimate: Option<u64>,
     pub lost_packets: u64,
     pub sent_packets: u64,
+    pub path_id: u64,
+    pub current_mtu: u16,
 }
 
 struct ResetOnDrop(Option<SendStream>);
@@ -80,7 +82,7 @@ fn validate_send_args(st: &SessionState, topic: &str, payload: &[u8]) -> Result<
     if st.closed_rx.borrow().is_some() {
         return Err(UniSendError::Closed);
     }
-    let budget = payload.len().clamp(1, UNI_SEND_BYTES_BUDGET);
+    let budget = payload.len().clamp(1, st.uni_send_bytes_budget);
     Ok(u32::try_from(budget).unwrap_or(u32::MAX))
 }
 
@@ -153,15 +155,16 @@ impl PeerSession {
         let st = Arc::clone(&self.state);
         let mut closed_rx = st.closed_rx.clone();
         let (sp, bp) = timeout(st.cfg.stream_timeout, async {
-            let sp = tokio::select! {
-                biased;
-                _ = closed_rx.changed() => return Err(UniSendError::Closed),
-                r = Arc::clone(&st.uni_send_sem).acquire_owned() => r.map_err(|_| UniSendError::Closed)?,
-            };
+            // Acquire byte budget BEFORE stream slot so large frames cannot starve small high-priority frames.
             let bp = tokio::select! {
                 biased;
                 _ = closed_rx.changed() => return Err(UniSendError::Closed),
                 r = Arc::clone(&st.uni_send_bytes_sem).acquire_many_owned(budget) => r.map_err(|_| UniSendError::Closed)?,
+            };
+            let sp = tokio::select! {
+                biased;
+                _ = closed_rx.changed() => return Err(UniSendError::Closed),
+                r = Arc::clone(&st.uni_send_sem).acquire_owned() => r.map_err(|_| UniSendError::Closed)?,
             };
             Ok((sp, bp))
         })
@@ -173,13 +176,23 @@ impl PeerSession {
 
     /// Non-blocking unidirectional frame send; returns `Saturated` immediately if budget is full.
     pub fn try_send_uni(&self, topic: &str, payload: Vec<u8>) -> Result<(), UniSendError> {
+        self.try_send_uni_with_priority(topic, payload, UNI_PRIORITY)
+    }
+
+    /// Non-blocking unidirectional frame send with an explicit QUIC stream priority.
+    pub fn try_send_uni_with_priority(
+        &self,
+        topic: &str,
+        payload: Vec<u8>,
+        priority: i32,
+    ) -> Result<(), UniSendError> {
         let budget = validate_send_args(&self.state, topic, &payload)?;
-        let sp = match Arc::clone(&self.state.uni_send_sem).try_acquire_owned() {
+        let bp = match Arc::clone(&self.state.uni_send_bytes_sem).try_acquire_many_owned(budget) {
             Ok(p) => p,
             Err(TryAcquireError::NoPermits) => return Err(UniSendError::Saturated),
             Err(TryAcquireError::Closed) => return Err(UniSendError::Closed),
         };
-        let bp = match Arc::clone(&self.state.uni_send_bytes_sem).try_acquire_many_owned(budget) {
+        let sp = match Arc::clone(&self.state.uni_send_sem).try_acquire_owned() {
             Ok(p) => p,
             Err(TryAcquireError::NoPermits) => return Err(UniSendError::Saturated),
             Err(TryAcquireError::Closed) => return Err(UniSendError::Closed),
@@ -188,8 +201,7 @@ impl PeerSession {
         let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
         let topic_owned = topic.to_owned();
         tokio::spawn(async move {
-            let _ =
-                send_uni_with_permits(st, &topic_owned, seq, &payload, UNI_PRIORITY, sp, bp).await;
+            let _ = send_uni_with_permits(st, &topic_owned, seq, &payload, priority, sp, bp).await;
         });
         Ok(())
     }
@@ -211,18 +223,16 @@ impl PeerSession {
         backpressure: UniBackpressure,
         allowed_topics: Option<HashSet<String>>,
     ) -> UniReceiver {
-        let queue = Arc::new(UniQueue::new(backpressure));
-        let task = tokio::spawn(accept_uni_loop(
-            Arc::clone(&self.state),
-            Arc::clone(&queue),
-            allowed_topics,
-        ));
+        let rx = self.state.uni_demux.subscribe(backpressure, allowed_topics);
         if let Ok(mut guard) = self.uni_task.lock() {
-            if let Some(old) = guard.replace(task) {
-                old.abort();
+            let needs_spawn = guard
+                .as_ref()
+                .is_none_or(tokio::task::JoinHandle::is_finished);
+            if needs_spawn {
+                *guard = Some(tokio::spawn(accept_uni_loop(Arc::clone(&self.state))));
             }
         }
-        UniReceiver { queue }
+        rx
     }
 
     pub fn path_rtt(&self) -> Option<Duration> {
@@ -241,6 +251,7 @@ impl PeerSession {
             .find(|p| p.is_selected())
             .or_else(|| paths.iter().next())?;
         let ps = p.stats();
+        let path_id = p.id().to_string().parse::<u64>().unwrap_or(0);
         Some(TransportStats {
             rtt: ps.rtt,
             is_relay: p.is_relay(),
@@ -251,24 +262,22 @@ impl PeerSession {
             bandwidth_estimate: ps.bandwidth_estimate,
             lost_packets: ps.lost_packets,
             sent_packets: ps.sent_packets,
+            path_id,
+            current_mtu: ps.current_mtu,
         })
     }
 }
 
-struct CloseOnDrop(Arc<UniQueue>);
+struct CloseOnDrop(Arc<UniDemux>);
 
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
-        self.0.close();
+        self.0.close_all();
     }
 }
 
-async fn accept_uni_loop(
-    st: Arc<SessionState>,
-    queue: Arc<UniQueue>,
-    allowed: Option<HashSet<String>>,
-) {
-    let _close_guard = CloseOnDrop(Arc::clone(&queue));
+async fn accept_uni_loop(st: Arc<SessionState>) {
+    let _close_guard = CloseOnDrop(Arc::clone(&st.uni_demux));
     let max_streams = st.cfg.max_uni_streams.clamp(1, MAX_CONCURRENT_STREAMS) as usize;
     let stream_sem = Arc::new(Semaphore::new(max_streams));
     let mut handlers: JoinSet<()> = JoinSet::new();
@@ -285,22 +294,19 @@ async fn accept_uni_loop(
                 let Ok(mut recv) = res else { break; };
                 let Ok(permit) = Arc::clone(&stream_sem).try_acquire_owned() else {
                     let _ = recv.stop(429u32.into());
-                    queue.inc_dropped();
                     continue;
                 };
-                handlers.spawn(handle_uni_stream(Arc::clone(&st), Arc::clone(&queue), allowed.clone(), recv, permit));
+                handlers.spawn(handle_uni_stream(Arc::clone(&st), recv, permit));
             }
         }
     }
     handlers.abort_all();
     while handlers.join_next().await.is_some() {}
-    queue.close();
+    st.uni_demux.close_all();
 }
 
 async fn handle_uni_stream(
     st: Arc<SessionState>,
-    queue: Arc<UniQueue>,
-    allowed: Option<HashSet<String>>,
     mut recv: RecvStream,
     _permit: OwnedSemaphorePermit,
 ) {
@@ -325,16 +331,13 @@ async fn handle_uni_stream(
                 return;
             }
         }
-        if allowed
-            .as_ref()
-            .is_some_and(|set| !set.contains(&hdr.topic))
-        {
+        if !st.uni_demux.has_interest(&hdr.topic) {
             let _ = recv.stop(403u32.into());
             return;
         }
-        if queue.is_drop_newest_full() {
+        if st.uni_demux.all_drop_newest_full(&hdr.topic) {
             let _ = recv.stop(429u32.into());
-            queue.inc_dropped();
+            st.uni_demux.inc_dropped_for(&hdr.topic);
             return;
         }
         let Ok(payload) = read_uni_payload(&mut recv, hdr.payload_len).await else {
@@ -347,7 +350,7 @@ async fn handle_uni_stream(
             seq: hdr.seq,
             payload,
         };
-        if !queue.push(frame) {
+        if !st.uni_demux.dispatch(frame) {
             let _ = recv.stop(429u32.into());
         }
     })

@@ -53,6 +53,26 @@ impl MockClipboard {
     }
 }
 
+fn append_mock_sensitivity(entries: &mut Vec<ClipboardEntry>, sensitivity: ClipboardSensitivity) {
+    match sensitivity {
+        ClipboardSensitivity::Normal => {}
+        ClipboardSensitivity::Transient => entries.push(ClipboardEntry {
+            uti: TRANSIENT_UTI.to_string(),
+            data: Vec::new(),
+        }),
+        ClipboardSensitivity::Concealed => {
+            entries.push(ClipboardEntry {
+                uti: CONCEALED_UTI.to_string(),
+                data: Vec::new(),
+            });
+            entries.push(ClipboardEntry {
+                uti: TRANSIENT_UTI.to_string(),
+                data: Vec::new(),
+            });
+        }
+    }
+}
+
 impl Clipboard for MockClipboard {
     fn change_count(&self) -> Result<i64, OsError> {
         self.state
@@ -61,29 +81,56 @@ impl Clipboard for MockClipboard {
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))
     }
 
-    fn read_text(&self) -> Result<Option<String>, OsError> {
+    fn available_utis(&self) -> Result<(i64, Vec<String>), OsError> {
         let g = self
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
-        Ok(g.entries
+        Ok((
+            g.change_count,
+            g.entries.iter().map(|e| e.uti.clone()).collect(),
+        ))
+    }
+
+    fn read_text(&self) -> Result<Option<String>, OsError> {
+        Ok(self.read_text_with_count()?.1)
+    }
+
+    fn read_text_with_count(&self) -> Result<(i64, Option<String>), OsError> {
+        let g = self
+            .state
+            .lock()
+            .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
+        let text = g
+            .entries
             .iter()
             .find(|e| e.uti == UTF8_TEXT_UTI)
-            .and_then(|e| String::from_utf8(e.data.clone()).ok()))
+            .and_then(|e| String::from_utf8(e.data.clone()).ok());
+        Ok((g.change_count, text))
     }
 
     fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
+        Ok(self.read_uti_with_count(uti)?.1)
+    }
+
+    fn read_uti_with_count(&self, uti: &str) -> Result<(i64, Option<Vec<u8>>), OsError> {
         let g = self
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
-        Ok(g.entries
+        let data = g
+            .entries
             .iter()
             .find(|e| e.uti == uti)
-            .map(|e| e.data.clone()))
+            .map(|e| e.data.clone());
+        Ok((g.change_count, data))
     }
 
-    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<i64, OsError> {
+    fn write_entries_with_options(
+        &self,
+        entries: &[ClipboardEntry],
+        options: ClipboardWriteOptions,
+    ) -> Result<i64, OsError> {
         let total: usize = entries.iter().map(|e| e.data.len()).sum();
         if total > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
             return Err(OsError::InvalidInput("clipboard entries exceed max".into()));
@@ -94,6 +141,7 @@ impl Clipboard for MockClipboard {
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
         g.change_count = g.change_count.saturating_add(1);
         g.entries = entries.to_vec();
+        append_mock_sensitivity(&mut g.entries, options.sensitivity);
         g.has_promise = false;
         Ok(g.change_count)
     }
@@ -117,23 +165,7 @@ impl Clipboard for MockClipboard {
             uti: UTF8_TEXT_UTI.to_string(),
             data: text.as_bytes().to_vec(),
         });
-        match options.sensitivity {
-            ClipboardSensitivity::Normal => {}
-            ClipboardSensitivity::Transient => g.entries.push(ClipboardEntry {
-                uti: TRANSIENT_UTI.to_string(),
-                data: Vec::new(),
-            }),
-            ClipboardSensitivity::Concealed => {
-                g.entries.push(ClipboardEntry {
-                    uti: CONCEALED_UTI.to_string(),
-                    data: Vec::new(),
-                });
-                g.entries.push(ClipboardEntry {
-                    uti: TRANSIENT_UTI.to_string(),
-                    data: Vec::new(),
-                });
-            }
-        }
+        append_mock_sensitivity(&mut g.entries, options.sensitivity);
         Ok(g.change_count)
     }
 

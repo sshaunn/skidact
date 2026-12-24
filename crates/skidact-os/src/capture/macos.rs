@@ -278,6 +278,10 @@ impl ScreenCapture for NativeScreenCapture {
         cg::screen_capture_access::preflight()
     }
 
+    fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
+        crate::capture::macos_display::fast_active_displays()
+    }
+
     fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
         if !self.is_permitted() {
             return Err(OsError::PermissionDenied(PermissionKind::ScreenCapture));

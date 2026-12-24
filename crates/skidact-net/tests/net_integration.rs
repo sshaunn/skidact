@@ -1320,6 +1320,7 @@ async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
+                .with_max_per_peer(4)
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -1561,6 +1562,7 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
+                .with_max_per_peer(4)
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -1742,6 +1744,239 @@ async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
     drop(rx);
     hsess.shutdown().await;
     drop(csess);
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
+    use skidact_net::{CongestionControl, PeerAddr};
+
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_congestion_control(CongestionControl::Bbr)
+                .with_datagram_send_buffer_bytes(Some(256 * 1024))
+                .with_stream_receive_window_bytes(Some(512 * 1024))
+                .with_uni_send_bytes_budget(Some(2 * 1024 * 1024))
+                .with_max_uni_streams(8)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_congestion_control(CongestionControl::Bbr)
+                .with_max_uni_streams(8)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+
+    // PeerAddr encode/decode roundtrip + NetNode::peer_addr().
+    let host_addr = host.peer_addr();
+    let encoded_addr = host_addr.encode().unwrap();
+    let decoded_addr = PeerAddr::decode(&encoded_addr).unwrap();
+    assert_eq!(decoded_addr.node_id(), host_kp.id());
+
+    let inv = Invite::decode(
+        &host
+            .mint_invite(
+                &host_kp,
+                client_kp.id(),
+                60,
+                vec!["v.frame".into(), "a.audio".into()],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    let h_acc = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    let link = PeerLink::dial_with_addr_refresh(Arc::clone(&client), move || {
+        let addr = decoded_addr.clone();
+        let t = inv.ticket().to_vec();
+        async move { Ok((addr, t)) }
+    })
+    .await
+    .unwrap();
+    let hsess = h_acc.await.unwrap();
+
+    assert!(hsess.ticket_id().is_some());
+    assert!(hsess.expires_at_unix_s().is_some());
+    assert!(hsess.can_pub("a.audio"));
+    assert!(!hsess.can_pub("other.topic"));
+
+    // Per-topic independent demuxing for uni-streams: burst on v.frame must NOT evict a.audio.
+    let mut rx_video = hsess.open_uni_receiver_filtered(
+        UniBackpressure::DropOldest { capacity: 1 },
+        vec!["v.frame".into()],
+    );
+    let mut rx_audio = hsess.open_uni_receiver_filtered(
+        UniBackpressure::DropNewest { capacity: 8 },
+        vec!["a.audio".into()],
+    );
+
+    link.send_uni_with_priority("a.audio", b"aud-1".to_vec(), 10)
+        .await
+        .unwrap();
+    for i in 0..4u8 {
+        link.try_send_uni_with_priority("v.frame", vec![i; 64], -10)
+            .unwrap();
+    }
+    let a1 = tokio::time::timeout(Duration::from_secs(2), rx_audio.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(a1.payload, b"aud-1");
+    assert_eq!(rx_audio.dropped_count(), 0);
+    let _ = rx_video.try_recv();
+
+    // Per-topic independent demuxing for datagrams + try_recv + max_datagram_payload_size.
+    let mut drx_a = hsess.open_datagram_receiver(4, Some(vec!["a.audio".into()]));
+    let mut drx_v = hsess.open_datagram_receiver(1, Some(vec!["v.frame".into()]));
+    let max_p = link.max_datagram_payload_size("a.audio").unwrap();
+    assert!(max_p > 0 && max_p < link.max_datagram_size().unwrap());
+    link.send_datagram("a.audio", b"dgram-aud").unwrap();
+    for i in 0..3u8 {
+        link.send_datagram("v.frame", &[i]).unwrap();
+    }
+    let d1 = tokio::time::timeout(Duration::from_secs(2), drx_a.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(d1.payload, b"dgram-aud");
+    let _ = drx_v.try_recv();
+
+    // BBR populates bandwidth_estimate + current_mtu > 0.
+    let stats = link.transport_stats().unwrap();
+    assert!(stats.bandwidth_estimate.is_some());
+    assert!(stats.current_mtu > 0);
+
+    // Active revoke_peer immediately closes live session (host sees Closed, client sees Terminal RevokedOrReplayed).
+    host.revoke_peer(&client_kp.id());
+    assert_eq!(hsess.wait_closed().await, DisconnectReason::Closed);
+    let mut link_state_rx = link.watch_state();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(
+            &*link_state_rx.borrow(),
+            skidact_net::LinkState::Terminal(NetError::Auth(_))
+        ) {
+            link_state_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    link.shutdown().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_per_peer(1)
+                .with_replace_oldest_on_peer_limit(true)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_max_per_peer(4)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    let acc1 = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    let csess1 = client.connect_invite(&inv).await.unwrap();
+    let hsess1 = acc1.await.unwrap();
+
+    // Unauthenticated reconnect with bad issuer must NOT evict live hsess1.
+    let bad_kp = NodeKeypair::generate();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let bad_tik = skidact_core::auth::UnverifiedTicket::issue(
+        &bad_kp,
+        client_kp.id().0,
+        skidact_core::auth::random_ticket_id(),
+        now.saturating_sub(1),
+        now + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    assert!(client.connect_peer(inv.peer_addr(), bad_tik).await.is_err());
+    assert!(host.accept_peer().await.is_err());
+
+    // Authenticated reconnect with valid ticket evicts ghost hsess1 and succeeds without 503.
+    let acc2 = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move {
+            let s = h.accept_peer().await.unwrap();
+            s.serve(|_id, _svc, body| async move { Ok(body) });
+            s
+        }
+    });
+    let mut csess2 = client.connect_invite(&inv).await.unwrap();
+    let mut hsess2 = acc2.await.unwrap();
+    assert_eq!(
+        csess2.call("mcp", b"fresh".to_vec()).await.unwrap(),
+        b"fresh"
+    );
+    assert_eq!(hsess1.wait_closed().await, DisconnectReason::Closed);
+
+    drop(csess1);
+    csess2.shutdown().await;
+    hsess2.shutdown().await;
     if let Ok(c) = Arc::try_unwrap(client) {
         c.close().await;
     }

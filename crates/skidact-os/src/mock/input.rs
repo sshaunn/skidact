@@ -12,6 +12,10 @@ pub enum RecordedInputEvent {
         x: f64,
         y: f64,
     },
+    MouseMoveRelative {
+        dx: i32,
+        dy: i32,
+    },
     MouseDown {
         button: MouseButton,
         x: f64,
@@ -109,6 +113,10 @@ impl ForegroundInputBackend for MockInputBackend {
 
     fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
         self.push(RecordedInputEvent::MouseMove { x, y })
+    }
+
+    fn mouse_move_relative(&self, dx: i32, dy: i32) -> Result<(), OsError> {
+        self.push(RecordedInputEvent::MouseMoveRelative { dx, dy })
     }
 
     fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {

@@ -19,6 +19,32 @@ pub use sanitize::sanitize_text;
 pub const MAX_HANDLES: usize = 512;
 pub const MAX_HANDLES_PER_WINDOW: usize = 256;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxConfig {
+    pub max_handles: usize,
+    pub max_handles_per_window: usize,
+}
+
+impl Default for AxConfig {
+    fn default() -> Self {
+        Self {
+            max_handles: MAX_HANDLES,
+            max_handles_per_window: MAX_HANDLES_PER_WINDOW,
+        }
+    }
+}
+
+impl AxConfig {
+    pub fn clamp(self) -> Self {
+        let max_handles = self.max_handles.clamp(16, 4096);
+        let max_handles_per_window = self.max_handles_per_window.clamp(16, max_handles);
+        Self {
+            max_handles,
+            max_handles_per_window,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WindowId {
     pub pid: i32,
@@ -66,6 +92,15 @@ impl AxBounds {
             max_text_bytes: self.max_text_bytes.clamp(16, 4096),
         }
     }
+
+    pub fn clamp_with_config(self, cfg: AxConfig) -> Self {
+        let cfg = cfg.clamp();
+        Self {
+            max_depth: self.max_depth.clamp(1, 32),
+            max_nodes: self.max_nodes.clamp(1, cfg.max_handles_per_window),
+            max_text_bytes: self.max_text_bytes.clamp(16, 4096),
+        }
+    }
 }
 
 #[non_exhaustive]
@@ -105,6 +140,14 @@ pub struct AxNode {
     pub enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub selected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub placeholder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub help: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub focused: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub actions: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -120,11 +163,16 @@ pub struct AxSnapshot {
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AxAction {
     Press,
     SetValue(String),
     SetBool(bool),
+    SetInt(i64),
+    SetFloat(f64),
+    Custom(String),
+    SetPosition { x: f64, y: f64 },
+    SetSize { width: f64, height: f64 },
     Increment,
     Decrement,
     Confirm,

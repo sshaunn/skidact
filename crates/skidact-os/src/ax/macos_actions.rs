@@ -1,7 +1,7 @@
-use cidre::{ax, cf};
+use cidre::{ax, cf, cg};
 
 use crate::ax::macos_walk::WorkerState;
-use crate::ax::macos_win::{read_label, read_role};
+use crate::ax::macos_win::{read_label, read_role, read_str_attr};
 use crate::ax::AxAction;
 use crate::error::OsError;
 
@@ -20,7 +20,12 @@ pub(crate) fn handle_perform(
         return Err(OsError::StaleHandle);
     }
     if read_label(&elem) != ent.expected_raw_title {
-        return Err(OsError::StaleHandle);
+        let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
+        let cur_id = read_str_attr(&elem, id_attr);
+        match (&ent.expected_identifier, &cur_id) {
+            (Some(exp), Some(cur)) if exp == cur => {}
+            _ => return Err(OsError::StaleHandle),
+        }
     }
     match action {
         AxAction::Press => elem
@@ -61,6 +66,53 @@ pub(crate) fn handle_perform(
                 cf::Boolean::value_false()
             };
             elem.set_attr(ax::attr::value(), cf_bool)
+                .map_err(|e| OsError::ActionFailed(format!("{e:?}")))
+        }
+        AxAction::SetInt(n) => {
+            let cf_num = cf::Number::from_i64(n);
+            elem.set_attr(ax::attr::value(), &cf_num)
+                .map_err(|e| OsError::ActionFailed(format!("{e:?}")))
+        }
+        AxAction::SetFloat(f) => {
+            if !f.is_finite() {
+                return Err(OsError::InvalidInput(
+                    "SetFloat requires a finite number".into(),
+                ));
+            }
+            let cf_num = cf::Number::from_f64(f);
+            elem.set_attr(ax::attr::value(), &cf_num)
+                .map_err(|e| OsError::ActionFailed(format!("{e:?}")))
+        }
+        AxAction::Custom(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(concat!("ax", "raise")) {
+                return Err(OsError::InvalidInput(
+                    "invalid or disallowed custom AX action".into(),
+                ));
+            }
+            let cf_name = cf::String::from_str(trimmed);
+            let act = ax::Action::with_string(&cf_name);
+            elem.perform_action(act)
+                .map_err(|e| OsError::ActionFailed(format!("{e:?}")))
+        }
+        AxAction::SetPosition { x, y } => {
+            if !x.is_finite() || !y.is_finite() {
+                return Err(OsError::InvalidInput(
+                    "SetPosition requires finite coordinates".into(),
+                ));
+            }
+            let val = ax::Value::with_cg_point(&cg::Point::new(x, y));
+            elem.set_attr(ax::attr::pos(), &val)
+                .map_err(|e| OsError::ActionFailed(format!("{e:?}")))
+        }
+        AxAction::SetSize { width, height } => {
+            if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 {
+                return Err(OsError::InvalidInput(
+                    "SetSize requires finite non-negative dimensions".into(),
+                ));
+            }
+            let val = ax::Value::with_cg_size(&cg::Size::new(width, height));
+            elem.set_attr(ax::attr::size(), &val)
                 .map_err(|e| OsError::ActionFailed(format!("{e:?}")))
         }
     }

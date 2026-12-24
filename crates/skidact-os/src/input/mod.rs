@@ -2,144 +2,29 @@
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_keys;
+mod types;
 
 use std::collections::HashMap;
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
 use skidact_core::clock::MonoClock;
 
 use crate::error::{OsError, PermissionKind};
 
 #[cfg(target_os = "macos")]
 pub use macos::MacOsInputBackend;
+pub use types::{ForegroundFocusConsent, KeyCode, MouseButton, ScrollUnit};
 
 pub const DEFAULT_STUCK_KEY_TIMEOUT_MS: u64 = 3_000;
 pub const MIN_STUCK_KEY_TIMEOUT_MS: u64 = 100;
 pub const MAX_STUCK_KEY_TIMEOUT_MS: u64 = 60_000;
-
-/// Explicit opt-in token acknowledging that foreground input steals OS focus.
-#[derive(Debug)]
-pub struct ForegroundFocusConsent(());
-
-impl ForegroundFocusConsent {
-    pub fn acknowledge_focus_steal() -> Self {
-        Self(())
-    }
-}
-
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum KeyCode {
-    A,
-    B,
-    C,
-    D,
-    E,
-    F,
-    G,
-    H,
-    I,
-    J,
-    K,
-    L,
-    M,
-    N,
-    O,
-    P,
-    Q,
-    R,
-    S,
-    T,
-    U,
-    V,
-    W,
-    X,
-    Y,
-    Z,
-    Num0,
-    Num1,
-    Num2,
-    Num3,
-    Num4,
-    Num5,
-    Num6,
-    Num7,
-    Num8,
-    Num9,
-    Return,
-    Tab,
-    Space,
-    Escape,
-    Backspace,
-    Left,
-    Right,
-    Up,
-    Down,
-    Shift,
-    RightShift,
-    Control,
-    RightControl,
-    Alt,
-    RightAlt,
-    Meta,
-    RightMeta,
-    CapsLock,
-    ForwardDelete,
-    Home,
-    End,
-    PageUp,
-    PageDown,
-    F1,
-    F2,
-    F3,
-    F4,
-    F5,
-    F6,
-    F7,
-    F8,
-    F9,
-    F10,
-    F11,
-    F12,
-    Minus,
-    Equal,
-    LeftBracket,
-    RightBracket,
-    Backslash,
-    Semicolon,
-    Quote,
-    Comma,
-    Period,
-    Slash,
-    Grave,
-    Raw(u16),
-}
-
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum MouseButton {
-    Left,
-    Right,
-    Middle,
-    Back,
-    Forward,
-    Other(u32),
-}
-
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum ScrollUnit {
-    #[default]
-    Pixel,
-    Line,
-}
 
 pub trait ForegroundInputBackend: Send + Sync {
     fn is_permitted(&self) -> bool;
     fn key_down(&self, key: KeyCode) -> Result<(), OsError>;
     fn key_up(&self, key: KeyCode) -> Result<(), OsError>;
     fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError>;
+    fn mouse_move_relative(&self, dx: i32, dy: i32) -> Result<(), OsError>;
     fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError>;
     fn mouse_down_with_clicks(
         &self,
@@ -242,6 +127,21 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         validate_coords(x, y)?;
         self.backend.mouse_move(x, y)?;
         self.last_pos = (x, y);
+        if !self.held_buttons.is_empty() {
+            let now = self.clock.now_ms();
+            for ts in self.held_buttons.values_mut() {
+                *ts = now;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn mouse_move_relative(&mut self, dx: i32, dy: i32) -> Result<(), OsError> {
+        self.backend.mouse_move_relative(dx, dy)?;
+        self.last_pos = (
+            self.last_pos.0 + f64::from(dx),
+            self.last_pos.1 + f64::from(dy),
+        );
         if !self.held_buttons.is_empty() {
             let now = self.clock.now_ms();
             for ts in self.held_buttons.values_mut() {

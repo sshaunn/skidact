@@ -940,6 +940,30 @@ mod clipboard_e2e {
             cb.read_text().expect("restored").as_deref(),
             Some("orig-live")
         );
+
+        // M5: atomic change-count reads & write_entries_with_options(Concealed).
+        let c_m5 = cb
+            .write_entries_with_options(
+                &[skidact_os::clipboard::ClipboardEntry {
+                    uti: "public.utf8-plain-text".into(),
+                    data: b"m5-live-secret".to_vec(),
+                }],
+                ClipboardWriteOptions {
+                    sensitivity: ClipboardSensitivity::Concealed,
+                },
+            )
+            .expect("write_entries_with_options");
+        let (cc_utis, utis) = cb.available_utis().expect("available_utis");
+        assert_eq!(cc_utis, c_m5);
+        assert!(utis.iter().any(|u| u == "org.nspasteboard.ConcealedType"));
+        let (cc_txt, txt) = cb.read_text_with_count().expect("read_text_with_count");
+        assert_eq!(cc_txt, c_m5);
+        assert_eq!(txt.as_deref(), Some("m5-live-secret"));
+        let (cc_uti, raw) = cb
+            .read_uti_with_count("public.utf8-plain-text")
+            .expect("read_uti_with_count");
+        assert_eq!(cc_uti, c_m5);
+        assert_eq!(raw, Some(b"m5-live-secret".to_vec()));
     }
 }
 
@@ -953,5 +977,20 @@ mod m4_live_input_tests {
         let backend = MacOsInputBackend::new(&consent);
         let (x, y) = backend.cursor_position().expect("cursor_position");
         assert!(x.is_finite() && y.is_finite());
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "capture"))]
+mod m5_live_capture_display_tests {
+    use skidact_os::capture::{NativeScreenCapture, ScreenCapture};
+
+    #[test]
+    fn live_macos_active_displays_without_tcc() {
+        let cap = NativeScreenCapture::new();
+        let displays = cap.active_displays().expect("active_displays");
+        assert!(!displays.is_empty());
+        assert!(displays
+            .iter()
+            .all(|d| d.bounds_points.width > 0 && d.width_px > 0));
     }
 }

@@ -14,8 +14,10 @@ use crate::codec::{
     write_response,
 };
 use crate::config::{MAX_CONCURRENT_STREAMS, MAX_RPC_BYTES};
+use crate::datagram::DatagramDemux;
 use crate::handshake::{client_handshake, host_handshake};
 use crate::node_access::PeerSlotGuard;
+use crate::uni_demux::UniDemux;
 use crate::{DisconnectReason, NetConfig, NetError};
 use skidact_core::auth::{validate_topic_name, NodeId, RevocationSet, VerifiedTicket};
 
@@ -52,7 +54,10 @@ pub(crate) struct SessionState {
     pub(crate) closed_rx: watch::Receiver<Option<DisconnectReason>>,
     pub(crate) uni_send_sem: Arc<Semaphore>,
     pub(crate) uni_send_bytes_sem: Arc<Semaphore>,
+    pub(crate) uni_send_bytes_budget: usize,
     pub(crate) uni_seq: AtomicU64,
+    pub(crate) uni_demux: Arc<UniDemux>,
+    pub(crate) dgram_demux: Arc<DatagramDemux>,
 }
 
 /// Authenticated QUIC P2P RPC session over native bidirectional streams.
@@ -76,6 +81,24 @@ impl fmt::Debug for PeerSession {
 impl PeerSession {
     pub fn peer_id(&self) -> NodeId {
         self.state.peer_id
+    }
+
+    pub fn ticket_id(&self) -> Option<[u8; 16]> {
+        self.state.peer_vt.as_ref().map(VerifiedTicket::ticket_id)
+    }
+
+    pub fn expires_at_unix_s(&self) -> Option<u64> {
+        self.state
+            .peer_vt
+            .as_ref()
+            .map(VerifiedTicket::expires_at_unix_s)
+    }
+
+    pub fn can_pub(&self, topic: &str) -> bool {
+        self.state
+            .peer_vt
+            .as_ref()
+            .is_none_or(|vt| vt.can_pub(topic))
     }
 
     pub(crate) async fn start_client(
@@ -118,15 +141,27 @@ impl PeerSession {
                 return Err(e);
             }
         };
-        Ok(Self::spawn_lifecycle(
+        Ok(Self::start_host_verified(
             revocations,
             cfg,
             peer_id,
-            Some(vt),
+            vt,
             conn,
             permit,
             slot,
         ))
+    }
+
+    pub(crate) fn start_host_verified(
+        revocations: Arc<RevocationSet>,
+        cfg: NetConfig,
+        peer_id: NodeId,
+        vt: VerifiedTicket,
+        conn: Connection,
+        permit: OwnedSemaphorePermit,
+        slot: PeerSlotGuard,
+    ) -> Self {
+        Self::spawn_lifecycle(revocations, cfg, peer_id, Some(vt), conn, permit, slot)
     }
 
     fn spawn_lifecycle(
@@ -142,6 +177,10 @@ impl PeerSession {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let exp = peer_vt.as_ref().map(VerifiedTicket::expires_at_unix_s);
         let uni_permits = cfg.max_uni_streams.min(MAX_CONCURRENT_STREAMS) as usize;
+        let bytes_budget = cfg
+            .uni_send_bytes_budget
+            .unwrap_or(UNI_SEND_BYTES_BUDGET)
+            .clamp(64 * 1024, 64 * 1024 * 1024);
         let state = Arc::new(SessionState {
             peer_id,
             peer_vt,
@@ -150,8 +189,11 @@ impl PeerSession {
             cfg,
             closed_rx,
             uni_send_sem: Arc::new(Semaphore::new(uni_permits)),
-            uni_send_bytes_sem: Arc::new(Semaphore::new(UNI_SEND_BYTES_BUDGET)),
+            uni_send_bytes_sem: Arc::new(Semaphore::new(bytes_budget)),
+            uni_send_bytes_budget: bytes_budget,
             uni_seq: AtomicU64::new(1),
+            uni_demux: Arc::new(UniDemux::default()),
+            dgram_demux: Arc::new(DatagramDemux::default()),
         });
         let ttl_task = tokio::spawn(watch_session_ttl(
             conn,

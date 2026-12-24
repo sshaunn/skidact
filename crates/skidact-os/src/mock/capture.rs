@@ -90,6 +90,14 @@ impl ScreenCapture for MockCapture {
         self.state.lock().is_ok_and(|g| g.permitted)
     }
 
+    fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
+        let g = self
+            .state
+            .lock()
+            .map_err(|_| OsError::ActionFailed("mock capture mutex poisoned".into()))?;
+        Ok(g.displays.clone())
+    }
+
     fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
         let g = self
             .state

@@ -7,14 +7,16 @@ mod datagram;
 mod handshake;
 mod invite;
 mod link;
+mod link_recv;
 mod node;
 mod node_access;
 mod rpc;
 mod uni;
 mod uni_codec;
+mod uni_demux;
 mod uni_queue;
 
-pub use config::{DisconnectReason, NetConfig, NetError, TransportMode};
+pub use config::{CongestionControl, DisconnectReason, NetConfig, NetError, TransportMode};
 pub use datagram::{DatagramFrame, DatagramReceiver};
 pub use invite::{Invite, PeerAddr};
 pub use link::{LinkState, PeerLink};
