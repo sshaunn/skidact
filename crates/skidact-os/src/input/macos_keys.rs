@@ -1,5 +1,5 @@
 use cidre::cg;
-use core_graphics::event::{CGEvent, CGEventTapLocation, EventField};
+use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, EventField};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
 use crate::error::OsError;
@@ -65,10 +65,14 @@ pub(crate) fn canonicalize_key(key: KeyCode) -> KeyCode {
         c if c == k::RIGHT_ARROW => KeyCode::Right,
         c if c == k::UP_ARROW => KeyCode::Up,
         c if c == k::DOWN_ARROW => KeyCode::Down,
-        c if c == k::SHIFT || c == k::RIGHT_SHIFT => KeyCode::Shift,
-        c if c == k::CONTROL || c == k::RIGHT_CONTROL => KeyCode::Control,
-        c if c == k::OPTION || c == k::RIGHT_OPTION => KeyCode::Alt,
-        c if c == k::COMMAND || c == k::RIGHT_COMMAND => KeyCode::Meta,
+        c if c == k::SHIFT => KeyCode::Shift,
+        c if c == k::RIGHT_SHIFT => KeyCode::RightShift,
+        c if c == k::CONTROL => KeyCode::Control,
+        c if c == k::RIGHT_CONTROL => KeyCode::RightControl,
+        c if c == k::OPTION => KeyCode::Alt,
+        c if c == k::RIGHT_OPTION => KeyCode::RightAlt,
+        c if c == k::COMMAND => KeyCode::Meta,
+        c if c == k::RIGHT_COMMAND => KeyCode::RightMeta,
         _ => KeyCode::Raw(code),
     }
 }
@@ -200,6 +204,36 @@ pub(crate) fn map_drag(button: MouseButton) -> (cg::EventType, cg::MouseButton) 
     }
 }
 
+pub(crate) fn mouse_button_number(button: MouseButton) -> Option<i64> {
+    match button {
+        MouseButton::Left | MouseButton::Right | MouseButton::Middle => None,
+        MouseButton::Back => Some(3),
+        MouseButton::Forward => Some(4),
+        MouseButton::Other(n) => Some(i64::from(n)),
+    }
+}
+
+pub(crate) fn chunk_utf16_no_surrogate_split(units: &[u16], max_len: usize) -> Vec<&[u16]> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let cap = max_len.max(2);
+    while start < units.len() {
+        let mut end = start.saturating_add(cap).min(units.len());
+        if end < units.len() && end > start + 1 {
+            if let Some(&last) = units.get(end - 1) {
+                if (0xD800..=0xDBFF).contains(&last) {
+                    end -= 1;
+                }
+            }
+        }
+        if let Some(slice) = units.get(start..end) {
+            out.push(slice);
+        }
+        start = end;
+    }
+    out
+}
+
 pub(crate) fn post_unicode_text(text: &str, user_data: Option<i64>) -> Result<(), OsError> {
     if text.contains('\0') {
         return Err(OsError::InvalidInput("NUL byte in type_text".into()));
@@ -213,12 +247,13 @@ pub(crate) fn post_unicode_text(text: &str, user_data: Option<i64>) -> Result<()
         return Ok(());
     }
     let utf16: Vec<u16> = text.encode_utf16().collect();
-    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+    let source = CGEventSource::new(CGEventSourceStateID::Private)
         .map_err(|()| OsError::ActionFailed("create CGEventSource".into()))?;
-    for chunk in utf16.chunks(UTF16_CHUNK_LEN) {
+    for chunk in chunk_utf16_no_surrogate_split(&utf16, UTF16_CHUNK_LEN) {
         for down in [true, false] {
             let ev = CGEvent::new_keyboard_event(source.clone(), 0, down)
                 .map_err(|()| OsError::ActionFailed("create unicode CGEvent".into()))?;
+            ev.set_flags(CGEventFlags::CGEventFlagNull);
             ev.set_string_from_utf16_unchecked(chunk);
             if let Some(tag) = user_data {
                 ev.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, tag);

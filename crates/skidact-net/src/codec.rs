@@ -18,12 +18,20 @@ pub(crate) fn now_unix_s() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn is_expired_close(err: &ConnectionError) -> bool {
-    matches!(
-        err,
+fn close_reason(err: &ConnectionError) -> DisconnectReason {
+    match err {
         ConnectionError::ApplicationClosed(ApplicationClose { error_code, .. })
-            if *error_code == VarInt::from_u32(401)
-    )
+            if *error_code == VarInt::from_u32(401) =>
+        {
+            DisconnectReason::Expired
+        }
+        ConnectionError::ApplicationClosed(ApplicationClose { error_code, .. })
+            if *error_code == VarInt::from_u32(403) =>
+        {
+            DisconnectReason::Revoked
+        }
+        _ => DisconnectReason::Closed,
+    }
 }
 
 /// Zero-poll session lifecycle task: waits on `shutdown_rx`, `conn.closed()`, and single TTL timer.
@@ -47,8 +55,7 @@ pub(crate) async fn watch_session_ttl(
                             conn.close(401u32.into(), b"expired");
                             DisconnectReason::Expired
                         }
-                        Ok(err) if is_expired_close(&err) => DisconnectReason::Expired,
-                        Ok(_) => DisconnectReason::Closed,
+                        Ok(err) => close_reason(&err),
                     }
                 }
             }
@@ -56,13 +63,7 @@ pub(crate) async fn watch_session_ttl(
         None => tokio::select! {
             biased;
             _ = shutdown_rx.changed() => DisconnectReason::Closed,
-            err = conn.closed() => {
-                if is_expired_close(&err) {
-                    DisconnectReason::Expired
-                } else {
-                    DisconnectReason::Closed
-                }
-            }
+            err = conn.closed() => close_reason(&err),
         },
     };
     let _ = closed_tx.send(Some(reason));

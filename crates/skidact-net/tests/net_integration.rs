@@ -1533,3 +1533,219 @@ async fn private_relay_config_window_overrides_and_network_change() {
     assert!(Invite::decode_with_options(&raw, true).is_ok());
     host.close().await;
 }
+
+#[tokio::test]
+async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refresh() {
+    use skidact_net::LinkState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let revocations = Arc::new(RevocationSet::new());
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::clone(&revocations),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_max_per_peer(2)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    let addr = inv.peer_addr().clone();
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let refreshes_c = Arc::clone(&refreshes);
+    let host_kp_bytes = host_kp.to_bytes();
+    let client_id = client_kp.id().0;
+    let last_tid = Arc::new(std::sync::Mutex::new([0u8; 16]));
+    let last_tid_c = Arc::clone(&last_tid);
+
+    let acc_loop = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move {
+            let mut sessions = Vec::new();
+            for _ in 0..2 {
+                let s = h.accept_peer().await.unwrap();
+                s.serve(|_id, _svc, body| async move { Ok(body) });
+                sessions.push(s);
+            }
+            sessions
+        }
+    });
+
+    let link = PeerLink::dial_with_refresh(Arc::clone(&client), addr.clone(), move || {
+        let count = refreshes_c.fetch_add(1, Ordering::Relaxed);
+        let kp = NodeKeypair::from_bytes(&host_kp_bytes);
+        let tid_slot = Arc::clone(&last_tid_c);
+        async move {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let tid = skidact_core::auth::random_ticket_id();
+            if let Ok(mut g) = tid_slot.lock() {
+                *g = tid;
+            }
+            // First ticket expires in 2s; refreshed ticket lasts 60s.
+            let ttl = if count == 0 { 2 } else { 60 };
+            let tik = skidact_core::auth::UnverifiedTicket::issue(
+                &kp,
+                client_id,
+                tid,
+                now.saturating_sub(1),
+                now + ttl,
+                0,
+                vec!["mcp".into()],
+            )?;
+            Ok(tik)
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        link.call("mcp", b"before-exp".to_vec()).await.unwrap(),
+        b"before-exp"
+    );
+    // Wait past 2s expiry; dial_with_refresh must invoke refresh() and keep working.
+    tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            if refreshes.load(Ordering::Relaxed) >= 2 {
+                if let Ok(resp) = link.call("mcp", b"after-exp".to_vec()).await {
+                    if resp == b"after-exp" {
+                        break;
+                    }
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dial_with_refresh must refresh on DisconnectReason::Expired");
+
+    // Live revocation of the active ticket must terminate PeerLink with RevokedOrReplayed.
+    let active_tid = *last_tid.lock().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    revocations.revoke(active_tid, now + 120, now).unwrap();
+    let _ = link.call("mcp", b"trigger-revoke".to_vec()).await;
+    let mut state_rx = link.watch_state();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if matches!(&*state_rx.borrow(), LinkState::Terminal(NetError::Auth(_))) {
+                break;
+            }
+            state_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("PeerLink must terminate on live revocation");
+
+    link.shutdown().await;
+    acc_loop.await.unwrap();
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id().0)
+                .with_datagram_buffer_bytes(None)
+                .with_max_uni_streams(8)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_datagram_buffer_bytes(None)
+                .with_max_uni_streams(8)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = Invite::decode(
+        &host
+            .mint_invite(&host_kp, client_kp.id(), 60, vec!["v.seq".into()])
+            .unwrap(),
+    )
+    .unwrap();
+    let h_acc = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    let csess = client.connect_invite(&inv).await.unwrap();
+    let mut hsess = h_acc.await.unwrap();
+
+    // A5: datagram_buffer_bytes(None) disables datagrams cleanly.
+    assert!(csess.max_datagram_size().is_none());
+
+    // A4: rapid try_send_uni calls assign strictly monotonic seq before spawning.
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 16 });
+    for i in 0..8u8 {
+        csess.try_send_uni("v.seq", vec![i]).unwrap();
+    }
+    let mut seqs = Vec::new();
+    for _ in 0..8 {
+        let f = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        seqs.push((f.seq, f.payload[0]));
+    }
+    seqs.sort_by_key(|&(seq, _)| seq);
+    for (idx, (seq, val)) in seqs.iter().enumerate() {
+        assert_eq!(*seq, (idx + 1) as u64);
+        assert_eq!(*val, idx as u8);
+    }
+
+    drop(rx);
+    hsess.shutdown().await;
+    drop(csess);
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}

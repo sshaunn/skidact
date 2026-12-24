@@ -1091,8 +1091,9 @@ mod m4_ax_tck {
             Some(AxValue::Bool(true))
         );
 
+        let full = mock.snapshot(win.id, AxBounds::default()).unwrap();
         let sub = mock
-            .snapshot_subtree(&filtered.root.children[0].handle, AxBounds::default())
+            .snapshot_subtree(&full.root.children[0].handle, AxBounds::default())
             .unwrap();
         assert_eq!(sub.root.identifier.as_deref(), Some("grp.1"));
         mock.perform(&sub.root.children[0].handle, AxAction::SetBool(false))
@@ -1158,5 +1159,122 @@ mod m4_capture_clipboard_tck {
         let incomplete = cb.snapshot(4096).unwrap();
         assert!(!incomplete.complete);
         assert!(!cb.restore_if_unchanged(&incomplete).unwrap());
+    }
+}
+
+#[cfg(all(feature = "ax", feature = "mock"))]
+mod m4_hotfix_ax_tck {
+    use skidact_os::ax::{
+        AxAction, AxBounds, AxFilter, AxNode, BackgroundAx, WindowBounds, WindowId, WindowInfo,
+    };
+    use skidact_os::mock::MockOs;
+
+    #[test]
+    fn tck_a6_filtered_pre_walk_and_subtree_preserves_siblings() {
+        let mock = MockOs::new();
+        let win = WindowInfo {
+            id: WindowId {
+                pid: 88,
+                os_window_id: 888,
+            },
+            title: "Electron".into(),
+            app_name: "Electron".into(),
+            bounds: WindowBounds {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+        };
+        // 300 wrapper AXGroup nodes before the target AXButton (> MAX_HANDLES_PER_WINDOW=256).
+        let mut children: Vec<AxNode> = (0..300)
+            .map(|i| AxNode {
+                role: "AXGroup".into(),
+                title: Some(format!("wrapper-{i}")),
+                ..AxNode::default()
+            })
+            .collect();
+        children.push(AxNode {
+            role: "AXButton".into(),
+            title: Some("Submit".into()),
+            actions: vec!["AXPress".into()],
+            ..AxNode::default()
+        });
+        mock.add_window(
+            win.clone(),
+            AxNode {
+                role: "AXWindow".into(),
+                children,
+                ..AxNode::default()
+            },
+        );
+
+        let filtered = mock
+            .snapshot_filtered(
+                win.id,
+                AxBounds {
+                    max_depth: 8,
+                    max_nodes: 256,
+                    max_text_bytes: 64,
+                },
+                &AxFilter {
+                    roles: vec!["AXButton".into()],
+                    interactive_only: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered.root.children.len(), 1);
+        assert_eq!(filtered.root.children[0].title.as_deref(), Some("Submit"));
+
+        // Subtree snapshot must preserve sibling handles in the same window.
+        let full = mock
+            .snapshot(
+                win.id,
+                AxBounds {
+                    max_depth: 8,
+                    max_nodes: 16,
+                    max_text_bytes: 64,
+                },
+            )
+            .unwrap();
+        let sibling_handle = full.root.children[0].handle.clone();
+        let sub_handle = full.root.children[1].handle.clone();
+        let _sub = mock
+            .snapshot_subtree(&sub_handle, AxBounds::default())
+            .unwrap();
+        assert!(mock.perform(&sibling_handle, AxAction::Press).is_ok());
+    }
+}
+
+#[cfg(all(feature = "clipboard", feature = "mock"))]
+mod m4_hotfix_clipboard_tck {
+    use skidact_os::clipboard::{
+        Clipboard, ClipboardEntry, ClipboardWriteOptions, DEFAULT_MAX_CLIPBOARD_BYTES,
+    };
+    use skidact_os::error::OsError;
+    use skidact_os::mock::MockClipboard;
+
+    #[test]
+    fn tck_a7_restore_if_change_count_and_size_caps() {
+        let cb = MockClipboard::new();
+        let _ = cb
+            .write_text("original", ClipboardWriteOptions::default())
+            .unwrap();
+        let snap = cb.snapshot(4096).unwrap();
+        let c1 = cb
+            .write_text("temp-paste", ClipboardWriteOptions::default())
+            .unwrap();
+        assert!(!cb.restore_if_unchanged(&snap).unwrap());
+        assert!(cb.restore_if_change_count(&snap, c1).unwrap());
+        assert_eq!(cb.read_text().unwrap().as_deref(), Some("original"));
+
+        let oversized = ClipboardEntry {
+            uti: "public.utf8-plain-text".into(),
+            data: vec![b'a'; DEFAULT_MAX_CLIPBOARD_BYTES + 1],
+        };
+        assert!(matches!(
+            cb.write_entries(&[oversized]),
+            Err(OsError::InvalidInput(_))
+        ));
     }
 }

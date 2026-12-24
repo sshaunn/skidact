@@ -173,7 +173,11 @@ impl Clipboard for MockClipboard {
         })
     }
 
-    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
+    fn restore_if_change_count(
+        &self,
+        snapshot: &ClipboardSnapshot,
+        expected_change_count: i64,
+    ) -> Result<bool, OsError> {
         if !snapshot.complete {
             return Ok(false);
         }
@@ -181,7 +185,7 @@ impl Clipboard for MockClipboard {
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
-        if g.change_count != snapshot.change_count {
+        if g.change_count != expected_change_count {
             return Ok(false);
         }
         g.change_count = g.change_count.saturating_add(1);

@@ -96,6 +96,7 @@ fn map_conn_err(err: ConnectionError) -> UniSendError {
 async fn send_uni_with_permits(
     st: Arc<SessionState>,
     topic: &str,
+    seq: u64,
     payload: &[u8],
     priority: i32,
     _stream_permit: OwnedSemaphorePermit,
@@ -111,7 +112,6 @@ async fn send_uni_with_permits(
     };
     let _ = send.set_priority(priority);
     let mut guard = ResetOnDrop(Some(send));
-    let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
     let Some(send_ref) = guard.0.as_mut() else {
         return Err(UniSendError::Closed);
     };
@@ -167,7 +167,8 @@ impl PeerSession {
         })
         .await
         .map_err(|_| UniSendError::Timeout)??;
-        send_uni_with_permits(st, topic, &payload, priority, sp, bp).await
+        let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
+        send_uni_with_permits(st, topic, seq, &payload, priority, sp, bp).await
     }
 
     /// Non-blocking unidirectional frame send; returns `Saturated` immediately if budget is full.
@@ -184,9 +185,11 @@ impl PeerSession {
             Err(TryAcquireError::Closed) => return Err(UniSendError::Closed),
         };
         let st = Arc::clone(&self.state);
+        let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
         let topic_owned = topic.to_owned();
         tokio::spawn(async move {
-            let _ = send_uni_with_permits(st, &topic_owned, &payload, UNI_PRIORITY, sp, bp).await;
+            let _ =
+                send_uni_with_permits(st, &topic_owned, seq, &payload, UNI_PRIORITY, sp, bp).await;
         });
         Ok(())
     }
@@ -309,10 +312,12 @@ async fn handle_uni_stream(
             Err(_) => return drop(recv.stop(400u32.into())),
         };
         if let Some(ref vt) = st.peer_vt {
-            if now_unix_s().max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s()
-                || st.revocations.is_revoked(&vt.ticket_id())
-            {
+            if now_unix_s().max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
                 st.conn.close(401u32.into(), b"expired");
+                return;
+            }
+            if st.revocations.is_revoked(&vt.ticket_id()) {
+                st.conn.close(403u32.into(), b"revoked");
                 return;
             }
             if !vt.can_pub(&hdr.topic) {

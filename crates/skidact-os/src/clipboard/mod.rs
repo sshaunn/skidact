@@ -58,5 +58,12 @@ pub trait Clipboard: Send + Sync {
     fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<i64, OsError>;
     fn clear(&self) -> Result<i64, OsError>;
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError>;
-    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError>;
+    fn restore_if_change_count(
+        &self,
+        snapshot: &ClipboardSnapshot,
+        expected_change_count: i64,
+    ) -> Result<bool, OsError>;
+    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
+        self.restore_if_change_count(snapshot, snapshot.change_count)
+    }
 }

@@ -29,6 +29,7 @@ pub enum TransportMode {
 pub enum DisconnectReason {
     Closed,
     Expired,
+    Revoked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,16 +277,14 @@ impl NetConfig {
         };
         let send_win = self.send_window_bytes.unwrap_or(default_send);
         let recv_win = self.receive_window_bytes.unwrap_or(default_recv);
-        let mut builder = QuicTransportConfig::builder()
+        QuicTransportConfig::builder()
             .send_window(send_win)
             .receive_window(VarInt::from_u32(recv_win))
             .stream_receive_window(VarInt::from_u32(stream_recv_win))
             .max_concurrent_bidi_streams(VarInt::from_u32(max_bidi))
-            .max_concurrent_uni_streams(VarInt::from_u32(uni));
-        if let Some(bytes) = self.datagram_buffer_bytes {
-            builder = builder.datagram_receive_buffer_size(Some(bytes));
-        }
-        builder.build()
+            .max_concurrent_uni_streams(VarInt::from_u32(uni))
+            .datagram_receive_buffer_size(self.datagram_buffer_bytes)
+            .build()
     }
 
     pub(crate) fn server_transport(&self) -> QuicTransportConfig {

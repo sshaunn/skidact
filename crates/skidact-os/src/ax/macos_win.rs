@@ -15,11 +15,18 @@ pub(crate) fn read_label(elem: &ax::UiElement) -> Option<String> {
         .or_else(|| read_str_attr(elem, ax::attr::desc()).filter(|s| !s.is_empty()))
 }
 
+pub(crate) fn read_role_and_subrole(elem: &ax::UiElement) -> (String, Option<String>) {
+    let subrole = read_str_attr(elem, ax::attr::subrole());
+    let role = if subrole.as_deref() == Some("AXSecureTextField") {
+        "AXSecureTextField".to_string()
+    } else {
+        elem.role().map(|r| r.to_string()).unwrap_or_default()
+    };
+    (role, subrole)
+}
+
 pub(crate) fn read_role(elem: &ax::UiElement) -> String {
-    if read_str_attr(elem, ax::attr::subrole()).as_deref() == Some("AXSecureTextField") {
-        return "AXSecureTextField".to_string();
-    }
-    elem.role().map(|r| r.to_string()).unwrap_or_default()
+    read_role_and_subrole(elem).0
 }
 
 fn dict_i32(dict: &cf::DictionaryOf<cf::String, cf::Type>, key: &cf::String) -> Option<i32> {

@@ -217,9 +217,12 @@ async fn accept_datagrams(
                 if let Some(ref vt) = st.peer_vt {
                     if now_unix_s().max(st.revocations.high_water_unix_s())
                         >= vt.expires_at_unix_s()
-                        || st.revocations.is_revoked(&vt.ticket_id())
                     {
-                        st.conn.close(401u32.into(), b"revoked");
+                        st.conn.close(401u32.into(), b"expired");
+                        break;
+                    }
+                    if st.revocations.is_revoked(&vt.ticket_id()) {
+                        st.conn.close(403u32.into(), b"revoked");
                         break;
                     }
                     if !vt.can_pub(&topic) {

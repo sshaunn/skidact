@@ -1,10 +1,13 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cidre::{arc, cg};
 
 use crate::error::{OsError, PermissionKind};
-use crate::input::macos_keys::{map_drag, map_key, map_mouse, modifier_flag, post_unicode_text};
+use crate::input::macos_keys::{
+    map_drag, map_key, map_mouse, modifier_flag, mouse_button_number, post_unicode_text,
+};
 use crate::input::{
     ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton, ScrollUnit,
 };
@@ -14,33 +17,52 @@ pub(crate) use crate::input::macos_keys::canonicalize_key;
 #[derive(Debug, Clone)]
 pub struct MacOsInputBackend {
     user_data: Option<i64>,
-    flags: Arc<AtomicU64>,
-    held_button: Arc<Mutex<Option<MouseButton>>>,
+    held_mods: Arc<Mutex<HashSet<KeyCode>>>,
+    caps_lock_active: Arc<AtomicBool>,
+    held_buttons: Arc<Mutex<Vec<(MouseButton, u32)>>>,
 }
 
 impl MacOsInputBackend {
     pub fn new(_consent: &ForegroundFocusConsent) -> Self {
         Self {
             user_data: None,
-            flags: Arc::new(AtomicU64::new(0)),
-            held_button: Arc::new(Mutex::new(None)),
+            held_mods: Arc::new(Mutex::new(HashSet::new())),
+            caps_lock_active: Arc::new(AtomicBool::new(false)),
+            held_buttons: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     pub fn with_user_data(_consent: &ForegroundFocusConsent, tag: i64) -> Self {
         Self {
             user_data: Some(tag),
-            flags: Arc::new(AtomicU64::new(0)),
-            held_button: Arc::new(Mutex::new(None)),
+            held_mods: Arc::new(Mutex::new(HashSet::new())),
+            caps_lock_active: Arc::new(AtomicBool::new(false)),
+            held_buttons: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    fn apply_flags(&self, ev: &mut arc::R<cg::Event>) {
-        let active = self.flags.load(Ordering::Acquire);
-        if active != 0 {
-            let merged = ev.flags().0 | active;
-            ev.set_flags(cg::EventFlags(merged));
+    fn private_src() -> Option<arc::R<cg::EventSrc>> {
+        cg::EventSrc::with_state(cg::EventSrcState::Private)
+    }
+
+    fn active_flags(&self) -> u64 {
+        let mut mask = if self.caps_lock_active.load(Ordering::Acquire) {
+            cg::EventFlags::ALPHA_SHIFT.0
+        } else {
+            0
+        };
+        if let Ok(g) = self.held_mods.lock() {
+            for &k in g.iter() {
+                if let Some(flag) = modifier_flag(k) {
+                    mask |= flag.0;
+                }
+            }
         }
+        mask
+    }
+
+    fn apply_flags(&self, ev: &mut arc::R<cg::Event>) {
+        ev.set_flags(cg::EventFlags(self.active_flags()));
     }
 
     fn post_event(&self, mut ev: arc::R<cg::Event>) {
@@ -53,16 +75,26 @@ impl MacOsInputBackend {
     fn post_key(&self, key: KeyCode, down: bool) -> Result<(), OsError> {
         ensure_permitted()?;
         let key = canonicalize_key(key);
-        let mut ev = cg::Event::keyboard(None, map_key(key), down)
+        let src = Self::private_src();
+        let mut ev = cg::Event::keyboard(src.as_deref(), map_key(key), down)
             .ok_or_else(|| OsError::ActionFailed("create keyboard event".into()))?;
-        if let Some(mask) = modifier_flag(key) {
-            let updated = if down {
-                self.flags.fetch_or(mask.0, Ordering::AcqRel) | mask.0
-            } else {
-                self.flags.fetch_and(!mask.0, Ordering::AcqRel) & !mask.0
-            };
+        if key == KeyCode::CapsLock {
+            if down {
+                let prev = self.caps_lock_active.fetch_xor(true, Ordering::AcqRel);
+                let _ = prev;
+            }
             ev.set_type(cg::EventType::FLAGS_CHANGED);
-            ev.set_flags(cg::EventFlags(updated));
+            self.apply_flags(&mut ev);
+        } else if modifier_flag(key).is_some() {
+            if let Ok(mut g) = self.held_mods.lock() {
+                if down {
+                    g.insert(key);
+                } else {
+                    g.remove(&key);
+                }
+            }
+            ev.set_type(cg::EventType::FLAGS_CHANGED);
+            self.apply_flags(&mut ev);
         } else {
             self.apply_flags(&mut ev);
         }
@@ -70,8 +102,11 @@ impl MacOsInputBackend {
         Ok(())
     }
 
-    fn active_drag_button(&self) -> Option<MouseButton> {
-        self.held_button.lock().ok().and_then(|g| *g)
+    fn top_drag_button(&self) -> Option<(MouseButton, u32)> {
+        self.held_buttons
+            .lock()
+            .ok()
+            .and_then(|g| g.last().copied())
     }
 }
 
@@ -106,12 +141,20 @@ impl ForegroundInputBackend for MacOsInputBackend {
     fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
         validate_coords(x, y)?;
         ensure_permitted()?;
-        let (ev_type, cg_btn) = self.active_drag_button().map_or(
+        let src = Self::private_src();
+        let drag = self.top_drag_button();
+        let (ev_type, cg_btn) = drag.map_or(
             (cg::EventType::MOUSE_MOVED, cg::MouseButton::Left),
-            map_drag,
+            |(b, _)| map_drag(b),
         );
-        let mut ev = cg::Event::mouse(None, ev_type, cg::Point::new(x, y), cg_btn)
+        let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
             .ok_or_else(|| OsError::ActionFailed("create mouse_move event".into()))?;
+        if let Some((btn, clicks)) = drag {
+            ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
+            if let Some(num) = mouse_button_number(btn) {
+                ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
+            }
+        }
         self.apply_flags(&mut ev);
         self.post_event(ev);
         Ok(())
@@ -130,16 +173,19 @@ impl ForegroundInputBackend for MacOsInputBackend {
     ) -> Result<(), OsError> {
         validate_coords(x, y)?;
         ensure_permitted()?;
+        let clicks = click_count.max(1);
+        let src = Self::private_src();
         let (ev_type, cg_btn) = map_mouse(button, true);
-        let mut ev = cg::Event::mouse(None, ev_type, cg::Point::new(x, y), cg_btn)
+        let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
             .ok_or_else(|| OsError::ActionFailed("create mouse_down event".into()))?;
-        ev.set_field_i64(
-            cg::EventField::MOUSE_EVENT_CLICK_STATE,
-            i64::from(click_count.max(1)),
-        );
+        ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
+        if let Some(num) = mouse_button_number(button) {
+            ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
+        }
         self.apply_flags(&mut ev);
-        if let Ok(mut g) = self.held_button.lock() {
-            *g = Some(button);
+        if let Ok(mut g) = self.held_buttons.lock() {
+            g.retain(|(b, _)| *b != button);
+            g.push((button, clicks));
         }
         self.post_event(ev);
         Ok(())
@@ -148,15 +194,25 @@ impl ForegroundInputBackend for MacOsInputBackend {
     fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
         validate_coords(x, y)?;
         ensure_permitted()?;
+        let clicks = self
+            .held_buttons
+            .lock()
+            .ok()
+            .and_then(|mut g| {
+                g.iter()
+                    .rposition(|(b, _)| *b == button)
+                    .map(|idx| g.remove(idx).1)
+            })
+            .unwrap_or(1);
+        let src = Self::private_src();
         let (ev_type, cg_btn) = map_mouse(button, false);
-        let mut ev = cg::Event::mouse(None, ev_type, cg::Point::new(x, y), cg_btn)
+        let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
             .ok_or_else(|| OsError::ActionFailed("create mouse_up event".into()))?;
-        self.apply_flags(&mut ev);
-        if let Ok(mut g) = self.held_button.lock() {
-            if *g == Some(button) {
-                *g = None;
-            }
+        ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
+        if let Some(num) = mouse_button_number(button) {
+            ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
         }
+        self.apply_flags(&mut ev);
         self.post_event(ev);
         Ok(())
     }
@@ -171,7 +227,8 @@ impl ForegroundInputBackend for MacOsInputBackend {
             ScrollUnit::Pixel => cg::ScrollEventUnit::Pixel,
             ScrollUnit::Line => cg::ScrollEventUnit::Line,
         };
-        let mut ev = cg::Event::wheel_2(None, cg_unit, dy, dx)
+        let src = Self::private_src();
+        let mut ev = cg::Event::wheel_2(src.as_deref(), cg_unit, dy, dx)
             .ok_or_else(|| OsError::ActionFailed("create scroll event".into()))?;
         self.apply_flags(&mut ev);
         self.post_event(ev);
@@ -199,6 +256,7 @@ impl ForegroundInputBackend for MacOsInputBackend {
 mod tests {
     use super::{canonicalize_key, map_drag, map_key, map_mouse, modifier_flag, MacOsInputBackend};
     use crate::error::OsError;
+    use crate::input::macos_keys::{chunk_utf16_no_surrogate_split, mouse_button_number};
     use crate::input::{ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton};
     use cidre::cg;
 
@@ -244,10 +302,22 @@ mod tests {
         );
         assert_eq!(
             canonicalize_key(KeyCode::Raw(cg::key_code::RIGHT_SHIFT)),
-            KeyCode::Shift
+            KeyCode::RightShift
         );
         assert_eq!(modifier_flag(KeyCode::Shift), Some(cg::EventFlags::SHIFT));
         assert_eq!(modifier_flag(KeyCode::A), None);
+        assert_eq!(mouse_button_number(MouseButton::Back), Some(3));
+        assert_eq!(mouse_button_number(MouseButton::Forward), Some(4));
+        assert_eq!(mouse_button_number(MouseButton::Other(7)), Some(7));
+        assert_eq!(mouse_button_number(MouseButton::Left), None);
+
+        // Surrogate pair at boundary (19 ASCII + 1 emoji = 21 UTF-16 code units) must split [19, 2].
+        let s = format!("{}😀", "a".repeat(19));
+        let units: Vec<u16> = s.encode_utf16().collect();
+        let chunks = chunk_utf16_no_surrogate_split(&units, 20);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].len(), 19);
+        assert_eq!(chunks[1].len(), 2);
 
         assert!(matches!(
             backend.mouse_move(f64::NAN, 0.0),

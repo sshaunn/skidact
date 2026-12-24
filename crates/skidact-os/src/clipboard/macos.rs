@@ -195,13 +195,36 @@ impl Clipboard for MacOsClipboard {
     }
 
     fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
-        self.with_locked_pb(|pb| {
+        if is_promise_uti(uti) {
+            return Ok(None);
+        }
+        let res = self.with_locked_pb(|pb| {
             let ns_uti = ns::String::with_str(uti);
             pb.data_for_type(&ns_uti).map(|d| d.as_slice().to_vec())
-        })
+        })?;
+        if let Some(ref bytes) = res {
+            if bytes.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
+                return Err(OsError::InvalidInput(format!(
+                    "clipboard UTI {uti} size {} exceeds max {}",
+                    bytes.len(),
+                    crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES
+                )));
+            }
+        }
+        Ok(res)
     }
 
     fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<i64, OsError> {
+        let total: usize = entries
+            .iter()
+            .try_fold(0usize, |acc, e| acc.checked_add(e.data.len()))
+            .ok_or_else(|| OsError::InvalidInput("clipboard entries size overflow".into()))?;
+        if total > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
+            return Err(OsError::InvalidInput(format!(
+                "clipboard entries size {total} exceeds max {}",
+                crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES
+            )));
+        }
         self.with_locked_pb(|pb| {
             let _ = pb.clear_contents();
             for entry in entries {
@@ -218,12 +241,16 @@ impl Clipboard for MacOsClipboard {
         })?
     }
 
-    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
+    fn restore_if_change_count(
+        &self,
+        snapshot: &ClipboardSnapshot,
+        expected_change_count: i64,
+    ) -> Result<bool, OsError> {
         if !snapshot.complete {
             return Ok(false);
         }
         self.with_locked_pb(|pb| {
-            if (pb.change_count() as i64) != snapshot.change_count {
+            if (pb.change_count() as i64) != expected_change_count {
                 return Ok(false);
             }
             let _ = pb.clear_contents();

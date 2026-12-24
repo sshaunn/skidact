@@ -7,11 +7,14 @@ use crate::ax::{
 use crate::error::OsError;
 use crate::mock::{MockHandle, MockNodeTemplate, MockOs, RecordedAxAction};
 
-struct WalkCtx {
+struct WalkCtx<'a> {
     window: WindowId,
     bounds: AxBounds,
+    filter: Option<&'a AxFilter>,
     epoch: u64,
     next_id: usize,
+    visited: usize,
+    max_visited: usize,
     handles: HashMap<String, MockHandle>,
     truncated: bool,
 }
@@ -31,7 +34,45 @@ pub(crate) fn template_from_node(node: &AxNode) -> MockNodeTemplate {
     tpl
 }
 
-fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx) -> AxNode {
+fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<AxNode> {
+    ctx.visited = ctx.visited.saturating_add(1);
+    let is_match = ctx
+        .filter
+        .is_none_or(|f| matches_tpl(&tpl.role, &tpl.actions, f));
+
+    let mut children = Vec::new();
+    if depth < ctx.bounds.max_depth {
+        for ch in &tpl.children {
+            if ctx.next_id >= ctx.bounds.max_nodes
+                || ctx.visited >= ctx.max_visited
+                || ctx.handles.len() >= MAX_HANDLES_PER_WINDOW
+            {
+                ctx.truncated = true;
+                break;
+            }
+            if let Some(child_node) = walk_mock(ch, depth + 1, ctx) {
+                children.push(child_node);
+            }
+        }
+    } else if !tpl.children.is_empty() {
+        ctx.truncated = true;
+    }
+
+    if depth > 1 && !is_match && children.is_empty() {
+        return None;
+    }
+
+    if !is_match && depth > 1 {
+        return Some(AxNode {
+            handle: String::new(),
+            role: tpl.role.clone(),
+            subrole: tpl.subrole.clone(),
+            actions: tpl.actions.clone(),
+            children,
+            ..AxNode::default()
+        });
+    }
+
     let title = tpl
         .title
         .as_deref()
@@ -57,20 +98,7 @@ fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx) -> AxNode 
         );
     }
 
-    let mut children = Vec::new();
-    if depth < ctx.bounds.max_depth {
-        for ch in &tpl.children {
-            if ctx.next_id >= ctx.bounds.max_nodes || ctx.handles.len() >= MAX_HANDLES_PER_WINDOW {
-                ctx.truncated = true;
-                break;
-            }
-            children.push(walk_mock(ch, depth + 1, ctx));
-        }
-    } else if !tpl.children.is_empty() {
-        ctx.truncated = true;
-    }
-
-    AxNode {
+    Some(AxNode {
         handle,
         role: tpl.role.clone(),
         title,
@@ -83,24 +111,73 @@ fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx) -> AxNode 
         selected: tpl.selected,
         actions: tpl.actions.clone(),
         children,
-    }
+    })
 }
 
-fn node_matches_filter(node: &AxNode, filter: &AxFilter) -> bool {
-    let role_ok = filter.roles.is_empty() || filter.roles.iter().any(|r| r == &node.role);
-    let interactive_ok = !filter.interactive_only || !node.actions.is_empty();
+fn matches_tpl(role: &str, actions: &[String], filter: &AxFilter) -> bool {
+    let role_ok = filter.roles.is_empty() || filter.roles.iter().any(|r| r == role);
+    let interactive_ok = !filter.interactive_only || !actions.is_empty();
     role_ok && interactive_ok
 }
 
-fn filter_children(node: &mut AxNode, filter: &AxFilter) {
-    let mut kept = Vec::new();
-    for mut ch in std::mem::take(&mut node.children) {
-        filter_children(&mut ch, filter);
-        if node_matches_filter(&ch, filter) || !ch.children.is_empty() {
-            kept.push(ch);
+impl MockOs {
+    fn snapshot_impl(
+        &self,
+        window: WindowId,
+        bounds: AxBounds,
+        filter: Option<&AxFilter>,
+    ) -> Result<AxSnapshot, OsError> {
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| OsError::ActionFailed("mock lock poisoned".into()))?;
+        if !g.trusted {
+            return Err(OsError::NotTrusted);
         }
+        let bounds = bounds.clamp();
+        let tpl = g
+            .trees
+            .get(&window)
+            .cloned()
+            .ok_or(OsError::WindowNotFound)?;
+        g.epoch = g.epoch.saturating_add(1);
+        let epoch = g.epoch;
+        let max_visited = if filter.is_some() {
+            bounds.max_nodes.saturating_mul(8).min(4096)
+        } else {
+            bounds.max_nodes
+        };
+        let mut ctx = WalkCtx {
+            window,
+            bounds,
+            filter,
+            epoch,
+            next_id: 0,
+            visited: 0,
+            max_visited,
+            handles: HashMap::new(),
+            truncated: false,
+        };
+        let root = walk_mock(&tpl, 1, &mut ctx).unwrap_or_else(|| AxNode {
+            handle: format!("e{epoch}:n0"),
+            role: "AXWindow".to_string(),
+            ..AxNode::default()
+        });
+        g.handle_windows.retain(|(wid, _)| *wid != window);
+        while !g.handle_windows.is_empty()
+            && g.handle_windows.iter().map(|(_, t)| t.len()).sum::<usize>() + ctx.handles.len()
+                > MAX_HANDLES
+        {
+            g.handle_windows.pop_front();
+        }
+        g.handle_windows.push_back((window, ctx.handles));
+        Ok(AxSnapshot {
+            window,
+            epoch,
+            truncated: ctx.truncated,
+            root,
+        })
     }
-    node.children = kept;
 }
 
 impl BackgroundAx for MockOs {
@@ -127,45 +204,7 @@ impl BackgroundAx for MockOs {
     }
 
     fn snapshot(&self, window: WindowId, bounds: AxBounds) -> Result<AxSnapshot, OsError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| OsError::ActionFailed("mock lock poisoned".into()))?;
-        if !g.trusted {
-            return Err(OsError::NotTrusted);
-        }
-        let bounds = bounds.clamp();
-        let tpl = g
-            .trees
-            .get(&window)
-            .cloned()
-            .ok_or(OsError::WindowNotFound)?;
-        g.epoch = g.epoch.saturating_add(1);
-        let epoch = g.epoch;
-
-        let mut ctx = WalkCtx {
-            window,
-            bounds,
-            epoch,
-            next_id: 0,
-            handles: HashMap::new(),
-            truncated: false,
-        };
-        let root = walk_mock(&tpl, 1, &mut ctx);
-        g.handle_windows.retain(|(wid, _)| *wid != window);
-        while !g.handle_windows.is_empty()
-            && g.handle_windows.iter().map(|(_, t)| t.len()).sum::<usize>() + ctx.handles.len()
-                > MAX_HANDLES
-        {
-            g.handle_windows.pop_front();
-        }
-        g.handle_windows.push_back((window, ctx.handles));
-        Ok(AxSnapshot {
-            window,
-            epoch,
-            truncated: ctx.truncated,
-            root,
-        })
+        self.snapshot_impl(window, bounds, None)
     }
 
     fn snapshot_subtree(&self, handle: &str, bounds: AxBounds) -> Result<AxSnapshot, OsError> {
@@ -189,14 +228,37 @@ impl BackgroundAx for MockOs {
         let mut ctx = WalkCtx {
             window,
             bounds,
+            filter: None,
             epoch,
             next_id: 0,
+            visited: 0,
+            max_visited: bounds.max_nodes,
             handles: HashMap::new(),
             truncated: false,
         };
-        let root = walk_mock(&tpl, 1, &mut ctx);
-        g.handle_windows.retain(|(wid, _)| *wid != window);
-        g.handle_windows.push_back((window, ctx.handles));
+        let root = walk_mock(&tpl, 1, &mut ctx).unwrap_or_default();
+        let mut merged =
+            if let Some(pos) = g.handle_windows.iter().position(|(wid, _)| *wid == window) {
+                g.handle_windows
+                    .remove(pos)
+                    .map_or_else(HashMap::new, |(_, h)| h)
+            } else {
+                HashMap::new()
+            };
+        merged.extend(ctx.handles);
+        while merged.len() > MAX_HANDLES_PER_WINDOW {
+            let Some(oldest_key) = merged.keys().min().cloned() else {
+                break;
+            };
+            merged.remove(&oldest_key);
+        }
+        while !g.handle_windows.is_empty()
+            && g.handle_windows.iter().map(|(_, t)| t.len()).sum::<usize>() + merged.len()
+                > MAX_HANDLES
+        {
+            g.handle_windows.pop_front();
+        }
+        g.handle_windows.push_back((window, merged));
         Ok(AxSnapshot {
             window,
             epoch,
@@ -211,11 +273,8 @@ impl BackgroundAx for MockOs {
         bounds: AxBounds,
         filter: &AxFilter,
     ) -> Result<AxSnapshot, OsError> {
-        let mut snap = self.snapshot(window, bounds)?;
-        if !filter.roles.is_empty() || filter.interactive_only {
-            filter_children(&mut snap.root, filter);
-        }
-        Ok(snap)
+        let active = (!filter.roles.is_empty() || filter.interactive_only).then_some(filter);
+        self.snapshot_impl(window, bounds, active)
     }
 
     fn perform(&self, handle: &str, action: AxAction) -> Result<(), OsError> {
