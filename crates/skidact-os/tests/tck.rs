@@ -1277,4 +1277,169 @@ mod m4_hotfix_clipboard_tck {
             Err(OsError::InvalidInput(_))
         ));
     }
+
+    #[test]
+    fn tck_m5_privacy_clipboard_atomic_counts_and_sensitivity_entries() {
+        use skidact_os::clipboard::ClipboardSensitivity;
+        let cb = MockClipboard::new();
+        let c1 = cb
+            .write_entries_with_options(
+                &[ClipboardEntry {
+                    uti: "public.utf8-plain-text".into(),
+                    data: b"secret-blob".to_vec(),
+                }],
+                ClipboardWriteOptions {
+                    sensitivity: ClipboardSensitivity::Concealed,
+                },
+            )
+            .unwrap();
+        let (cc_utis, utis) = cb.available_utis().unwrap();
+        assert_eq!(cc_utis, c1);
+        assert!(utis.contains(&"public.utf8-plain-text".to_string()));
+        assert!(utis.contains(&"org.nspasteboard.ConcealedType".to_string()));
+        assert!(utis.contains(&"org.nspasteboard.TransientType".to_string()));
+
+        let (cc_text, text) = cb.read_text_with_count().unwrap();
+        assert_eq!(cc_text, c1);
+        assert_eq!(text.as_deref(), Some("secret-blob"));
+
+        let (cc_uti, raw) = cb.read_uti_with_count("public.utf8-plain-text").unwrap();
+        assert_eq!(cc_uti, c1);
+        assert_eq!(raw, Some(b"secret-blob".to_vec()));
+    }
+}
+
+#[cfg(all(
+    feature = "ax",
+    feature = "foreground-input",
+    feature = "capture",
+    feature = "mock"
+))]
+mod m5_ergonomics_tck {
+    use skidact_core::clock::FakeClock;
+    use skidact_os::ax::{
+        AxAction, AxBounds, AxConfig, AxNode, BackgroundAx, WindowBounds, WindowId, WindowInfo,
+    };
+    use skidact_os::capture::ScreenCapture;
+    use skidact_os::error::OsError;
+    use skidact_os::input::{ForegroundFocusConsent, InputSession};
+    use skidact_os::mock::{MockCapture, MockInputBackend, MockOs, RecordedInputEvent};
+
+    #[test]
+    fn tck_m5_ax_config_nodes_identifier_fallback_and_new_actions() {
+        let mock = MockOs::with_ax_config(AxConfig {
+            max_handles: 64,
+            max_handles_per_window: 32,
+        });
+        let win = WindowInfo {
+            id: WindowId {
+                pid: 90,
+                os_window_id: 9,
+            },
+            title: "Main".into(),
+            app_name: "Demo".into(),
+            bounds: WindowBounds {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+        };
+        let root = AxNode {
+            role: "AXWindow".into(),
+            title: Some("Main".into()),
+            children: vec![
+                AxNode {
+                    role: "AXTextField".into(),
+                    title: Some("InitialTitle".into()),
+                    identifier: Some("stable-field-id".into()),
+                    placeholder: Some("Enter query".into()),
+                    help: Some("Search box".into()),
+                    url: Some("https://example.com".into()),
+                    focused: Some(true),
+                    ..AxNode::default()
+                },
+                AxNode {
+                    role: "AXButton".into(),
+                    title: Some("NoIdButton".into()),
+                    ..AxNode::default()
+                },
+            ],
+            ..AxNode::default()
+        };
+        mock.add_window(win.clone(), root);
+        let snap = mock.snapshot(win.id, AxBounds::default()).unwrap();
+        let field = &snap.root.children[0];
+        assert_eq!(field.placeholder.as_deref(), Some("Enter query"));
+        assert_eq!(field.help.as_deref(), Some("Search box"));
+        assert_eq!(field.url.as_deref(), Some("https://example.com"));
+        assert_eq!(field.focused, Some(true));
+
+        // Dynamic title mutation succeeds when AXIdentifier matches, fails closed without AXIdentifier.
+        mock.mutate_live_title(&field.handle, Some("UpdatedTitle".into()));
+        assert!(mock.perform(&field.handle, AxAction::SetInt(42)).is_ok());
+        assert!(mock.perform(&field.handle, AxAction::SetFloat(3.5)).is_ok());
+        assert!(mock
+            .perform(&field.handle, AxAction::SetPosition { x: 10.0, y: 20.0 })
+            .is_ok());
+        assert!(mock
+            .perform(
+                &field.handle,
+                AxAction::SetSize {
+                    width: 120.0,
+                    height: 32.0
+                }
+            )
+            .is_ok());
+        assert!(mock
+            .perform(&field.handle, AxAction::Custom("AXConfirm".into()))
+            .is_ok());
+
+        // Reject invalid/disallowed custom or non-finite actions.
+        assert!(matches!(
+            mock.perform(&field.handle, AxAction::SetFloat(f64::NAN)),
+            Err(OsError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            mock.perform(&field.handle, AxAction::Custom("   ".into())),
+            Err(OsError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            mock.perform(
+                &field.handle,
+                AxAction::Custom(concat!("AX", "Raise").into())
+            ),
+            Err(OsError::InvalidInput(_))
+        ));
+
+        let no_id_btn = &snap.root.children[1];
+        mock.mutate_live_title(&no_id_btn.handle, Some("Mutated".into()));
+        assert!(matches!(
+            mock.perform(&no_id_btn.handle, AxAction::Press),
+            Err(OsError::StaleHandle)
+        ));
+    }
+
+    #[test]
+    fn tck_m5_input_relative_move_and_capture_active_displays() {
+        let backend = MockInputBackend::new();
+        let clock = FakeClock::new(100, 100);
+        let mut sess = InputSession::open(
+            backend.clone(),
+            clock,
+            ForegroundFocusConsent::acknowledge_focus_steal(),
+            1000,
+        )
+        .unwrap();
+        sess.mouse_move(100.0, 200.0).unwrap();
+        sess.mouse_move_relative(15, -25).unwrap();
+        assert!(backend
+            .events()
+            .contains(&RecordedInputEvent::MouseMoveRelative { dx: 15, dy: -25 }));
+
+        let cap = MockCapture::new();
+        cap.set_permitted(false);
+        assert!(cap.list_displays().is_err());
+        assert!(!cap.active_displays().unwrap().is_empty());
+    }
 }

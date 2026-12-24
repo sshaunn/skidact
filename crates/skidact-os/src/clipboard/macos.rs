@@ -96,15 +96,46 @@ fn is_promise_uti(uti: &str) -> bool {
         || uti == "com.apple.pasteboard.promised-file-url"
 }
 
+fn apply_sensitivity_markers(pb: &mut ns::Pasteboard, sensitivity: ClipboardSensitivity) {
+    let markers: &[&str] = match sensitivity {
+        ClipboardSensitivity::Normal => &[],
+        ClipboardSensitivity::Transient => &[TRANSIENT_TYPE],
+        ClipboardSensitivity::Concealed => &[CONCEALED_TYPE, TRANSIENT_TYPE],
+    };
+    for uti in markers {
+        let ns_uti = ns::String::with_str(uti);
+        let empty = ns::Data::with_bytes(&[]);
+        let _ = pb.set_data_for_type(Some(&empty), &ns_uti);
+    }
+}
+
 impl Clipboard for MacOsClipboard {
     fn change_count(&self) -> Result<i64, OsError> {
         self.with_locked_pb(|pb| pb.change_count() as i64)
     }
 
-    fn read_text(&self) -> Result<Option<String>, OsError> {
+    fn available_utis(&self) -> Result<(i64, Vec<String>), OsError> {
         self.with_locked_pb(|pb| {
-            pb.string_for_type(ns::pasteboard_types::string())
-                .map(|s| s.to_string())
+            let change_count = pb.change_count() as i64;
+            let utis = pb
+                .types()
+                .map(|types| types.iter().map(|u| u.to_string()).collect())
+                .unwrap_or_default();
+            (change_count, utis)
+        })
+    }
+
+    fn read_text(&self) -> Result<Option<String>, OsError> {
+        Ok(self.read_text_with_count()?.1)
+    }
+
+    fn read_text_with_count(&self) -> Result<(i64, Option<String>), OsError> {
+        self.with_locked_pb(|pb| {
+            let change_count = pb.change_count() as i64;
+            let text = pb
+                .string_for_type(ns::pasteboard_types::string())
+                .map(|s| s.to_string());
+            (change_count, text)
         })
     }
 
@@ -124,16 +155,7 @@ impl Clipboard for MacOsClipboard {
                     "NSPasteboard setString:forType: failed".into(),
                 ));
             }
-            let markers: &[&str] = match options.sensitivity {
-                ClipboardSensitivity::Normal => &[],
-                ClipboardSensitivity::Transient => &[TRANSIENT_TYPE],
-                ClipboardSensitivity::Concealed => &[CONCEALED_TYPE, TRANSIENT_TYPE],
-            };
-            for uti in markers {
-                let ns_uti = ns::String::with_str(uti);
-                let empty = ns::Data::with_bytes(&[]);
-                let _ = pb.set_data_for_type(Some(&empty), &ns_uti);
-            }
+            apply_sensitivity_markers(pb, options.sensitivity);
             Ok(pb.change_count() as i64)
         })?
     }
@@ -195,12 +217,19 @@ impl Clipboard for MacOsClipboard {
     }
 
     fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
+        Ok(self.read_uti_with_count(uti)?.1)
+    }
+
+    fn read_uti_with_count(&self, uti: &str) -> Result<(i64, Option<Vec<u8>>), OsError> {
         if is_promise_uti(uti) {
-            return Ok(None);
+            let cc = self.change_count()?;
+            return Ok((cc, None));
         }
-        let res = self.with_locked_pb(|pb| {
+        let (cc, res) = self.with_locked_pb(|pb| {
+            let change_count = pb.change_count() as i64;
             let ns_uti = ns::String::with_str(uti);
-            pb.data_for_type(&ns_uti).map(|d| d.as_slice().to_vec())
+            let data = pb.data_for_type(&ns_uti).map(|d| d.as_slice().to_vec());
+            (change_count, data)
         })?;
         if let Some(ref bytes) = res {
             if bytes.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
@@ -211,10 +240,14 @@ impl Clipboard for MacOsClipboard {
                 )));
             }
         }
-        Ok(res)
+        Ok((cc, res))
     }
 
-    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<i64, OsError> {
+    fn write_entries_with_options(
+        &self,
+        entries: &[ClipboardEntry],
+        options: ClipboardWriteOptions,
+    ) -> Result<i64, OsError> {
         let total: usize = entries
             .iter()
             .try_fold(0usize, |acc, e| acc.checked_add(e.data.len()))
@@ -237,6 +270,7 @@ impl Clipboard for MacOsClipboard {
                     )));
                 }
             }
+            apply_sensitivity_markers(pb, options.sensitivity);
             Ok(pb.change_count() as i64)
         })?
     }

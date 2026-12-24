@@ -7,9 +7,7 @@ use crate::ax::macos_win::{
     read_bounds, read_label, read_role, read_role_and_subrole, read_str_attr, resolve_ax_window,
 };
 use crate::ax::sanitize::sanitize_text;
-use crate::ax::{
-    AxBounds, AxFilter, AxNode, AxSnapshot, AxValue, WindowId, MAX_HANDLES, MAX_HANDLES_PER_WINDOW,
-};
+use crate::ax::{AxBounds, AxConfig, AxFilter, AxNode, AxSnapshot, AxValue, WindowId};
 use crate::error::OsError;
 
 const WALK_DEADLINE: Duration = Duration::from_secs(2);
@@ -19,6 +17,7 @@ pub(crate) struct HandleEntry {
     pub(crate) elem: arc::R<ax::UiElement>,
     pub(crate) expected_role: String,
     pub(crate) expected_raw_title: Option<String>,
+    pub(crate) expected_identifier: Option<String>,
 }
 
 pub(crate) struct WindowHandles {
@@ -28,6 +27,7 @@ pub(crate) struct WindowHandles {
 
 pub(crate) struct WorkerState {
     pub(crate) epoch: u64,
+    pub(crate) config: AxConfig,
     pub(crate) windows: VecDeque<WindowHandles>,
 }
 
@@ -42,7 +42,9 @@ impl WorkerState {
         handles: HashMap<String, HandleEntry>,
     ) {
         self.windows.retain(|w| w.window != window);
-        while !self.windows.is_empty() && self.total_handles() + handles.len() > MAX_HANDLES {
+        while !self.windows.is_empty()
+            && self.total_handles() + handles.len() > self.config.max_handles
+        {
             self.windows.pop_front();
         }
         self.windows.push_back(WindowHandles { window, handles });
@@ -61,13 +63,15 @@ impl WorkerState {
             HashMap::new()
         };
         merged.extend(new_handles);
-        while merged.len() > MAX_HANDLES_PER_WINDOW {
+        while merged.len() > self.config.max_handles_per_window {
             let Some(oldest_key) = merged.keys().min().cloned() else {
                 break;
             };
             merged.remove(&oldest_key);
         }
-        while !self.windows.is_empty() && self.total_handles() + merged.len() > MAX_HANDLES {
+        while !self.windows.is_empty()
+            && self.total_handles() + merged.len() > self.config.max_handles
+        {
             self.windows.pop_front();
         }
         self.windows.push_back(WindowHandles {
@@ -93,6 +97,7 @@ struct WalkCtx<'a> {
     next_id: usize,
     visited: usize,
     max_visited: usize,
+    max_handles_per_window: usize,
     table: HashMap<String, HandleEntry>,
     truncated: bool,
 }
@@ -107,6 +112,22 @@ fn cf_as_bool(v: &cf::Type) -> Option<bool> {
 
 fn read_bool_attr(elem: &ax::UiElement, attr: &ax::Attr) -> Option<bool> {
     elem.attr_value(attr).ok().and_then(|v| cf_as_bool(&v))
+}
+
+fn read_url_attr(elem: &ax::UiElement) -> Option<String> {
+    let val = elem.attr_value(ax::attr::url()).ok()?;
+    if let Some(s) = val.try_as_string() {
+        return Some(s.to_string());
+    }
+    if val.get_type_id() == cf::Url::type_id() {
+        let desc = val.desc().to_string();
+        if let Some((_, rest)) = desc.split_once("string = ") {
+            if let Some((raw, _)) = rest.split_once(", encoding =") {
+                return Some(raw.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn read_value_and_typed(
@@ -178,7 +199,7 @@ fn snapshot_from_elem(
     filter: Option<&AxFilter>,
     merge_handles: bool,
 ) -> Result<AxSnapshot, OsError> {
-    let bounds = bounds.clamp();
+    let bounds = bounds.clamp_with_config(state.config);
     let active_filter = filter.filter(|f| !f.roles.is_empty() || f.interactive_only);
     state.epoch = state.epoch.saturating_add(1);
     let epoch = state.epoch;
@@ -196,6 +217,7 @@ fn snapshot_from_elem(
         next_id: 0,
         visited: 0,
         max_visited,
+        max_handles_per_window: state.config.max_handles_per_window,
         table: HashMap::new(),
         truncated: false,
     };
@@ -241,7 +263,7 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
             for ch in arr.iter() {
                 if ctx.next_id >= ctx.bounds.max_nodes
                     || ctx.visited >= ctx.max_visited
-                    || ctx.table.len() >= MAX_HANDLES_PER_WINDOW
+                    || ctx.table.len() >= ctx.max_handles_per_window
                     || Instant::now() >= ctx.deadline
                 {
                     ctx.truncated = true;
@@ -280,12 +302,18 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
     let identifier = read_str_attr(elem, id_attr);
     let enabled = read_bool_attr(elem, ax::attr::enabled());
     let selected = read_bool_attr(elem, ax::attr::selected());
+    let placeholder = read_str_attr(elem, ax::attr::placeholder_value())
+        .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
+    let help = read_str_attr(elem, ax::attr::help())
+        .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
+    let url = read_url_attr(elem).map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
+    let focused = read_bool_attr(elem, ax::attr::focused());
     let bounds = read_bounds(elem);
 
     let id = ctx.next_id;
     ctx.next_id = ctx.next_id.saturating_add(1);
     let handle = format!("e{}:n{id}", ctx.epoch);
-    if ctx.table.len() < MAX_HANDLES_PER_WINDOW {
+    if ctx.table.len() < ctx.max_handles_per_window {
         ctx.table.insert(
             handle.clone(),
             HandleEntry {
@@ -293,6 +321,7 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
                 elem: elem.retained(),
                 expected_role: role.clone(),
                 expected_raw_title: raw_title,
+                expected_identifier: identifier.clone(),
             },
         );
     }
@@ -308,6 +337,10 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         identifier,
         enabled,
         selected,
+        placeholder,
+        help,
+        url,
+        focused,
         actions,
         children,
     })

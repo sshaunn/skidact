@@ -62,31 +62,37 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
         let _ = ctx.accept_tx.send(Err(NetError::UnauthorizedPeer)).await;
         return;
     }
-    let (slot, permit) = match acquire_peer_guards(
+    let issuers = ctx.access.issuers();
+    match acquire_peer_guards(
         &ctx.peer_sem,
         &ctx.peer_counts,
         ctx.cfg.max_per_peer,
         peer_id,
     ) {
-        Ok(v) => v,
+        Ok((mut slot, permit)) => {
+            slot.attach_conn(ctx.access.clone(), conn.clone());
+            let res = PeerSession::start_host(
+                ctx.revocations,
+                ctx.cfg,
+                &issuers,
+                peer_id,
+                conn,
+                permit,
+                slot,
+            )
+            .await;
+            let _ = ctx.accept_tx.send(res).await;
+        }
+        Err(NetError::CapacityExceeded)
+            if ctx.cfg.replace_oldest_on_peer_limit && ctx.access.has_active_conn(&peer_id) =>
+        {
+            crate::node_access::accept_replacing_oldest(ctx, peer_id, conn, &issuers).await;
+        }
         Err(e) => {
             conn.close(503u32.into(), b"capacity");
             let _ = ctx.accept_tx.send(Err(e)).await;
-            return;
         }
-    };
-    let issuers = ctx.access.issuers();
-    let res = PeerSession::start_host(
-        ctx.revocations,
-        ctx.cfg,
-        &issuers,
-        peer_id,
-        conn,
-        permit,
-        slot,
-    )
-    .await;
-    let _ = ctx.accept_tx.send(res).await;
+    }
 }
 
 async fn run_acceptor(
@@ -205,7 +211,12 @@ impl NetNode {
     }
 
     pub fn revoke_peer(&self, peer_id: &NodeId) {
-        self.access.revoke_peer(peer_id);
+        self.access.revoke_peer_and_close(peer_id);
+    }
+
+    /// Returns this node's current sanitized `PeerAddr` for out-of-band address refresh.
+    pub fn peer_addr(&self) -> PeerAddr {
+        PeerAddr(self.invite_addr(!self.cfg.relay_urls.is_empty()))
     }
 
     pub fn add_ticket_issuer(&self, issuer: [u8; 32]) {

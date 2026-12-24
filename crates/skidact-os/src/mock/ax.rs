@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::ax::{
     sanitize_text, AxAction, AxBounds, AxFilter, AxNode, AxSnapshot, BackgroundAx, WindowId,
-    WindowInfo, MAX_HANDLES, MAX_HANDLES_PER_WINDOW,
+    WindowInfo,
 };
 use crate::error::OsError;
 use crate::mock::{MockHandle, MockNodeTemplate, MockOs, RecordedAxAction};
@@ -15,6 +15,7 @@ struct WalkCtx<'a> {
     next_id: usize,
     visited: usize,
     max_visited: usize,
+    max_handles_per_window: usize,
     handles: HashMap<String, MockHandle>,
     truncated: bool,
 }
@@ -29,6 +30,10 @@ pub(crate) fn template_from_node(node: &AxNode) -> MockNodeTemplate {
     tpl.identifier = node.identifier.clone();
     tpl.enabled = node.enabled;
     tpl.selected = node.selected;
+    tpl.placeholder = node.placeholder.clone();
+    tpl.help = node.help.clone();
+    tpl.url = node.url.clone();
+    tpl.focused = node.focused;
     tpl.actions = node.actions.clone();
     tpl.children = node.children.iter().map(template_from_node).collect();
     tpl
@@ -45,7 +50,7 @@ fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Opt
         for ch in &tpl.children {
             if ctx.next_id >= ctx.bounds.max_nodes
                 || ctx.visited >= ctx.max_visited
-                || ctx.handles.len() >= MAX_HANDLES_PER_WINDOW
+                || ctx.handles.len() >= ctx.max_handles_per_window
             {
                 ctx.truncated = true;
                 break;
@@ -81,10 +86,22 @@ fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Opt
         .value
         .as_deref()
         .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
+    let placeholder = tpl
+        .placeholder
+        .as_deref()
+        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
+    let help = tpl
+        .help
+        .as_deref()
+        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
+    let url = tpl
+        .url
+        .as_deref()
+        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
     let id = ctx.next_id;
     ctx.next_id = ctx.next_id.saturating_add(1);
     let handle = format!("e{}:n{id}", ctx.epoch);
-    if ctx.handles.len() < MAX_HANDLES_PER_WINDOW {
+    if ctx.handles.len() < ctx.max_handles_per_window {
         ctx.handles.insert(
             handle.clone(),
             MockHandle {
@@ -92,8 +109,10 @@ fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Opt
                 tpl: tpl.clone(),
                 expected_role: tpl.role.clone(),
                 expected_raw_title: tpl.title.clone(),
+                expected_identifier: tpl.identifier.clone(),
                 live_role: tpl.role.clone(),
                 live_title: tpl.title.clone(),
+                live_identifier: tpl.identifier.clone(),
             },
         );
     }
@@ -109,6 +128,10 @@ fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Opt
         identifier: tpl.identifier.clone(),
         enabled: tpl.enabled,
         selected: tpl.selected,
+        placeholder,
+        help,
+        url,
+        focused: tpl.focused,
         actions: tpl.actions.clone(),
         children,
     })
@@ -134,7 +157,7 @@ impl MockOs {
         if !g.trusted {
             return Err(OsError::NotTrusted);
         }
-        let bounds = bounds.clamp();
+        let bounds = bounds.clamp_with_config(g.config);
         let tpl = g
             .trees
             .get(&window)
@@ -155,6 +178,7 @@ impl MockOs {
             next_id: 0,
             visited: 0,
             max_visited,
+            max_handles_per_window: g.config.max_handles_per_window,
             handles: HashMap::new(),
             truncated: false,
         };
@@ -163,10 +187,11 @@ impl MockOs {
             role: "AXWindow".to_string(),
             ..AxNode::default()
         });
+        let max_handles = g.config.max_handles;
         g.handle_windows.retain(|(wid, _)| *wid != window);
         while !g.handle_windows.is_empty()
             && g.handle_windows.iter().map(|(_, t)| t.len()).sum::<usize>() + ctx.handles.len()
-                > MAX_HANDLES
+                > max_handles
         {
             g.handle_windows.pop_front();
         }
@@ -222,7 +247,7 @@ impl BackgroundAx for MockOs {
             .find_map(|(_, t)| t.get(handle))
             .map(|ent| (ent.window, ent.tpl.clone()))
             .ok_or(OsError::StaleHandle)?;
-        let bounds = bounds.clamp();
+        let bounds = bounds.clamp_with_config(g.config);
         g.epoch = g.epoch.saturating_add(1);
         let epoch = g.epoch;
         let mut ctx = WalkCtx {
@@ -233,6 +258,7 @@ impl BackgroundAx for MockOs {
             next_id: 0,
             visited: 0,
             max_visited: bounds.max_nodes,
+            max_handles_per_window: g.config.max_handles_per_window,
             handles: HashMap::new(),
             truncated: false,
         };
@@ -246,15 +272,17 @@ impl BackgroundAx for MockOs {
                 HashMap::new()
             };
         merged.extend(ctx.handles);
-        while merged.len() > MAX_HANDLES_PER_WINDOW {
+        let max_per_win = g.config.max_handles_per_window;
+        while merged.len() > max_per_win {
             let Some(oldest_key) = merged.keys().min().cloned() else {
                 break;
             };
             merged.remove(&oldest_key);
         }
+        let max_handles = g.config.max_handles;
         while !g.handle_windows.is_empty()
             && g.handle_windows.iter().map(|(_, t)| t.len()).sum::<usize>() + merged.len()
-                > MAX_HANDLES
+                > max_handles
         {
             g.handle_windows.pop_front();
         }
@@ -298,7 +326,10 @@ impl BackgroundAx for MockOs {
             return Err(OsError::StaleHandle);
         }
         if ent.live_title != ent.expected_raw_title {
-            return Err(OsError::StaleHandle);
+            match (&ent.expected_identifier, &ent.live_identifier) {
+                (Some(exp), Some(cur)) if exp == cur => {}
+                _ => return Err(OsError::StaleHandle),
+            }
         }
         let recorded = match action {
             AxAction::Press => RecordedAxAction::Press {
@@ -308,6 +339,31 @@ impl BackgroundAx for MockOs {
                 handle: handle.to_string(),
                 value,
             },
+            AxAction::SetFloat(f) if !f.is_finite() => {
+                return Err(OsError::InvalidInput(
+                    "SetFloat requires a finite number".into(),
+                ));
+            }
+            AxAction::SetPosition { x, y } if !x.is_finite() || !y.is_finite() => {
+                return Err(OsError::InvalidInput(
+                    "SetPosition requires finite coordinates".into(),
+                ));
+            }
+            AxAction::SetSize { width, height }
+                if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 =>
+            {
+                return Err(OsError::InvalidInput(
+                    "SetSize requires finite non-negative dimensions".into(),
+                ));
+            }
+            AxAction::Custom(ref name)
+                if name.trim().is_empty()
+                    || name.trim().eq_ignore_ascii_case(concat!("ax", "raise")) =>
+            {
+                return Err(OsError::InvalidInput(
+                    "invalid or disallowed custom AX action".into(),
+                ));
+            }
             other => RecordedAxAction::Other {
                 handle: handle.to_string(),
                 action: format!("{other:?}"),

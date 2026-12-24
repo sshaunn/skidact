@@ -1,4 +1,4 @@
-# skidact (v0.10.1)
+# skidact (v0.11.0)
 
 Zero-trust QUIC + capability-gated automation workspace (`skidact-core`, `skidact-net`, `skidact-os` + `adapters/skidact-mcp`).
 

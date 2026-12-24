@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_display;
 
 #[cfg(target_os = "macos")]
 pub use macos::NativeScreenCapture;
@@ -137,6 +139,7 @@ pub struct RawFrame {
 /// Cross-platform screen capture interface.
 pub trait ScreenCapture: Send + Sync {
     fn is_permitted(&self) -> bool;
+    fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
     fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
     fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError>;
 }

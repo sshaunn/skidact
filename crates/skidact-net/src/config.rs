@@ -24,6 +24,14 @@ pub enum TransportMode {
     RelayOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum CongestionControl {
+    #[default]
+    Default,
+    Bbr,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DisconnectReason {
@@ -66,19 +74,24 @@ pub struct NetConfig {
     pub relay_urls: Vec<String>,
     pub relay_auth_token: Option<String>,
     pub transport_mode: TransportMode,
+    pub congestion_control: CongestionControl,
     pub allow_peers: Vec<NodeId>,
     pub ticket_issuer: [u8; 32],
     pub ticket_issuers: Vec<[u8; 32]>,
     pub allow_private_relays: bool,
     pub max_peers: usize,
     pub max_per_peer: usize,
+    pub replace_oldest_on_peer_limit: bool,
     pub io_timeout: Duration,
     pub stream_timeout: Duration,
     pub max_uni_streams: u32,
     pub max_uni_bytes: usize,
+    pub uni_send_bytes_budget: Option<usize>,
     pub datagram_buffer_bytes: Option<usize>,
+    pub datagram_send_buffer_bytes: Option<usize>,
     pub send_window_bytes: Option<u64>,
     pub receive_window_bytes: Option<u32>,
+    pub stream_receive_window_bytes: Option<u32>,
 }
 
 impl fmt::Debug for NetConfig {
@@ -90,19 +103,33 @@ impl fmt::Debug for NetConfig {
                 &self.relay_auth_token.as_ref().map(|_| "<redacted>"),
             )
             .field("transport_mode", &self.transport_mode)
+            .field("congestion_control", &self.congestion_control)
             .field("allow_peers", &self.allow_peers)
             .field("ticket_issuer", &self.ticket_issuer)
             .field("ticket_issuers", &self.ticket_issuers.len())
             .field("allow_private_relays", &self.allow_private_relays)
             .field("max_peers", &self.max_peers)
             .field("max_per_peer", &self.max_per_peer)
+            .field(
+                "replace_oldest_on_peer_limit",
+                &self.replace_oldest_on_peer_limit,
+            )
             .field("io_timeout", &self.io_timeout)
             .field("stream_timeout", &self.stream_timeout)
             .field("max_uni_streams", &self.max_uni_streams)
             .field("max_uni_bytes", &self.max_uni_bytes)
+            .field("uni_send_bytes_budget", &self.uni_send_bytes_budget)
             .field("datagram_buffer_bytes", &self.datagram_buffer_bytes)
+            .field(
+                "datagram_send_buffer_bytes",
+                &self.datagram_send_buffer_bytes,
+            )
             .field("send_window_bytes", &self.send_window_bytes)
             .field("receive_window_bytes", &self.receive_window_bytes)
+            .field(
+                "stream_receive_window_bytes",
+                &self.stream_receive_window_bytes,
+            )
             .finish()
     }
 }
@@ -113,19 +140,24 @@ impl Default for NetConfig {
             relay_urls: Vec::new(),
             relay_auth_token: None,
             transport_mode: TransportMode::DirectAndRelay,
+            congestion_control: CongestionControl::Default,
             allow_peers: Vec::new(),
             ticket_issuer: [0u8; 32],
             ticket_issuers: Vec::new(),
             allow_private_relays: false,
             max_peers: MAX_PEERS,
             max_per_peer: 1,
+            replace_oldest_on_peer_limit: false,
             io_timeout: Duration::from_secs(10),
             stream_timeout: Duration::from_secs(15),
             max_uni_streams: 0,
             max_uni_bytes: DEFAULT_MAX_UNI_BYTES,
+            uni_send_bytes_budget: None,
             datagram_buffer_bytes: Some(1024 * 1024),
+            datagram_send_buffer_bytes: None,
             send_window_bytes: None,
             receive_window_bytes: None,
+            stream_receive_window_bytes: None,
         }
     }
 }
@@ -227,6 +259,36 @@ impl NetConfig {
         self
     }
 
+    #[must_use]
+    pub fn with_stream_receive_window_bytes(mut self, bytes: Option<u32>) -> Self {
+        self.stream_receive_window_bytes = bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_congestion_control(mut self, cc: CongestionControl) -> Self {
+        self.congestion_control = cc;
+        self
+    }
+
+    #[must_use]
+    pub fn with_datagram_send_buffer_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.datagram_send_buffer_bytes = bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_uni_send_bytes_budget(mut self, bytes: Option<usize>) -> Self {
+        self.uni_send_bytes_budget = bytes.map(|b| b.clamp(64 * 1024, 64 * 1024 * 1024));
+        self
+    }
+
+    #[must_use]
+    pub fn with_replace_oldest_on_peer_limit(mut self, replace: bool) -> Self {
+        self.replace_oldest_on_peer_limit = replace;
+        self
+    }
+
     pub(crate) fn effective_issuers(&self) -> Vec<[u8; 32]> {
         let mut out = Vec::new();
         if self.ticket_issuer != [0u8; 32] || self.ticket_issuers.is_empty() {
@@ -277,14 +339,23 @@ impl NetConfig {
         };
         let send_win = self.send_window_bytes.unwrap_or(default_send);
         let recv_win = self.receive_window_bytes.unwrap_or(default_recv);
-        QuicTransportConfig::builder()
+        let stream_recv_win = self.stream_receive_window_bytes.unwrap_or(stream_recv_win);
+        let mut builder = QuicTransportConfig::builder()
             .send_window(send_win)
             .receive_window(VarInt::from_u32(recv_win))
             .stream_receive_window(VarInt::from_u32(stream_recv_win))
             .max_concurrent_bidi_streams(VarInt::from_u32(max_bidi))
             .max_concurrent_uni_streams(VarInt::from_u32(uni))
-            .datagram_receive_buffer_size(self.datagram_buffer_bytes)
-            .build()
+            .datagram_receive_buffer_size(self.datagram_buffer_bytes);
+        if let Some(bytes) = self.datagram_send_buffer_bytes {
+            builder = builder.datagram_send_buffer_size(bytes);
+        }
+        if self.congestion_control == CongestionControl::Bbr {
+            builder = builder.congestion_controller_factory(std::sync::Arc::new(
+                noq_proto::congestion::Bbr3Config::default(),
+            ));
+        }
+        builder.build()
     }
 
     pub(crate) fn server_transport(&self) -> QuicTransportConfig {

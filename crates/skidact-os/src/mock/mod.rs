@@ -20,7 +20,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "ax")]
-use crate::ax::{AxNode, AxValue, WindowBounds, WindowId, WindowInfo};
+use crate::ax::{AxConfig, AxNode, AxValue, WindowBounds, WindowId, WindowInfo};
 #[cfg(feature = "doctor")]
 use crate::doctor::{DoctorReport, OsDoctor, PermissionStatus};
 
@@ -45,6 +45,10 @@ pub(crate) struct MockNodeTemplate {
     pub identifier: Option<String>,
     pub enabled: Option<bool>,
     pub selected: Option<bool>,
+    pub placeholder: Option<String>,
+    pub help: Option<String>,
+    pub url: Option<String>,
+    pub focused: Option<bool>,
     pub actions: Vec<String>,
     pub children: Vec<MockNodeTemplate>,
 }
@@ -62,6 +66,10 @@ impl MockNodeTemplate {
             identifier: None,
             enabled: None,
             selected: None,
+            placeholder: None,
+            help: None,
+            url: None,
+            focused: None,
             actions: Vec::new(),
             children: Vec::new(),
         }
@@ -75,8 +83,10 @@ pub(crate) struct MockHandle {
     pub tpl: MockNodeTemplate,
     pub expected_role: String,
     pub expected_raw_title: Option<String>,
+    pub expected_identifier: Option<String>,
     pub live_role: String,
     pub live_title: Option<String>,
+    pub live_identifier: Option<String>,
 }
 
 #[cfg(any(feature = "ax", feature = "doctor"))]
@@ -98,6 +108,8 @@ pub(crate) struct MockOsState {
     pub handle_windows: VecDeque<(WindowId, HashMap<String, MockHandle>)>,
     #[cfg(feature = "ax")]
     pub action_log: Vec<RecordedAxAction>,
+    #[cfg(feature = "ax")]
+    pub config: AxConfig,
     #[cfg(feature = "ax")]
     pub fail_list_windows: bool,
     #[cfg(feature = "ax")]
@@ -145,6 +157,8 @@ impl MockOs {
                 #[cfg(feature = "ax")]
                 action_log: Vec::new(),
                 #[cfg(feature = "ax")]
+                config: AxConfig::default(),
+                #[cfg(feature = "ax")]
                 fail_list_windows: false,
                 #[cfg(feature = "ax")]
                 fail_perform: false,
@@ -157,6 +171,15 @@ impl MockOs {
         {
             Self { _private: () }
         }
+    }
+
+    #[cfg(feature = "ax")]
+    pub fn with_ax_config(cfg: AxConfig) -> Self {
+        let mock = Self::new();
+        if let Ok(mut g) = mock.state.lock() {
+            g.config = cfg.clamp();
+        }
+        mock
     }
 
     #[cfg(feature = "doctor")]
