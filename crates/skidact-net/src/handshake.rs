@@ -4,7 +4,7 @@ use iroh::endpoint::{
     ApplicationClose, Connection, ConnectionError, RecvStream, SendStream, VarInt,
 };
 use skidact_core::auth::{
-    AuthError, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket, FLAG_ONE_TIME,
+    AuthErrorKind, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket, FLAG_ONE_TIME,
     MAX_TICKET_BYTES,
 };
 use tokio::time::timeout;
@@ -39,10 +39,10 @@ async fn skip_bounded_bytes(recv: &mut RecvStream, mut len: usize) -> Result<(),
         let want = len.min(SKIP_CHUNK_BYTES);
         let slice = chunk
             .get_mut(..want)
-            .ok_or_else(|| NetError::Protocol("skip bounds".into()))?;
+            .ok_or_else(|| NetError::protocol("skip bounds"))?;
         recv.read_exact(slice)
             .await
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+            .map_err(|e| NetError::transport(e.to_string()))?;
         len -= want;
     }
     Ok(())
@@ -55,13 +55,13 @@ pub(crate) async fn client_handshake(
     io_timeout: Duration,
 ) -> Result<(), NetError> {
     if ticket_bytes.is_empty() || ticket_bytes.len() > MAX_TICKET_BYTES {
-        return Err(NetError::Protocol("invalid ticket length".into()));
+        return Err(NetError::protocol("invalid ticket length"));
     }
     timeout(io_timeout, async {
         let (mut s0, mut r0) = conn
             .open_bi()
             .await
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+            .map_err(|e| NetError::transport(e.to_string()))?;
         let _ = s0.set_priority(RPC_PRIORITY);
         let mut frame = Vec::with_capacity(6 + ticket_bytes.len());
         frame.push(HANDSHAKE_VER);
@@ -71,70 +71,68 @@ pub(crate) async fn client_handshake(
         frame.extend_from_slice(ticket_bytes);
         s0.write_all(&frame)
             .await
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+            .map_err(|e| NetError::transport(e.to_string()))?;
         s0.finish()
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+            .map_err(|e| NetError::transport(e.to_string()))?;
 
         let mut ack = [0u8; 2];
         match r0.read_exact(&mut ack).await {
             Ok(()) => {
                 if ack[0] != HANDSHAKE_VER {
-                    return Err(NetError::Protocol(
-                        "unsupported handshake ack version".into(),
-                    ));
+                    return Err(NetError::protocol("unsupported handshake ack version"));
                 }
                 match ack[1] {
                     ACK_OK => Ok(()),
-                    ACK_EXPIRED => Err(NetError::Auth(AuthError::Expired)),
+                    ACK_EXPIRED => Err(NetError::auth_kind(AuthErrorKind::Expired)),
                     ACK_UNSUPPORTED_VERSION => {
-                        Err(NetError::Protocol("unsupported handshake version".into()))
+                        Err(NetError::protocol("unsupported handshake version"))
                     }
-                    ACK_UNSUPPORTED_CRITICAL_TLV => Err(NetError::Protocol(
-                        "unsupported critical handshake TLV".into(),
-                    )),
-                    _ => Err(NetError::Rejected("handshake rejected".into())),
+                    ACK_UNSUPPORTED_CRITICAL_TLV => {
+                        Err(NetError::protocol("unsupported critical handshake TLV"))
+                    }
+                    _ => Err(NetError::rejected("handshake rejected")),
                 }
             }
             Err(e) => match conn.close_reason() {
                 Some(ConnectionError::ApplicationClosed(ApplicationClose {
                     error_code, ..
                 })) if error_code == VarInt::from_u32(CAPACITY_EXCEEDED) => {
-                    Err(NetError::CapacityExceeded)
+                    Err(NetError::capacity_exceeded())
                 }
                 Some(ConnectionError::ApplicationClosed(ApplicationClose {
                     error_code, ..
                 })) if error_code == VarInt::from_u32(EXPIRED) => {
-                    Err(NetError::Auth(AuthError::Expired))
+                    Err(NetError::auth_kind(AuthErrorKind::Expired))
                 }
                 Some(ConnectionError::ApplicationClosed(ApplicationClose {
                     error_code, ..
                 })) if error_code == VarInt::from_u32(REVOKED) => {
-                    Err(NetError::Rejected(format!("handshake rejected: {e}")))
+                    Err(NetError::rejected(format!("handshake rejected: {e}")))
                 }
-                _ => Err(NetError::Transport(format!("handshake read failed: {e}"))),
+                _ => Err(NetError::transport(format!("handshake read failed: {e}"))),
             },
         }
     })
     .await
-    .map_err(|_| NetError::Timeout)?
+    .map_err(|_| NetError::timeout())?
 }
 
 async fn read_handshake_ticket(r0: &mut RecvStream) -> Result<Vec<u8>, (u8, NetError)> {
     let mut hdr = [0u8; 2];
     r0.read_exact(&mut hdr)
         .await
-        .map_err(|e| (ACK_REJECTED, NetError::Transport(e.to_string())))?;
+        .map_err(|e| (ACK_REJECTED, NetError::transport(e.to_string())))?;
     if hdr[0] != HANDSHAKE_VER {
         return Err((
             ACK_UNSUPPORTED_VERSION,
-            NetError::Protocol("unsupported handshake version".into()),
+            NetError::protocol("unsupported handshake version"),
         ));
     }
     let count = hdr[1] as usize;
     if count == 0 || count > MAX_HANDSHAKE_TLVS {
         return Err((
             ACK_REJECTED,
-            NetError::Protocol("invalid handshake TLV count".into()),
+            NetError::protocol("invalid handshake TLV count"),
         ));
     }
     let mut total_bytes = 2usize;
@@ -146,7 +144,7 @@ async fn read_handshake_ticket(r0: &mut RecvStream) -> Result<Vec<u8>, (u8, NetE
         let mut tlv_hdr = [0u8; 4];
         r0.read_exact(&mut tlv_hdr)
             .await
-            .map_err(|e| (ACK_REJECTED, NetError::Transport(e.to_string())))?;
+            .map_err(|e| (ACK_REJECTED, NetError::transport(e.to_string())))?;
         let tag = u16::from_le_bytes([tlv_hdr[0], tlv_hdr[1]]);
         let len = u16::from_le_bytes([tlv_hdr[2], tlv_hdr[3]]) as usize;
         total_bytes = total_bytes
@@ -155,13 +153,13 @@ async fn read_handshake_ticket(r0: &mut RecvStream) -> Result<Vec<u8>, (u8, NetE
             .ok_or_else(|| {
                 (
                     ACK_REJECTED,
-                    NetError::Protocol("handshake exceeds max bytes".into()),
+                    NetError::protocol("handshake exceeds max bytes"),
                 )
             })?;
         if seen_tags.get(..seen_len).is_some_and(|s| s.contains(&tag)) {
             return Err((
                 ACK_REJECTED,
-                NetError::Protocol("duplicate handshake TLV tag".into()),
+                NetError::protocol("duplicate handshake TLV tag"),
             ));
         }
         if let Some(slot) = seen_tags.get_mut(seen_len) {
@@ -172,18 +170,18 @@ async fn read_handshake_ticket(r0: &mut RecvStream) -> Result<Vec<u8>, (u8, NetE
             if len == 0 || len > MAX_TICKET_BYTES {
                 return Err((
                     ACK_REJECTED,
-                    NetError::Protocol("invalid handshake ticket length".into()),
+                    NetError::protocol("invalid handshake ticket length"),
                 ));
             }
             let mut buf = vec![0u8; len];
             r0.read_exact(&mut buf)
                 .await
-                .map_err(|e| (ACK_REJECTED, NetError::Transport(e.to_string())))?;
+                .map_err(|e| (ACK_REJECTED, NetError::transport(e.to_string())))?;
             ticket_buf = Some(buf);
         } else if (tag & CRITICAL_TAG_BIT) != 0 {
             return Err((
                 ACK_UNSUPPORTED_CRITICAL_TLV,
-                NetError::Protocol("unsupported critical handshake TLV".into()),
+                NetError::protocol("unsupported critical handshake TLV"),
             ));
         } else {
             skip_bounded_bytes(r0, len)
@@ -192,18 +190,13 @@ async fn read_handshake_ticket(r0: &mut RecvStream) -> Result<Vec<u8>, (u8, NetE
         }
     }
 
-    ticket_buf.ok_or_else(|| {
-        (
-            ACK_REJECTED,
-            NetError::Protocol("missing ticket TLV".into()),
-        )
-    })
+    ticket_buf.ok_or_else(|| (ACK_REJECTED, NetError::protocol("missing ticket TLV")))
 }
 
 /// Host-side stream-#0 verification of the client's `SKTK` capability ticket with TLV v1 + ACK.
 pub(crate) async fn host_handshake(
     conn: &Connection,
-    issuers: &[[u8; 32]],
+    issuers: &[NodeId],
     peer_id: NodeId,
     revocations: &RevocationSet,
     io_timeout: Duration,
@@ -212,7 +205,7 @@ pub(crate) async fn host_handshake(
         let (mut s0, mut r0) = conn
             .accept_bi()
             .await
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+            .map_err(|e| NetError::transport(e.to_string()))?;
         let _ = s0.set_priority(RPC_PRIORITY);
         let buf = match read_handshake_ticket(&mut r0).await {
             Ok(b) => b,
@@ -225,46 +218,49 @@ pub(crate) async fn host_handshake(
             Ok(s) => s,
             Err(e) => {
                 send_ack_and_wait(s0, ACK_REJECTED).await;
-                return Err(NetError::Auth(e));
+                return Err(e);
             }
         };
         let uv = match UnverifiedTicket::decode(&buf) {
             Ok(uv) => uv,
             Err(e) => {
                 send_ack_and_wait(s0, ACK_REJECTED).await;
-                return Err(NetError::Auth(e));
+                return Err(NetError::auth(e));
             }
         };
         if (uv.flags() & FLAG_ONE_TIME) != 0 {
             send_ack_and_wait(s0, ACK_REJECTED).await;
-            return Err(NetError::Auth(AuthError::PolicyDenied));
+            return Err(NetError::auth_kind(AuthErrorKind::PolicyDenied));
         }
-        let issuer = uv.issuer_pk();
-        let res = if issuers.contains(&issuer) {
-            uv.verify(&issuer, &peer_id.0, now_s, false, revocations, false)
-        } else {
-            Err(AuthError::WrongIssuer)
-        };
-        match res {
+        let issuer = uv.issuer_id();
+        if !issuers.contains(&issuer) {
+            send_ack_and_wait(s0, ACK_REJECTED).await;
+            return Err(NetError::auth_kind(AuthErrorKind::WrongIssuer));
+        }
+        match uv.verify(&issuer, &peer_id, now_s, false, revocations, false) {
             Ok(vt) => {
                 s0.write_all(&[HANDSHAKE_VER, ACK_OK])
                     .await
-                    .map_err(|e| NetError::Transport(e.to_string()))?;
+                    .map_err(|e| NetError::transport(e.to_string()))?;
                 s0.finish()
-                    .map_err(|e| NetError::Transport(e.to_string()))?;
+                    .map_err(|e| NetError::transport(e.to_string()))?;
+                #[cfg(feature = "tracing")]
+                tracing::debug!(%peer_id, "host handshake accepted");
                 Ok(vt)
             }
             Err(e) => {
-                let code = if matches!(e, AuthError::Expired) {
+                #[cfg(feature = "tracing")]
+                tracing::warn!(%peer_id, kind = ?e.kind(), "host handshake rejected");
+                let code = if e.is_expired() {
                     ACK_EXPIRED
                 } else {
                     ACK_REJECTED
                 };
                 send_ack_and_wait(s0, code).await;
-                Err(NetError::Auth(e))
+                Err(NetError::auth(e))
             }
         }
     })
     .await
-    .map_err(|_| NetError::Timeout)?
+    .map_err(|_| NetError::timeout())?
 }

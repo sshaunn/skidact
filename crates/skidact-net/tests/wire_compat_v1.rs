@@ -5,11 +5,12 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
 use skidact_core::auth::{
-    random_ticket_id, AuthError, NodeKeypair, RevocationSet, UnverifiedTicket,
+    random_ticket_id, AuthErrorKind, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket,
 };
+use skidact_core::SharedBytes;
 use skidact_net::{
-    DisconnectReason, Invite, NetConfig, NetError, NetNode, PeerAddr, RpcCallError, TransportMode,
-    UniBackpressure,
+    DisconnectReason, Invite, NetConfig, NetErrorKind, NetNode, PeerAddr, RpcCallErrorKind,
+    TransportMode, UniBackpressure,
 };
 
 fn now_s() -> u64 {
@@ -36,8 +37,8 @@ fn skinv2_and_skaddr2_ignore_unknown_optional_fields() {
     let nid_hex = kp.id().to_hex();
     let ticket = UnverifiedTicket::issue(
         &kp,
-        kp.id().0,
-        [0x88u8; 16],
+        kp.id(),
+        TicketId::from_bytes([0x88u8; 16]),
         1_700_000_000,
         1_700_000_600,
         0,
@@ -73,7 +74,7 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_transport_mode(TransportMode::DirectAndRelay)
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_allow_peers(vec![client_kp.id()])
                 .with_max_per_peer(8),
         )
@@ -90,19 +91,20 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
     };
 
     let host_addr = host.peer_addr();
-    let host_pk = PublicKey::from_bytes(&host_kp.id().0).unwrap();
+    let host_pk = PublicKey::from_bytes(host_kp.id().as_bytes()).unwrap();
     let raw_addr = EndpointAddr::new(host_pk)
         .with_addrs(host_addr.direct_addrs().into_iter().map(TransportAddr::Ip));
 
+    let client_seed: [u8; 32] = client_kp.to_bytes().expose_bytes().try_into().unwrap();
     let ep = Endpoint::builder(presets::Minimal)
-        .secret_key(SecretKey::from_bytes(&client_kp.to_bytes()))
+        .secret_key(SecretKey::from_bytes(&client_seed))
         .bind()
         .await
         .unwrap();
 
     let ticket = UnverifiedTicket::issue(
         &host_kp,
-        client_kp.id().0,
+        client_kp.id(),
         random_ticket_id().unwrap(),
         now_s().saturating_sub(5),
         now_s() + 120,
@@ -190,7 +192,7 @@ async fn rpc_v1_error_split_cancel_reset_and_uni_dgram_roundtrip() {
             Arc::clone(&host_rev),
             NetConfig::default()
                 .with_transport_mode(TransportMode::DirectAndRelay)
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_allow_peers(vec![client_kp.id()])
                 .with_max_uni_streams(8),
         )
@@ -214,7 +216,7 @@ async fn rpc_v1_error_split_cancel_reset_and_uni_dgram_roundtrip() {
     let t_now = now_s();
     let ticket = UnverifiedTicket::issue(
         &host_kp,
-        client_kp.id().0,
+        client_kp.id(),
         tid,
         t_now.saturating_sub(5),
         t_now + 60,
@@ -225,38 +227,35 @@ async fn rpc_v1_error_split_cancel_reset_and_uni_dgram_roundtrip() {
     let inv = Invite::new(host.peer_addr(), ticket);
 
     let (hsess, csess) = tokio::join!(host.accept_peer(), client.connect_invite(&inv));
-    let mut hsess = hsess.unwrap();
-    let mut csess = csess.unwrap();
+    let hsess = hsess.unwrap();
+    let csess = csess.unwrap();
 
     hsess.serve(|_peer, svc, _body| async move {
         if svc == "slow" {
             std::future::pending::<()>().await;
-            return Ok(b"late".to_vec());
+            return Ok(SharedBytes::from_static(b"late"));
         }
         Err("boom".into())
     });
 
     // Business error -> Rejected("boom")
-    assert_eq!(
-        csess.call("mcp", b"hi".to_vec()).await.unwrap_err(),
-        RpcCallError::Rejected("boom".into())
-    );
+    let rej = csess.call("mcp", b"hi".to_vec()).await.unwrap_err();
+    assert_eq!(rej.kind(), RpcCallErrorKind::Rejected);
+    assert_eq!(rej.detail(), Some("boom"));
 
     // Unauthorized service -> AuthRejected(PolicyDenied)
-    assert_eq!(
-        csess.call("other", b"hi".to_vec()).await.unwrap_err(),
-        RpcCallError::AuthRejected(AuthError::PolicyDenied)
-    );
+    let unauth = csess.call("other", b"hi".to_vec()).await.unwrap_err();
+    assert_eq!(unauth.kind(), RpcCallErrorKind::AuthRejected);
+    assert_eq!(unauth.auth_category(), Some(AuthErrorKind::PolicyDenied));
 
     // Cancel mid-flight call() -> ResetOnDrop resets stream and session stays healthy
     let cancel_fut = csess.call("slow", b"wait".to_vec());
     assert!(tokio::time::timeout(Duration::from_millis(50), cancel_fut)
         .await
         .is_err());
-    assert_eq!(
-        csess.call("mcp", b"still-ok".to_vec()).await.unwrap_err(),
-        RpcCallError::Rejected("boom".into())
-    );
+    let still_ok = csess.call("mcp", b"still-ok".to_vec()).await.unwrap_err();
+    assert_eq!(still_ok.kind(), RpcCallErrorKind::Rejected);
+    assert_eq!(still_ok.detail(), Some("boom"));
 
     // Uni & Datagram v1 roundtrip
     let mut urx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
@@ -264,15 +263,17 @@ async fn rpc_v1_error_split_cancel_reset_and_uni_dgram_roundtrip() {
     csess.send_uni("u.x", b"uni-v1".to_vec()).await.unwrap();
     csess.send_datagram("d.x", b"dgram-v1").unwrap();
     let uf = urx.recv().await.unwrap();
-    assert_eq!(uf.payload, b"uni-v1");
+    assert_eq!(uf.payload().as_slice(), b"uni-v1");
     let df = drx.recv().await.unwrap();
-    assert_eq!(df.payload, b"dgram-v1");
+    assert_eq!(df.payload().as_slice(), b"dgram-v1");
 
     // Live-revoked ticket -> deterministic AuthRejected(RevokedOrReplayed), NOT OutcomeUnknown!
     host_rev.revoke(tid, t_now + 60, t_now).unwrap();
+    let rev_err = csess.call("mcp", b"rev".to_vec()).await.unwrap_err();
+    assert_eq!(rev_err.kind(), RpcCallErrorKind::AuthRejected);
     assert_eq!(
-        csess.call("mcp", b"rev".to_vec()).await.unwrap_err(),
-        RpcCallError::AuthRejected(AuthError::RevokedOrReplayed)
+        rev_err.auth_category(),
+        Some(AuthErrorKind::RevokedOrReplayed)
     );
     assert_eq!(csess.wait_closed().await, DisconnectReason::Revoked);
 
@@ -299,7 +300,7 @@ async fn expired_ticket_mid_session_returns_auth_rejected_expired() {
             Arc::clone(&host_rev),
             NetConfig::default()
                 .with_transport_mode(TransportMode::DirectAndRelay)
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_allow_peers(vec![client_kp.id()]),
         )
         .await
@@ -319,7 +320,7 @@ async fn expired_ticket_mid_session_returns_auth_rejected_expired() {
     let t_now = now_s();
     let ticket = UnverifiedTicket::issue(
         &host_kp,
-        client_kp.id().0,
+        client_kp.id(),
         random_ticket_id().unwrap(),
         t_now.saturating_sub(5),
         t_now + 30,
@@ -329,16 +330,17 @@ async fn expired_ticket_mid_session_returns_auth_rejected_expired() {
     .unwrap();
     let inv = Invite::new(host.peer_addr(), ticket);
     let (hsess, csess) = tokio::join!(host.accept_peer(), client.connect_invite(&inv));
-    let mut hsess = hsess.unwrap();
-    let mut csess = csess.unwrap();
+    let hsess = hsess.unwrap();
+    let csess = csess.unwrap();
     hsess.serve(|_p, _s, b| async move { Ok(b) });
 
     // Advance host high-water past ticket expiry -> deterministic AuthRejected(Expired) without sleep
     host_rev
-        .revoke([0xEEu8; 16], t_now + 120, t_now + 60)
+        .revoke(TicketId::from_bytes([0xEEu8; 16]), t_now + 120, t_now + 60)
         .unwrap();
     let err = csess.call("mcp", b"late".to_vec()).await.unwrap_err();
-    assert_eq!(err, RpcCallError::AuthRejected(AuthError::Expired));
+    assert_eq!(err.kind(), RpcCallErrorKind::AuthRejected);
+    assert_eq!(err.auth_category(), Some(AuthErrorKind::Expired));
     assert_eq!(csess.wait_closed().await, DisconnectReason::Expired);
 
     hsess.shutdown().await;
@@ -366,8 +368,8 @@ fn skinv2_ssrf_and_invalid_net_error_checks() {
             .as_bytes()
         )
     );
-    assert!(matches!(
-        PeerAddr::decode(&bad),
-        Err(NetError::InvalidRelayUrl)
-    ));
+    assert_eq!(
+        PeerAddr::decode(&bad).unwrap_err().kind(),
+        NetErrorKind::InvalidRelayUrl
+    );
 }

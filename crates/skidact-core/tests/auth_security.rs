@@ -7,15 +7,18 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(feature = "test-util")]
 use std::sync::Arc;
 
 use skidact_core::auth::{
-    decode_hex, encode_hex, random_ticket_id, validate_topic_name, AuthError, NodeId, NodeKeypair,
-    RevocationSet, UnverifiedTicket, FLAG_ONE_TIME, MAX_REVOCATIONS,
+    decode_hex, encode_hex, random_ticket_id, validate_topic_name, AuthErrorKind, NodeId,
+    NodeKeypair, RevocationSet, TicketId, UnverifiedTicket, FLAG_ONE_TIME, MAX_REVOCATIONS,
 };
 #[cfg(unix)]
 use skidact_core::auth::{load_or_create_keypair, read_secret_file, write_secret_file};
-use skidact_core::clock::{FakeClock, MonoClock, StdMonoClock};
+#[cfg(feature = "test-util")]
+use skidact_core::clock::FakeClock;
+use skidact_core::clock::{MonoClock, StdMonoClock};
 
 #[cfg(target_os = "macos")]
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
@@ -55,12 +58,24 @@ fn keypair_sign_verify_and_redacted_debug() {
     let msg = b"hello skidact";
     let mut sig = kp.sign(msg);
     id.verify(msg, &sig).unwrap();
-    assert_eq!(other.id().verify(msg, &sig), Err(AuthError::BadSignature));
+    assert_eq!(
+        other.id().verify(msg, &sig).unwrap_err().kind(),
+        AuthErrorKind::BadSignature
+    );
     sig[0] ^= 0xff;
-    assert_eq!(id.verify(msg, &sig), Err(AuthError::BadSignature));
+    assert_eq!(
+        id.verify(msg, &sig).unwrap_err().kind(),
+        AuthErrorKind::BadSignature
+    );
 
-    let restored = NodeKeypair::from_bytes(&kp.to_bytes());
+    let kp_secret = kp.to_bytes();
+    assert_eq!(format!("{kp_secret:?}"), "SecretBytes([REDACTED])");
+    let kp_seed: [u8; 32] = kp_secret.expose_bytes().try_into().unwrap();
+    let restored = NodeKeypair::from_bytes(&kp_seed);
     assert_eq!(restored.id(), kp.id());
+
+    let shared = skidact_core::SharedBytes::from_static(b"abc");
+    assert_eq!(format!("{shared:?}"), "SharedBytes(len=3)");
 }
 
 #[test]
@@ -75,8 +90,14 @@ fn topic_validation_and_hex_codec() {
 
     let raw = [0x0f, 0xa5, 0x99];
     assert_eq!(decode_hex(&encode_hex(&raw)).unwrap(), raw);
-    assert_eq!(decode_hex("abc"), Err(AuthError::BadFormat));
-    assert_eq!(decode_hex("zzzz"), Err(AuthError::BadFormat));
+    assert_eq!(
+        decode_hex("abc").unwrap_err().kind(),
+        AuthErrorKind::BadFormat
+    );
+    assert_eq!(
+        decode_hex("zzzz").unwrap_err().kind(),
+        AuthErrorKind::BadFormat
+    );
 }
 
 #[test]
@@ -89,20 +110,21 @@ fn ticket_verify_burn_and_replay_rejection() {
     assert_eq!(
         UnverifiedTicket::issue(
             &issuer,
-            subject.id().0,
+            subject.id(),
             random_ticket_id().unwrap(),
             1000,
             1000 + 86_401,
             FLAG_ONE_TIME,
             vec!["a.deadbeef".into()],
         )
-        .unwrap_err(),
-        AuthError::TtlExceeded
+        .unwrap_err()
+        .kind(),
+        AuthErrorKind::TtlExceeded
     );
 
     let raw = UnverifiedTicket::issue(
         &issuer,
-        subject.id().0,
+        subject.id(),
         random_ticket_id().unwrap(),
         1000,
         1200,
@@ -111,52 +133,60 @@ fn ticket_verify_burn_and_replay_rejection() {
     )
     .unwrap();
     let uv = UnverifiedTicket::decode(&raw).unwrap();
-    assert_eq!(uv.issuer_pk(), issuer.id().0);
+    assert_eq!(uv.issuer_id(), issuer.id());
+    let uv_dbg = format!("{uv:?}");
+    assert!(uv_dbg.contains("allow_pub_len"));
+    assert!(!uv_dbg.contains("a.deadbeef"));
 
     // Wrong issuer / subject / clock / policy
     assert_eq!(
-        uv.verify(&wrong.id().0, &subject.id().0, 1050, true, &rev, false)
-            .unwrap_err(),
-        AuthError::WrongIssuer
+        uv.verify(&wrong.id(), &subject.id(), 1050, true, &rev, false)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::WrongIssuer
     );
     assert_eq!(
-        uv.verify(&issuer.id().0, &wrong.id().0, 1050, true, &rev, false)
-            .unwrap_err(),
-        AuthError::WrongSubject
+        uv.verify(&issuer.id(), &wrong.id(), 1050, true, &rev, false)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::WrongSubject
     );
     assert_eq!(
-        uv.verify(&issuer.id().0, &subject.id().0, 900, true, &rev, false)
-            .unwrap_err(),
-        AuthError::NotYetValid
+        uv.verify(&issuer.id(), &subject.id(), 900, true, &rev, false)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::NotYetValid
     );
     assert_eq!(
-        uv.verify(&issuer.id().0, &subject.id().0, 1200, true, &rev, false)
-            .unwrap_err(),
-        AuthError::Expired
+        uv.verify(&issuer.id(), &subject.id(), 1200, true, &rev, false)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::Expired
     );
 
     // Dry-run does not burn
     let vt = uv
-        .verify(&issuer.id().0, &subject.id().0, 1050, true, &rev, false)
+        .verify(&issuer.id(), &subject.id(), 1050, true, &rev, false)
         .unwrap();
     assert!(vt.can_pub("a.deadbeef"));
     assert!(!vt.can_pub("a.other"));
     assert!(!rev.is_revoked(&vt.ticket_id()));
 
     // Burn succeeds once, then replay is rejected
-    uv.verify(&issuer.id().0, &subject.id().0, 1050, true, &rev, true)
+    uv.verify(&issuer.id(), &subject.id(), 1050, true, &rev, true)
         .unwrap();
     assert!(rev.is_revoked(&vt.ticket_id()));
     assert_eq!(
-        uv.verify(&issuer.id().0, &subject.id().0, 1050, true, &rev, true)
-            .unwrap_err(),
-        AuthError::RevokedOrReplayed
+        uv.verify(&issuer.id(), &subject.id(), 1050, true, &rev, true)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::RevokedOrReplayed
     );
 
     // Session ticket fails require_one_time
     let sess = UnverifiedTicket::issue(
         &issuer,
-        subject.id().0,
+        subject.id(),
         random_ticket_id().unwrap(),
         1000,
         1200,
@@ -167,9 +197,10 @@ fn ticket_verify_burn_and_replay_rejection() {
     assert_eq!(
         UnverifiedTicket::decode(&sess)
             .unwrap()
-            .verify(&issuer.id().0, &subject.id().0, 1050, true, &rev, false)
-            .unwrap_err(),
-        AuthError::PolicyDenied
+            .verify(&issuer.id(), &subject.id(), 1050, true, &rev, false)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::PolicyDenied
     );
 }
 
@@ -204,7 +235,9 @@ fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
     // Symlink rejected
     let sec_path = tmp.path().join("secret.txt");
     write_secret_file(&sec_path, b"hello").unwrap();
-    assert_eq!(&*read_secret_file(&sec_path).unwrap(), "hello");
+    let sec_str = read_secret_file(&sec_path).unwrap();
+    assert_eq!(format!("{sec_str:?}"), "SecretString([REDACTED])");
+    assert_eq!(sec_str.expose_str(), "hello");
 
     let sym = tmp.path().join("sym.txt");
     std::os::unix::fs::symlink(&sec_path, &sym).unwrap();
@@ -214,16 +247,16 @@ fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
     let hard = tmp.path().join("hard.txt");
     fs::hard_link(&sec_path, &hard).unwrap();
     assert_eq!(
-        read_secret_file(&sec_path),
-        Err(AuthError::InsecurePermissions)
+        read_secret_file(&sec_path).unwrap_err().kind(),
+        AuthErrorKind::InsecurePermissions
     );
     fs::remove_file(&hard).unwrap();
 
     // Bad mode (0644) rejected
     fs::set_permissions(&sec_path, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
-        read_secret_file(&sec_path),
-        Err(AuthError::InsecurePermissions)
+        read_secret_file(&sec_path).unwrap_err().kind(),
+        AuthErrorKind::InsecurePermissions
     );
 
     // WAL persistence + compaction
@@ -236,7 +269,7 @@ fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
         .as_secs();
     let tik = UnverifiedTicket::issue(
         &issuer,
-        subject.id().0,
+        subject.id(),
         random_ticket_id().unwrap(),
         now - 10,
         now + 120,
@@ -247,14 +280,15 @@ fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
     let uv = UnverifiedTicket::decode(&tik).unwrap();
     {
         let rev = RevocationSet::with_wal(&wal_path).unwrap();
-        uv.verify(&issuer.id().0, &subject.id().0, now, true, &rev, true)
+        uv.verify(&issuer.id(), &subject.id(), now, true, &rev, true)
             .unwrap();
     }
     let rev2 = RevocationSet::with_wal(&wal_path).unwrap();
     assert_eq!(
-        uv.verify(&issuer.id().0, &subject.id().0, now, true, &rev2, true)
-            .unwrap_err(),
-        AuthError::RevokedOrReplayed
+        uv.verify(&issuer.id(), &subject.id(), now, true, &rev2, true)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::RevokedOrReplayed
     );
 }
 
@@ -303,7 +337,7 @@ fn ntp_rollback_blocked_by_high_water() {
     let now = 1_700_000_100u64;
     let exp_tik = UnverifiedTicket::issue(
         &issuer,
-        subject.id().0,
+        subject.id(),
         random_ticket_id().unwrap(),
         now - 20,
         now + 5,
@@ -314,7 +348,7 @@ fn ntp_rollback_blocked_by_high_water() {
     let rev3 = RevocationSet::new();
     let t_future = UnverifiedTicket::issue(
         &issuer,
-        subject.id().0,
+        subject.id(),
         random_ticket_id().unwrap(),
         now + 10,
         now + 100,
@@ -324,33 +358,37 @@ fn ntp_rollback_blocked_by_high_water() {
     .unwrap();
     UnverifiedTicket::decode(&t_future)
         .unwrap()
-        .verify(&issuer.id().0, &subject.id().0, now + 20, true, &rev3, true)
+        .verify(&issuer.id(), &subject.id(), now + 20, true, &rev3, true)
         .unwrap();
     assert_eq!(
         UnverifiedTicket::decode(&exp_tik)
             .unwrap()
-            .verify(&issuer.id().0, &subject.id().0, now, true, &rev3, false)
-            .unwrap_err(),
-        AuthError::Expired
+            .verify(&issuer.id(), &subject.id(), now, true, &rev3, false)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::Expired
     );
     assert_eq!(MAX_REVOCATIONS, 4096);
 }
 
 #[test]
 fn clock_traits_and_fake_clock_work() {
-    let fake = Arc::new(FakeClock::new(100, 500));
-    assert_eq!(fake.now_unix_s(), 100);
-    assert_eq!(fake.now_ms(), 500);
-    fake.advance_s(5);
-    assert_eq!(fake.now_unix_s(), 105);
-    assert_eq!(fake.now_ms(), 5500);
-    fake.advance_ms(1500);
-    assert_eq!(fake.now_unix_s(), 106);
-    assert_eq!(fake.now_ms(), 7000);
-    fake.set_unix_s(200);
-    fake.set_ms(9000);
-    assert_eq!(fake.now_unix_s(), 200);
-    assert_eq!(fake.now_ms(), 9000);
+    #[cfg(feature = "test-util")]
+    {
+        let fake = Arc::new(FakeClock::new(100, 500));
+        assert_eq!(fake.now_unix_s(), 100);
+        assert_eq!(fake.now_ms(), 500);
+        fake.advance_s(5);
+        assert_eq!(fake.now_unix_s(), 105);
+        assert_eq!(fake.now_ms(), 5500);
+        fake.advance_ms(1500);
+        assert_eq!(fake.now_unix_s(), 106);
+        assert_eq!(fake.now_ms(), 7000);
+        fake.set_unix_s(200);
+        fake.set_ms(9000);
+        assert_eq!(fake.now_unix_s(), 200);
+        assert_eq!(fake.now_ms(), 9000);
+    }
 
     let mono = StdMonoClock::new();
     let mono_copy = mono;
@@ -375,7 +413,7 @@ fn wal_skew_retention_online_compaction_and_large_expired_history() {
         let rev = RevocationSet::with_wal_at(&wal_skew, base_now).unwrap();
         let t1 = UnverifiedTicket::issue(
             &issuer,
-            subject.id().0,
+            subject.id(),
             tid_within,
             base_now - 10,
             base_now + 20,
@@ -385,7 +423,7 @@ fn wal_skew_retention_online_compaction_and_large_expired_history() {
         .unwrap();
         let t2 = UnverifiedTicket::issue(
             &issuer,
-            subject.id().0,
+            subject.id(),
             tid_expired,
             base_now - 10,
             base_now + 5,
@@ -395,11 +433,11 @@ fn wal_skew_retention_online_compaction_and_large_expired_history() {
         .unwrap();
         UnverifiedTicket::decode(&t1)
             .unwrap()
-            .verify(&issuer.id().0, &subject.id().0, base_now, true, &rev, true)
+            .verify(&issuer.id(), &subject.id(), base_now, true, &rev, true)
             .unwrap();
         UnverifiedTicket::decode(&t2)
             .unwrap()
-            .verify(&issuer.id().0, &subject.id().0, base_now, true, &rev, true)
+            .verify(&issuer.id(), &subject.id(), base_now, true, &rev, true)
             .unwrap();
     }
     // Reload at base_now + 35: tid_expired (exp = base_now + 5, +30 = base_now + 35) is dropped,
@@ -418,8 +456,8 @@ fn wal_skew_retention_online_compaction_and_large_expired_history() {
         let step_now = base_now + (i as u64) * 100;
         let tik = UnverifiedTicket::issue(
             &issuer,
-            subject.id().0,
-            tid,
+            subject.id(),
+            TicketId::from_bytes(tid),
             step_now,
             step_now + 50,
             FLAG_ONE_TIME,
@@ -429,8 +467,8 @@ fn wal_skew_retention_online_compaction_and_large_expired_history() {
         UnverifiedTicket::decode(&tik)
             .unwrap()
             .verify(
-                &issuer.id().0,
-                &subject.id().0,
+                &issuer.id(),
+                &subject.id(),
                 step_now + 1,
                 true,
                 &rev_online,
@@ -467,16 +505,16 @@ fn wal_skew_retention_online_compaction_and_large_expired_history() {
         f.sync_all().unwrap();
     }
     let rev_large = RevocationSet::with_wal_at(&wal_large, base_now).unwrap();
-    assert!(!rev_large.is_revoked(&[0u8; 16]));
+    assert!(!rev_large.is_revoked(&TicketId::from_bytes([0u8; 16])));
     assert_eq!(fs::metadata(&wal_large).unwrap().len(), 20);
 }
 
 #[test]
 fn revocation_with_capacity_and_explicit_revoke() {
     let rev = RevocationSet::with_capacity(2);
-    let id1 = [1u8; 16];
-    let id2 = [2u8; 16];
-    let id3 = [3u8; 16];
+    let id1 = TicketId::from_bytes([1u8; 16]);
+    let id2 = TicketId::from_bytes([2u8; 16]);
+    let id3 = TicketId::from_bytes([3u8; 16]);
 
     rev.revoke(id1, 1000, 900).unwrap();
     assert!(rev.is_revoked(&id1));
@@ -487,7 +525,10 @@ fn revocation_with_capacity_and_explicit_revoke() {
     assert!(rev.is_revoked(&id2));
 
     // At capacity: third active revocation fails closed.
-    assert_eq!(rev.revoke(id3, 1000, 900), Err(AuthError::RevocationFull));
+    assert_eq!(
+        rev.revoke(id3, 1000, 900).unwrap_err().kind(),
+        AuthErrorKind::RevocationFull
+    );
 
     // Advancing past expiration + 30s clock skew prunes old entries and frees capacity.
     rev.revoke(id3, 1500, 1031).unwrap();
@@ -495,8 +536,8 @@ fn revocation_with_capacity_and_explicit_revoke() {
     assert!(rev.is_revoked(&id3));
 
     // Verify revoke() preserves burned entries still inside the 30s skew window.
-    let skew_id = [9u8; 16];
-    let other_id = [8u8; 16];
+    let skew_id = TicketId::from_bytes([9u8; 16]);
+    let other_id = TicketId::from_bytes([8u8; 16]);
     let rev_skew = RevocationSet::with_capacity(4);
     rev_skew.revoke(skew_id, 1000, 1000).unwrap();
     rev_skew.revoke(other_id, 1500, 1020).unwrap();
@@ -507,7 +548,7 @@ fn revocation_with_capacity_and_explicit_revoke() {
     let subject = NodeKeypair::generate().unwrap();
     let tik = UnverifiedTicket::issue(
         &issuer,
-        subject.id().0,
+        subject.id(),
         id3,
         1000,
         1500,
@@ -518,9 +559,10 @@ fn revocation_with_capacity_and_explicit_revoke() {
     assert_eq!(
         UnverifiedTicket::decode(&tik)
             .unwrap()
-            .verify(&issuer.id().0, &subject.id().0, 1100, false, &rev, false)
-            .unwrap_err(),
-        AuthError::RevokedOrReplayed
+            .verify(&issuer.id(), &subject.id(), 1100, false, &rev, false)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::RevokedOrReplayed
     );
 }
 
@@ -529,9 +571,9 @@ fn revocation_with_capacity_and_explicit_revoke() {
 fn revocation_wal_capacity_enforced_and_persists() {
     let tmp = TempDir::new("rev_cap");
     let wal_path = tmp.path().join("cap.wal");
-    let id1 = [10u8; 16];
-    let id2 = [11u8; 16];
-    let id3 = [12u8; 16];
+    let id1 = TicketId::from_bytes([10u8; 16]);
+    let id2 = TicketId::from_bytes([11u8; 16]);
+    let id3 = TicketId::from_bytes([12u8; 16]);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -542,8 +584,8 @@ fn revocation_wal_capacity_enforced_and_persists() {
         rev.revoke(id1, now + 100, now).unwrap();
         rev.revoke(id2, now + 100, now).unwrap();
         assert_eq!(
-            rev.revoke(id3, now + 100, now),
-            Err(AuthError::RevocationFull)
+            rev.revoke(id3, now + 100, now).unwrap_err().kind(),
+            AuthErrorKind::RevocationFull
         );
     }
 
@@ -551,8 +593,10 @@ fn revocation_wal_capacity_enforced_and_persists() {
     assert!(reloaded.is_revoked(&id1));
     assert!(reloaded.is_revoked(&id2));
     assert_eq!(
-        RevocationSet::with_wal_capacity(&wal_path, 1).unwrap_err(),
-        AuthError::RevocationFull
+        RevocationSet::with_wal_capacity(&wal_path, 1)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::RevocationFull
     );
 
     // Regression (A3): reloading a WAL with > 4096 live entries under capacity=5000 must succeed.
@@ -570,11 +614,13 @@ fn revocation_wal_capacity_enforced_and_persists() {
     let big_rev = RevocationSet::with_wal_capacity(&wal_big, 5000).unwrap();
     let mut probe = [0u8; 16];
     probe[..8].copy_from_slice(&4100u64.to_le_bytes());
-    assert!(big_rev.is_revoked(&probe));
-    big_rev.revoke([0xAAu8; 16], now + 600, now).unwrap();
+    assert!(big_rev.is_revoked(&TicketId::from_bytes(probe)));
+    big_rev
+        .revoke(TicketId::from_bytes([0xAAu8; 16]), now + 600, now)
+        .unwrap();
     drop(big_rev);
     let big_reloaded = RevocationSet::with_wal_capacity(&wal_big, 5000).unwrap();
-    assert!(big_reloaded.is_revoked(&[0xAAu8; 16]));
+    assert!(big_reloaded.is_revoked(&TicketId::from_bytes([0xAAu8; 16])));
 }
 
 #[cfg(unix)]
@@ -586,10 +632,10 @@ fn v011_1_keypair_no_overwrite_and_wal_torn_tail_recovery() {
     std::fs::create_dir(&dir_sym).unwrap();
     std::fs::set_permissions(&dir_sym, std::fs::Permissions::from_mode(0o700)).unwrap();
     symlink(tmp.path().join("nonexistent"), dir_sym.join("node.key")).unwrap();
-    assert!(matches!(
-        load_or_create_keypair(&dir_sym),
-        Err(AuthError::Io(_))
-    ));
+    assert_eq!(
+        load_or_create_keypair(&dir_sym).unwrap_err().kind(),
+        AuthErrorKind::Io
+    );
     assert!(std::fs::symlink_metadata(dir_sym.join("node.key")).is_ok());
 
     let wal_torn = tmp.path().join("torn.wal");
@@ -601,10 +647,11 @@ fn v011_1_keypair_no_overwrite_and_wal_torn_tail_recovery() {
     bytes.extend_from_slice(&rec[..9]); // 9-byte crash-truncated tail
     write_secret_file(&wal_torn, &bytes).unwrap();
     let recovered = RevocationSet::with_wal_at_capacity(&wal_torn, now, 4).unwrap();
-    assert!(recovered.is_revoked(&[7u8; 16]));
+    assert!(recovered.is_revoked(&TicketId::from_bytes([7u8; 16])));
     assert_eq!(std::fs::metadata(&wal_torn).unwrap().len(), 20 + 36);
 }
 
+#[cfg(feature = "test-util")]
 #[test]
 fn v011_1_fake_clock_subsecond_accumulator() {
     let clock = skidact_core::clock::FakeClock::new(100, 0);
@@ -617,13 +664,13 @@ fn v011_1_fake_clock_subsecond_accumulator() {
 #[test]
 fn wave1_revocation_with_capacity_clamps_bounds() {
     let rev_zero = RevocationSet::with_capacity(0);
-    let id1 = [1u8; 16];
-    let id2 = [2u8; 16];
+    let id1 = TicketId::from_bytes([1u8; 16]);
+    let id2 = TicketId::from_bytes([2u8; 16]);
     rev_zero.revoke(id1, 200, 100).unwrap();
-    assert!(matches!(
-        rev_zero.revoke(id2, 200, 100),
-        Err(AuthError::RevocationFull)
-    ));
+    assert_eq!(
+        rev_zero.revoke(id2, 200, 100).unwrap_err().kind(),
+        AuthErrorKind::RevocationFull
+    );
 
     let rev_huge = RevocationSet::with_capacity(usize::MAX);
     rev_huge.revoke(id1, 200, 100).unwrap();

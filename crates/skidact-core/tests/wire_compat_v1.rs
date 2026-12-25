@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use skidact_core::auth::{
-    encode_hex, load_or_create_keypair, write_secret_file, AuthError, NodeId, NodeKeypair,
-    RevocationSet, UnverifiedTicket, FLAG_ONE_TIME,
+    encode_hex, load_or_create_keypair, write_secret_file, AuthErrorKind, NodeId, NodeKeypair,
+    RevocationSet, TicketId, UnverifiedTicket, FLAG_ONE_TIME,
 };
 use skidact_core::canonical::{
-    action_digest, canonicalize_json_str, schema_hash, StrictJsonError, MAX_JSON_BYTES,
+    action_digest, canonicalize_json_str, schema_hash, StrictJsonErrorKind, MAX_JSON_BYTES,
     MAX_JSON_DEPTH,
 };
 
@@ -56,10 +56,10 @@ fn golden_sktk_v2_and_canonical_json_v1_and_digests() {
     // 1. SKTK v2 deterministic wire vector
     let issuer = NodeKeypair::from_bytes(&[0x11u8; 32]);
     let subject = NodeKeypair::from_bytes(&[0x22u8; 32]).id();
-    let tid = [0x33u8; 16];
+    let tid = TicketId::from_bytes([0x33u8; 16]);
     let raw_tk = UnverifiedTicket::issue(
         &issuer,
-        subject.0,
+        subject,
         tid,
         1_700_000_000,
         1_700_000_600,
@@ -72,7 +72,7 @@ fn golden_sktk_v2_and_canonical_json_v1_and_digests() {
     let rev = RevocationSet::new();
     let vt = UnverifiedTicket::decode(&raw_tk)
         .unwrap()
-        .verify(&issuer.id().0, &subject.0, 1_700_000_010, true, &rev, true)
+        .verify(&issuer.id(), &subject, 1_700_000_010, true, &rev, true)
         .unwrap();
     assert_eq!(vt.ticket_id(), tid);
 
@@ -96,8 +96,10 @@ fn golden_sktk_v2_and_canonical_json_v1_and_digests() {
         r#"{"a":1,"z":"/\"\b\f\n\r\t\u0001\\"}"#
     );
     assert_eq!(
-        canonicalize_json_str(&format!("\"{}\"", "x".repeat(MAX_JSON_BYTES))),
-        Err(StrictJsonError::InputTooLarge)
+        canonicalize_json_str(&format!("\"{}\"", "x".repeat(MAX_JSON_BYTES)))
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::InputTooLarge
     );
     let deep = format!(
         "{}1{}",
@@ -105,17 +107,16 @@ fn golden_sktk_v2_and_canonical_json_v1_and_digests() {
         "]".repeat(MAX_JSON_DEPTH + 1)
     );
     assert_eq!(
-        canonicalize_json_str(&deep),
-        Err(StrictJsonError::DepthExceeded)
+        canonicalize_json_str(&deep).unwrap_err().kind(),
+        StrictJsonErrorKind::DepthExceeded
     );
+    let dup_err = canonicalize_json_str(r#"{"k":1,"k":2}"#).unwrap_err();
+    assert_eq!(dup_err.kind(), StrictJsonErrorKind::DuplicateKey);
+    assert_eq!(dup_err.duplicate_key(), Some("k"));
     assert_eq!(
-        canonicalize_json_str(r#"{"k":1,"k":2}"#),
-        Err(StrictJsonError::DuplicateKey("k".into()))
+        canonicalize_json_str(r#"{"k":1} x"#).unwrap_err().kind(),
+        StrictJsonErrorKind::InvalidJson
     );
-    assert!(matches!(
-        canonicalize_json_str(r#"{"k":1} x"#),
-        Err(StrictJsonError::InvalidJson(_))
-    ));
 
     // 3. Domain-separated schema_hash & action_digest golden vectors
     let sh = schema_hash(r#"{"type":"object","properties":{"a":{"type":"number"}}}"#).unwrap();
@@ -123,7 +124,13 @@ fn golden_sktk_v2_and_canonical_json_v1_and_digests() {
         encode_hex(&sh),
         "a0883d4466b405904728caf1922c238c7ed12c03f79339b017fbe3382d462e6e"
     );
-    let ad = action_digest(&NodeId([0x44u8; 32]), "tool.x", &sh, r#"{"a":1}"#, "appr_1");
+    let ad = action_digest(
+        &NodeId::from_bytes([0x44u8; 32]),
+        "tool.x",
+        &sh,
+        r#"{"a":1}"#,
+        "appr_1",
+    );
     assert_ne!(ad, [0u8; 32]);
 }
 
@@ -154,18 +161,17 @@ fn golden_node_key_v1_upgrade_ro_concurrent_and_bitflips() {
     bad_crc[39] ^= 0x01;
     write_secret_file(&key_path, &bad_crc).unwrap();
     assert_eq!(
-        load_or_create_keypair(&dir_v1).unwrap_err(),
-        AuthError::BadFormat
+        load_or_create_keypair(&dir_v1).unwrap_err().kind(),
+        AuthErrorKind::BadFormat
     );
 
     // Unsupported version / alg_id rejected
     let mut bad_ver = expected;
     bad_ver[4] = 2;
     write_secret_file(&key_path, &bad_ver).unwrap();
-    assert_eq!(
-        load_or_create_keypair(&dir_v1).unwrap_err(),
-        AuthError::UnsupportedVersion(2)
-    );
+    let ver_err = load_or_create_keypair(&dir_v1).unwrap_err();
+    assert_eq!(ver_err.kind(), AuthErrorKind::UnsupportedVersion);
+    assert_eq!(ver_err.unsupported_version(), Some(2));
 
     // Legacy 32B upgrade in 0o700 dir
     let dir_upg = tmp.0.join("upg");
@@ -209,8 +215,8 @@ fn golden_wal_v1_rollback_bitflip_and_atomicity() {
     // 5. WAL v1 exact 20B header + 36B record + clock rollback + mid/tail bitflips + atomicity
     let tmp = TempDir::new("wal_v1").unwrap();
     let wal_path = tmp.0.join("state.wal");
-    let t1 = [0xAAu8; 16];
-    let t2 = [0xBBu8; 16];
+    let t1 = TicketId::from_bytes([0xAAu8; 16]);
+    let t2 = TicketId::from_bytes([0xBBu8; 16]);
 
     {
         let rev = RevocationSet::with_wal_at_capacity(&wal_path, 2000, 4).unwrap();
@@ -236,8 +242,10 @@ fn golden_wal_v1_rollback_bitflip_and_atomicity() {
     let wal_mid = tmp.0.join("mid_bad.wal");
     write_secret_file(&wal_mid, &mid_bad).unwrap();
     assert_eq!(
-        RevocationSet::with_wal_at_capacity(&wal_mid, 2200, 4).unwrap_err(),
-        AuthError::BadFormat
+        RevocationSet::with_wal_at_capacity(&wal_mid, 2200, 4)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::BadFormat
     );
 
     // Final-record bitflip -> Fail-Closed BadFormat (never treated as crash tail)
@@ -247,8 +255,10 @@ fn golden_wal_v1_rollback_bitflip_and_atomicity() {
     let wal_end = tmp.0.join("end_bad.wal");
     write_secret_file(&wal_end, &end_bad).unwrap();
     assert_eq!(
-        RevocationSet::with_wal_at_capacity(&wal_end, 2200, 4).unwrap_err(),
-        AuthError::BadFormat
+        RevocationSet::with_wal_at_capacity(&wal_end, 2200, 4)
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::BadFormat
     );
 
     // Atomicity: if WAL compaction write fails (0o500 dir), high_water & entries are NOT mutated
@@ -262,7 +272,7 @@ fn golden_wal_v1_rollback_bitflip_and_atomicity() {
     // Force compaction on next burn by setting dir read-only after wal_records reaches capacity*2:
     let rev_atom2 = RevocationSet::with_wal_at_capacity(&wal_atom, 2100, 2).unwrap();
     for i in 0..4u8 {
-        let id = [i + 1; 16];
+        let id = TicketId::from_bytes([i + 1; 16]);
         rev_atom2
             .revoke(id, 2200 + u64::from(i) * 100, 2100 + u64::from(i) * 100)
             .unwrap();
@@ -270,12 +280,13 @@ fn golden_wal_v1_rollback_bitflip_and_atomicity() {
     // Now wal_records == 4 (capacity*2), next revoke triggers compaction in dir_atom:
     fs::set_permissions(&dir_atom, fs::Permissions::from_mode(0o500)).unwrap();
     let hw_before = rev_atom2.high_water_unix_s();
-    let err = rev_atom2.revoke([0xEEu8; 16], 3000, 2500).unwrap_err();
+    let ee_id = TicketId::from_bytes([0xEEu8; 16]);
+    let err = rev_atom2.revoke(ee_id, 3000, 2500).unwrap_err();
     assert!(matches!(
-        err,
-        AuthError::InsecurePermissions | AuthError::Io(_)
+        err.kind(),
+        AuthErrorKind::InsecurePermissions | AuthErrorKind::Io
     ));
     assert_eq!(rev_atom2.high_water_unix_s(), hw_before);
-    assert!(!rev_atom2.is_revoked(&[0xEEu8; 16]));
+    assert!(!rev_atom2.is_revoked(&ee_id));
     fs::set_permissions(&dir_atom, fs::Permissions::from_mode(0o700)).unwrap();
 }

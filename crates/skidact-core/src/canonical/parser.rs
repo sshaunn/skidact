@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
-use super::{JsonVal, StrictJsonError, MAX_JSON_DEPTH, MAX_SAFE_INT};
+use super::{JsonVal, StrictJsonError, StrictJsonErrorKind, MAX_JSON_DEPTH, MAX_SAFE_INT};
 
 fn err(msg: &str) -> StrictJsonError {
-    StrictJsonError::InvalidJson(msg.into())
+    StrictJsonError::with_detail(StrictJsonErrorKind::InvalidJson, msg.into())
 }
 
 pub(super) struct Parser<'a> {
@@ -214,9 +214,11 @@ impl<'a> Parser<'a> {
             .get(start..self.pos)
             .ok_or_else(|| err("number slice"))?;
         if is_float {
-            let f: f64 = text.parse().map_err(|_| StrictJsonError::UnsafeNumber)?;
+            let f: f64 = text
+                .parse()
+                .map_err(|_| StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber))?;
             if !f.is_finite() || f.abs() > MAX_SAFE_INT as f64 {
-                return Err(StrictJsonError::UnsafeNumber);
+                return Err(StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber));
             }
             if f == 0.0 {
                 return Ok(JsonVal::Int(0));
@@ -226,9 +228,11 @@ impl<'a> Parser<'a> {
             }
             Ok(JsonVal::Float(f))
         } else {
-            let i: i64 = text.parse().map_err(|_| StrictJsonError::UnsafeNumber)?;
+            let i: i64 = text
+                .parse()
+                .map_err(|_| StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber))?;
             if !(-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&i) {
-                return Err(StrictJsonError::UnsafeNumber);
+                return Err(StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber));
             }
             Ok(JsonVal::Int(i))
         }
@@ -236,7 +240,7 @@ impl<'a> Parser<'a> {
 
     fn parse_array(&mut self, depth: usize) -> Result<JsonVal<'a>, StrictJsonError> {
         if depth >= MAX_JSON_DEPTH {
-            return Err(StrictJsonError::DepthExceeded);
+            return Err(StrictJsonError::new(StrictJsonErrorKind::DepthExceeded));
         }
         self.pos += 1;
         self.skip_ws();
@@ -258,7 +262,7 @@ impl<'a> Parser<'a> {
 
     fn parse_object(&mut self, depth: usize) -> Result<JsonVal<'a>, StrictJsonError> {
         if depth >= MAX_JSON_DEPTH {
-            return Err(StrictJsonError::DepthExceeded);
+            return Err(StrictJsonError::new(StrictJsonErrorKind::DepthExceeded));
         }
         self.pos += 1;
         self.skip_ws();
@@ -284,7 +288,10 @@ impl<'a> Parser<'a> {
                     for pair in out.windows(2) {
                         if let [a, b] = pair {
                             if a.0 == b.0 {
-                                return Err(StrictJsonError::DuplicateKey(a.0.to_string()));
+                                return Err(StrictJsonError::with_detail(
+                                    StrictJsonErrorKind::DuplicateKey,
+                                    a.0.to_string(),
+                                ));
                             }
                         }
                     }

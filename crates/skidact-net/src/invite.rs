@@ -5,7 +5,7 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::{EndpointAddr, PublicKey, RelayUrl, TransportAddr};
 use serde::{Deserialize, Serialize};
 
-use crate::node::sanitize_addr;
+use crate::node_access::sanitize_addr;
 use crate::ssrf::validate_relay_url_safe;
 use crate::NetError;
 use skidact_core::auth::{NodeId, UnverifiedTicket, MAX_TICKET_BYTES};
@@ -53,29 +53,33 @@ fn encode_addr_parts(
     let relays: Vec<String> = clean.relay_urls().map(ToString::to_string).collect();
     let addrs: Vec<String> = clean.ip_addrs().map(ToString::to_string).collect();
     if relays.len() > MAX_RELAYS || addrs.len() > MAX_IPS {
-        return Err(NetError::Protocol("too many addrs".into()));
+        return Err(NetError::protocol("too many addrs"));
     }
     if relays.iter().any(|r| r.len() > MAX_RELAY_URL_LEN) {
-        return Err(NetError::Protocol("relay url too long".into()));
+        return Err(NetError::protocol("relay url too long"));
     }
-    Ok((NodeId(*clean.id.as_bytes()).to_hex(), relays, addrs))
+    Ok((
+        NodeId::from_bytes(*clean.id.as_bytes()).to_hex(),
+        relays,
+        addrs,
+    ))
 }
 
 fn decode_b64_json<T: for<'de> Deserialize<'de>>(raw: &str, prefix: &str) -> Result<T, NetError> {
     let b64 = raw
         .trim()
         .strip_prefix(prefix)
-        .ok_or_else(|| NetError::Protocol("bad prefix".into()))?;
+        .ok_or_else(|| NetError::protocol("bad prefix"))?;
     if b64.len() > MAX_INVITE_BYTES * 4 / 3 + 4 {
-        return Err(NetError::Protocol("payload too large".into()));
+        return Err(NetError::protocol("payload too large"));
     }
     let bytes = BASE64URL_NOPAD
         .decode(b64.as_bytes())
-        .map_err(|_| NetError::Protocol("bad base64".into()))?;
+        .map_err(|_| NetError::protocol("bad base64"))?;
     if bytes.len() > MAX_INVITE_BYTES {
-        return Err(NetError::Protocol("payload too large".into()));
+        return Err(NetError::protocol("payload too large"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| NetError::Protocol("bad json".into()))
+    serde_json::from_slice(&bytes).map_err(|_| NetError::protocol("bad json"))
 }
 
 fn parse_endpoint_addr(
@@ -85,17 +89,17 @@ fn parse_endpoint_addr(
     allow_private_relays: bool,
 ) -> Result<PeerAddr, NetError> {
     if relays.len() > MAX_RELAYS || raw_addrs.len() > MAX_IPS {
-        return Err(NetError::Protocol("bad header".into()));
+        return Err(NetError::protocol("bad header"));
     }
     let node_id = NodeId::from_hex(node_id_hex)?;
-    let pk = PublicKey::from_bytes(&node_id.0)
-        .map_err(|_| NetError::Protocol("invalid pubkey".into()))?;
+    let pk = PublicKey::from_bytes(node_id.as_bytes())
+        .map_err(|_| NetError::protocol("invalid pubkey"))?;
     let mut addrs = Vec::with_capacity(relays.len() + raw_addrs.len());
     for raw_url in relays {
         if raw_url.len() > MAX_RELAY_URL_LEN {
-            return Err(NetError::InvalidRelayUrl);
+            return Err(NetError::invalid_relay_url());
         }
-        let url: RelayUrl = raw_url.parse().map_err(|_| NetError::InvalidRelayUrl)?;
+        let url: RelayUrl = raw_url.parse().map_err(|_| NetError::invalid_relay_url())?;
         if !allow_private_relays {
             validate_relay_url_safe(&url)?;
         }
@@ -104,7 +108,7 @@ fn parse_endpoint_addr(
     for raw_sa in raw_addrs {
         let sa: SocketAddr = raw_sa
             .parse()
-            .map_err(|_| NetError::Protocol("bad socket addr".into()))?;
+            .map_err(|_| NetError::protocol("bad socket addr"))?;
         addrs.push(TransportAddr::Ip(sa));
     }
     Ok(PeerAddr(sanitize_addr(
@@ -114,7 +118,7 @@ fn parse_endpoint_addr(
 
 impl PeerAddr {
     pub fn node_id(&self) -> NodeId {
-        NodeId(*self.0.id.as_bytes())
+        NodeId::from_bytes(*self.0.id.as_bytes())
     }
 
     pub fn relay_urls(&self) -> Vec<String> {
@@ -138,9 +142,9 @@ impl PeerAddr {
             relays,
             addrs,
         };
-        let json = serde_json::to_vec(&wire).map_err(|e| NetError::Protocol(e.to_string()))?;
+        let json = serde_json::to_vec(&wire).map_err(|e| NetError::protocol(e.to_string()))?;
         if json.len() > MAX_INVITE_BYTES {
-            return Err(NetError::Protocol("peer addr exceeds max bytes".into()));
+            return Err(NetError::protocol("peer addr exceeds max bytes"));
         }
         Ok(format!("{ADDR_PREFIX}{}", BASE64URL_NOPAD.encode(&json)))
     }
@@ -153,7 +157,7 @@ impl PeerAddr {
     pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let wire: PeerAddrWire = decode_b64_json(raw, ADDR_PREFIX)?;
         if wire.v != INVITE_VER {
-            return Err(NetError::Protocol("bad peer addr header".into()));
+            return Err(NetError::protocol("bad peer addr header"));
         }
         parse_endpoint_addr(&wire.node_id, wire.relays, wire.addrs, allow_private_relays)
     }
@@ -211,7 +215,7 @@ impl Invite {
     pub fn encode_with_options(&self, allow_private_relays: bool) -> Result<String, NetError> {
         let (node_id, relays, addrs) = encode_addr_parts(&self.addr.0, allow_private_relays)?;
         if self.ticket.len() > MAX_TICKET_BYTES {
-            return Err(NetError::Protocol("invite field too large".into()));
+            return Err(NetError::protocol("invite field too large"));
         }
         let _ = UnverifiedTicket::decode(&self.ticket)?;
         let wire = InviteWire {
@@ -221,9 +225,9 @@ impl Invite {
             addrs,
             ticket: BASE64URL_NOPAD.encode(&self.ticket),
         };
-        let json = serde_json::to_vec(&wire).map_err(|e| NetError::Protocol(e.to_string()))?;
+        let json = serde_json::to_vec(&wire).map_err(|e| NetError::protocol(e.to_string()))?;
         if json.len() > MAX_INVITE_BYTES {
-            return Err(NetError::Protocol("invite exceeds max bytes".into()));
+            return Err(NetError::protocol("invite exceeds max bytes"));
         }
         Ok(format!("{INVITE_PREFIX}{}", BASE64URL_NOPAD.encode(&json)))
     }
@@ -238,15 +242,15 @@ impl Invite {
     pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let wire: InviteWire = decode_b64_json(raw, INVITE_PREFIX)?;
         if wire.v != INVITE_VER {
-            return Err(NetError::Protocol("bad invite header".into()));
+            return Err(NetError::protocol("bad invite header"));
         }
         let addr =
             parse_endpoint_addr(&wire.node_id, wire.relays, wire.addrs, allow_private_relays)?;
         let ticket = BASE64URL_NOPAD
             .decode(wire.ticket.as_bytes())
-            .map_err(|_| NetError::Protocol("bad invite ticket base64".into()))?;
+            .map_err(|_| NetError::protocol("bad invite ticket base64"))?;
         if ticket.len() > MAX_TICKET_BYTES {
-            return Err(NetError::Protocol("ticket too large".into()));
+            return Err(NetError::protocol("ticket too large"));
         }
         let _ = UnverifiedTicket::decode(&ticket)?;
         Ok(Self { addr, ticket })
@@ -269,10 +273,10 @@ mod tests {
     #[test]
     fn sanitize_and_encode_ssrf_guards() {
         let kp = NodeKeypair::generate().unwrap();
-        let pk = PublicKey::from_bytes(&kp.id().0).unwrap();
+        let pk = PublicKey::from_bytes(kp.id().as_bytes()).unwrap();
         let ticket = UnverifiedTicket::issue(
             &kp,
-            kp.id().0,
+            kp.id(),
             random_ticket_id().unwrap(),
             now_s(),
             now_s() + 60,
@@ -317,15 +321,19 @@ mod tests {
         ] {
             let bad_addr = EndpointAddr::new(pk).with_relay_url(bad_relay.parse().unwrap());
             let bad_inv = Invite::new(PeerAddr(bad_addr), ticket.clone());
-            assert!(
-                matches!(bad_inv.encode(), Err(NetError::InvalidRelayUrl)),
+            assert_eq!(
+                bad_inv.encode().unwrap_err().kind(),
+                crate::NetErrorKind::InvalidRelayUrl,
                 "encode must reject {bad_relay}"
             );
         }
 
         // Encode rejects malformed ticket and >16 IPs
         let bad_ticket_inv = Invite::new(PeerAddr(EndpointAddr::new(pk)), vec![0u8; 32]);
-        assert!(matches!(bad_ticket_inv.encode(), Err(NetError::Auth(_))));
+        assert_eq!(
+            bad_ticket_inv.encode().unwrap_err().kind(),
+            crate::NetErrorKind::Auth
+        );
 
         let mut many_addrs = Vec::new();
         for i in 1..=17u8 {
@@ -338,6 +346,9 @@ mod tests {
             PeerAddr(EndpointAddr::new(pk).with_addrs(many_addrs)),
             ticket,
         );
-        assert!(matches!(too_many_ips.encode(), Err(NetError::Protocol(_))));
+        assert_eq!(
+            too_many_ips.encode().unwrap_err().kind(),
+            crate::NetErrorKind::Protocol
+        );
     }
 }

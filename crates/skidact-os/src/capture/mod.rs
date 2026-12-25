@@ -3,10 +3,14 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_display;
 
+use core::fmt;
+
+use skidact_core::SharedBytes;
+
+#[cfg(not(target_os = "macos"))]
+pub use crate::stub::StubScreenCapture as NativeScreenCapture;
 #[cfg(target_os = "macos")]
 pub use macos::NativeScreenCapture;
-
-use serde::{Deserialize, Serialize};
 
 use crate::error::OsError;
 
@@ -19,12 +23,32 @@ pub const DEFAULT_MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 /// Default capture timeout in milliseconds.
 pub const DEFAULT_CAPTURE_TIMEOUT_MS: u64 = 5_000;
 
-/// Platform-agnostic display identifier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct DisplayId(pub u32);
+/// Opaque platform-agnostic display identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DisplayId(u64);
+
+impl DisplayId {
+    #[must_use]
+    pub const fn from_raw(id: u64) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub const fn as_raw(&self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for DisplayId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
 
 /// Logical display bounds in screen points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DisplayBounds {
     pub x: i32,
     pub y: i32,
@@ -32,8 +56,23 @@ pub struct DisplayBounds {
     pub height: u32,
 }
 
+impl DisplayBounds {
+    /// Converts logical point dimensions into physical pixel dimensions using `scale_factor_milli`.
+    #[must_use]
+    pub fn to_physical_px(&self, scale_factor_milli: u32) -> (u32, u32) {
+        let scale = u64::from(scale_factor_milli.max(1));
+        let w = (u64::from(self.width) * scale + 500) / 1000;
+        let h = (u64::from(self.height) * scale + 500) / 1000;
+        (
+            u32::try_from(w).unwrap_or(u32::MAX),
+            u32::try_from(h).unwrap_or(u32::MAX),
+        )
+    }
+}
+
 /// Metadata describing a physical or virtual display.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DisplayInfo {
     pub id: DisplayId,
     pub bounds_points: DisplayBounds,
@@ -44,9 +83,17 @@ pub struct DisplayInfo {
     pub is_primary: bool,
 }
 
+impl DisplayInfo {
+    #[must_use]
+    pub fn scale_factor(&self) -> f64 {
+        f64::from(self.scale_factor_milli) / 1000.0
+    }
+}
+
 /// Target surface for a screen capture operation.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CaptureTarget {
     Display(DisplayId),
     Window { pid: i32, os_window_id: u64 },
@@ -56,15 +103,16 @@ pub enum CaptureTarget {
 impl From<crate::ax::WindowId> for CaptureTarget {
     fn from(w: crate::ax::WindowId) -> Self {
         Self::Window {
-            pid: w.pid,
-            os_window_id: w.os_window_id,
+            pid: w.pid(),
+            os_window_id: w.os_window_id(),
         }
     }
 }
 
 /// Pixel layout of a captured frame buffer.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PixelFormat {
     Rgba8,
     Bgra8,
@@ -72,7 +120,8 @@ pub enum PixelFormat {
 
 /// Color space of a captured frame buffer.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ColorSpace {
     Srgb,
     DisplayP3,
@@ -80,7 +129,8 @@ pub enum ColorSpace {
 }
 
 /// Bounded options controlling screen capture output and timeouts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CaptureOptions {
     pub pixel_format: PixelFormat,
     pub color_space: ColorSpace,
@@ -109,6 +159,7 @@ impl Default for CaptureOptions {
 
 impl CaptureOptions {
     /// Clamps dimensions, buffer limits, and timeouts to safe bounds.
+    #[must_use]
     pub fn clamp(self) -> Self {
         Self {
             pixel_format: self.pixel_format,
@@ -124,7 +175,8 @@ impl CaptureOptions {
 }
 
 /// Compact raw pixel buffer produced by a screen capture.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RawFrame {
     pub width: u32,
     pub height: u32,
@@ -133,7 +185,15 @@ pub struct RawFrame {
     pub color_space: ColorSpace,
     pub content_rect_points: Option<DisplayBounds>,
     pub scale_factor_milli: u32,
-    pub data: Vec<u8>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_bytes"))]
+    pub data: SharedBytes,
+}
+
+impl RawFrame {
+    #[must_use]
+    pub fn scale_factor(&self) -> f64 {
+        f64::from(self.scale_factor_milli) / 1000.0
+    }
 }
 
 /// Cross-platform screen capture interface.

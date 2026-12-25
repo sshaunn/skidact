@@ -4,15 +4,52 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use skidact_core::auth::NodeId;
+use skidact_core::SharedBytes;
 use tokio::sync::Notify;
 
 /// One received unidirectional stream frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UniFrame {
-    pub peer_id: NodeId,
-    pub topic: String,
-    pub seq: u64,
-    pub payload: Vec<u8>,
+    peer_id: NodeId,
+    topic: String,
+    seq: u64,
+    payload: SharedBytes,
+}
+
+impl UniFrame {
+    pub(crate) fn new(peer_id: NodeId, topic: String, seq: u64, payload: SharedBytes) -> Self {
+        Self {
+            peer_id,
+            topic,
+            seq,
+            payload,
+        }
+    }
+
+    #[must_use]
+    pub fn peer_id(&self) -> NodeId {
+        self.peer_id
+    }
+
+    #[must_use]
+    pub fn topic(&self) -> &str {
+        &self.topic
+    }
+
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    #[must_use]
+    pub fn payload(&self) -> &SharedBytes {
+        &self.payload
+    }
+
+    #[must_use]
+    pub fn into_payload(self) -> SharedBytes {
+        self.payload
+    }
 }
 
 /// Bounded backpressure policy for `UniReceiver`.
@@ -209,10 +246,10 @@ mod tests {
 
     fn mk_frame(topic: &str, seq: u64) -> UniFrame {
         UniFrame {
-            peer_id: NodeId([1u8; 32]),
+            peer_id: NodeId::from_bytes([1u8; 32]),
             topic: topic.to_string(),
             seq,
-            payload: vec![seq as u8],
+            payload: vec![seq as u8].into(),
         }
     }
 

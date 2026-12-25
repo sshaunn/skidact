@@ -9,7 +9,9 @@ use crate::ax::macos_win::{
     read_bounds, read_label, read_role, read_role_and_subrole, read_str_attr, resolve_ax_window,
 };
 use crate::ax::sanitize::sanitize_text;
-use crate::ax::{AxBounds, AxConfig, AxFilter, AxNode, AxSnapshot, AxValue, WindowId};
+use crate::ax::{
+    AxBounds, AxConfig, AxFilter, AxNode, AxRole, AxSnapshot, AxValue, ElementHandle, WindowId,
+};
 use crate::error::OsError;
 
 const WALK_DEADLINE: Duration = Duration::from_secs(2);
@@ -234,8 +236,9 @@ fn snapshot_from_elem(
         truncated: false,
     };
     let root = walk_ax(root_elem, 1, &mut ctx).unwrap_or_else(|| AxNode {
-        handle: format!("e{epoch}:n0"),
+        handle: ElementHandle::new(format!("e{epoch}:n0")),
         role: "AXWindow".to_string(),
+        canonical_role: AxRole::Window,
         ..AxNode::default()
     });
     if merge_handles {
@@ -330,10 +333,12 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         return None;
     }
 
+    let canonical_role = AxRole::from_platform_role(&role);
     if !is_match && depth > 1 {
         return Some(AxNode {
-            handle: String::new(),
+            handle: ElementHandle::default(),
             role,
+            canonical_role,
             subrole,
             actions,
             children,
@@ -359,8 +364,9 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
     let bounds = read_bounds(elem);
 
     Some(AxNode {
-        handle,
+        handle: ElementHandle::new(handle),
         role,
+        canonical_role,
         title,
         value,
         typed_value,

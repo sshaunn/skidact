@@ -1,0 +1,94 @@
+use std::time::Duration;
+
+/// Live QUIC path statistics snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransportStats {
+    rtt: Duration,
+    is_relay: bool,
+    cwnd: u64,
+    lost_bytes: u64,
+    sent_bytes: u64,
+    congestion_events: u64,
+    bandwidth_estimate: Option<u64>,
+    lost_packets: u64,
+    sent_packets: u64,
+    path_id: u64,
+    current_mtu: u16,
+}
+
+impl TransportStats {
+    pub(crate) fn from_path_stats(
+        is_relay: bool,
+        path_id: u64,
+        ps: &iroh::endpoint::PathStats,
+    ) -> Self {
+        Self {
+            rtt: ps.rtt,
+            is_relay,
+            cwnd: ps.cwnd,
+            lost_bytes: ps.lost_bytes,
+            sent_bytes: ps.sent_bytes,
+            congestion_events: ps.congestion_events,
+            bandwidth_estimate: ps.bandwidth_estimate,
+            lost_packets: ps.lost_packets,
+            sent_packets: ps.sent_packets,
+            path_id,
+            current_mtu: ps.current_mtu,
+        }
+    }
+
+    #[must_use]
+    pub fn rtt(&self) -> Duration {
+        self.rtt
+    }
+
+    #[must_use]
+    pub fn is_relay(&self) -> bool {
+        self.is_relay
+    }
+
+    #[must_use]
+    pub fn cwnd(&self) -> u64 {
+        self.cwnd
+    }
+
+    #[must_use]
+    pub fn lost_bytes(&self) -> u64 {
+        self.lost_bytes
+    }
+
+    #[must_use]
+    pub fn sent_bytes(&self) -> u64 {
+        self.sent_bytes
+    }
+
+    #[must_use]
+    pub fn congestion_events(&self) -> u64 {
+        self.congestion_events
+    }
+
+    #[must_use]
+    pub fn bandwidth_estimate(&self) -> Option<u64> {
+        self.bandwidth_estimate
+    }
+
+    #[must_use]
+    pub fn lost_packets(&self) -> u64 {
+        self.lost_packets
+    }
+
+    #[must_use]
+    pub fn sent_packets(&self) -> u64 {
+        self.sent_packets
+    }
+
+    #[must_use]
+    pub fn path_id(&self) -> u64 {
+        self.path_id
+    }
+
+    #[must_use]
+    pub fn current_mtu(&self) -> u16 {
+        self.current_mtu
+    }
+}

@@ -20,7 +20,7 @@ use skidact_mcp::mcp::net_helpers::{
 };
 use skidact_mcp::mcp::protocol::{serve_mcp_stdio, RpcCallFn};
 use skidact_mcp::mcp::registry::{ToolDef, ToolHandler, ToolRegistry, ToolRisk};
-use skidact_mcp::mcp::strict_json::{canonicalize_json_str, StrictJsonError};
+use skidact_mcp::mcp::strict_json::canonicalize_json_str;
 use skidact_mcp::mcp::wire::{McpRpcReq, McpRpcRes};
 use skidact_mcp::BoxFuture;
 use skidact_net::Invite;
@@ -49,27 +49,34 @@ impl Drop for TempDir {
 
 #[test]
 fn strict_json_rejects_dup_keys_depth_and_unsafe_numbers() {
-    assert!(matches!(
-        canonicalize_json_str(r#"{"a":1,"a":2}"#),
-        Err(StrictJsonError::DuplicateKey(_))
-    ));
+    use skidact_core::canonical::StrictJsonErrorKind;
     assert_eq!(
-        canonicalize_json_str("1e20"),
-        Err(StrictJsonError::UnsafeNumber)
+        canonicalize_json_str(r#"{"a":1,"a":2}"#)
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::DuplicateKey
     );
     assert_eq!(
-        canonicalize_json_str("9007199254740992"),
-        Err(StrictJsonError::UnsafeNumber)
+        canonicalize_json_str("1e20").unwrap_err().kind(),
+        StrictJsonErrorKind::UnsafeNumber
+    );
+    assert_eq!(
+        canonicalize_json_str("9007199254740992")
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::UnsafeNumber
     );
     let deep = format!("{}1{}", "[".repeat(33), "]".repeat(33));
     assert_eq!(
-        canonicalize_json_str(&deep),
-        Err(StrictJsonError::DepthExceeded)
+        canonicalize_json_str(&deep).unwrap_err().kind(),
+        StrictJsonErrorKind::DepthExceeded
     );
-    assert!(matches!(
-        canonicalize_json_str(r#"{"a":1} trailing"#),
-        Err(StrictJsonError::InvalidJson(_))
-    ));
+    assert_eq!(
+        canonicalize_json_str(r#"{"a":1} trailing"#)
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::InvalidJson
+    );
     assert_eq!(
         canonicalize_json_str(r#"{"b":2,"a":1}"#).unwrap(),
         r#"{"a":1,"b":2}"#
@@ -121,12 +128,17 @@ fn pending_store_atomic_execute_and_display_sanitizer() {
         )
         .unwrap();
     store
-        .set_approved("appr_1", vec![1, 2, 3], [9u8; 32], now)
+        .set_approved(
+            "appr_1",
+            vec![1, 2, 3],
+            skidact_core::auth::NodeId::from_bytes([9u8; 32]),
+            now,
+        )
         .unwrap();
     assert!(store.try_begin_execute("appr_1", &other, now).is_err());
-    let (_item, tik, pk) = store.try_begin_execute("appr_1", &peer, now).unwrap();
+    let lease = store.try_begin_execute("appr_1", &peer, now).unwrap();
     assert!(store.try_begin_execute("appr_1", &peer, now).is_err());
-    store.revert_to_approved("appr_1", tik, pk);
+    store.revert_to_approved("appr_1", lease.ticket_bytes().to_vec(), lease.approver_id());
     assert!(store.try_begin_execute("appr_1", &peer, now).is_ok());
 
     let clean = sanitize_display("ok\x1b[31mred\x1b[0m\u{202E}evil");
@@ -221,7 +233,7 @@ for line in sys.stdin:
     let pre_host = McpHost::new(
         pre_reg,
         Arc::new(ApprovalVerifier::new(
-            vec![approver_kp.id().0],
+            vec![approver_kp.id()],
             Arc::clone(&rev),
         )),
         None,
@@ -284,7 +296,7 @@ for line in sys.stdin:
     let host = Arc::new(McpHost::new(
         reg,
         Arc::new(ApprovalVerifier::new(
-            vec![approver_kp.id().0],
+            vec![approver_kp.id()],
             Arc::clone(&rev),
         )),
         None,
@@ -431,8 +443,10 @@ for line in sys.stdin:
 async fn protocol_and_strict_json_edge_cases() {
     // canonicalize_json_str validation branches
     assert_eq!(
-        canonicalize_json_str("[1, 9007199254740992]").unwrap_err(),
-        StrictJsonError::UnsafeNumber
+        canonicalize_json_str("[1, 9007199254740992]")
+            .unwrap_err()
+            .kind(),
+        skidact_core::canonical::StrictJsonErrorKind::UnsafeNumber
     );
     assert!(canonicalize_json_str(r#"{"a": [true, null, "x", 1.5]}"#).is_ok());
 
@@ -673,7 +687,7 @@ async fn mcp_host_error_and_auth_paths() {
     let client = NodeKeypair::generate().unwrap();
     let host = McpHost::new(
         reg,
-        Arc::new(ApprovalVerifier::new(vec![approver.id().0], rev)),
+        Arc::new(ApprovalVerifier::new(vec![approver.id()], rev)),
         None,
     );
 
@@ -804,14 +818,7 @@ fn v011_1_approve_single_line_header_expiry_and_cli_help() {
     let uv = UnverifiedTicket::decode(&tik_bytes).unwrap();
     let rev = skidact_core::auth::RevocationSet::new();
     assert!(uv
-        .verify(
-            &approver.id().0,
-            &peer.id().0,
-            now_s + 31,
-            true,
-            &rev,
-            false
-        )
+        .verify(&approver.id(), &peer.id(), now_s + 31, true, &rev, false)
         .is_err());
 
     let expired_item = ApprovalInspect {
@@ -902,7 +909,7 @@ async fn v011_1_io_bounds_expose_poison_and_host_guard() {
     // 3. mcp/host.rs: McpHost unknown approval_id + list_tools + ExecutingGuard rollback.
     let approver = NodeKeypair::generate().unwrap();
     let client = NodeKeypair::generate().unwrap();
-    let verifier = ApprovalVerifier::new(vec![approver.id().0], Arc::new(RevocationSet::new()));
+    let verifier = ApprovalVerifier::new(vec![approver.id()], Arc::new(RevocationSet::new()));
     let host = McpHost::new(reg, Arc::new(verifier), None);
     let list_raw = serde_json::to_vec(&McpRpcReq::ListTools).unwrap();
     let list_res: McpRpcRes =
@@ -999,7 +1006,7 @@ fn wave1_approve_decision_and_header_edges() {
         let reg = skidact_mcp::mcp::registry::ToolRegistry::default();
         let rev = std::sync::Arc::new(skidact_core::auth::RevocationSet::new());
         let verifier = std::sync::Arc::new(skidact_core::gate::ApprovalVerifier::new(
-            vec![kp.id().0],
+            vec![kp.id()],
             rev,
         ));
         let host = skidact_mcp::mcp::host::McpHost::new(reg, verifier, None);
@@ -1106,7 +1113,7 @@ fn wave2_mcp_host_registry_and_inspect_edges() {
         .unwrap();
     rt.block_on(async move {
         let verifier = Arc::new(ApprovalVerifier::new(
-            vec![kp.id().0],
+            vec![kp.id()],
             Arc::new(RevocationSet::new()),
         ));
         let host = McpHost::new(reg, verifier, None);

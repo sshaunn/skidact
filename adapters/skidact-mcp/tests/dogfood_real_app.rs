@@ -41,7 +41,7 @@ fn is_safe_press_title(role: &str, title: Option<&str>) -> bool {
 fn find_pressable_nodes<'a>(node: &'a AxNode, out: &mut Vec<&'a AxNode>) {
     if is_safe_press_title(&node.role, node.title.as_deref())
         && node.actions.iter().any(|a| a == "AXPress")
-        && !node.handle.is_empty()
+        && !node.handle.as_str().is_empty()
     {
         out.push(node);
     }
@@ -177,7 +177,7 @@ async fn dogfood_20_rounds_real_macos_app() {
             Arc::clone(&rev),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_uni_streams(16)
                 .with_max_uni_bytes(4 * 1024 * 1024),
         )
@@ -190,7 +190,7 @@ async fn dogfood_20_rounds_real_macos_app() {
             Arc::clone(&rev),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_uni_streams(16)
                 .with_max_uni_bytes(4 * 1024 * 1024),
         )
@@ -210,8 +210,8 @@ async fn dogfood_20_rounds_real_macos_app() {
 
     let host_c = Arc::clone(&host);
     let accept_task = tokio::spawn(async move { host_c.accept_peer().await });
-    let mut csess = client.connect_invite(&inv).await.expect("connect_invite");
-    let mut hsess = accept_task
+    let csess = client.connect_invite(&inv).await.expect("connect_invite");
+    let hsess = accept_task
         .await
         .expect("accept join")
         .expect("accept_peer");
@@ -219,7 +219,7 @@ async fn dogfood_20_rounds_real_macos_app() {
 
     // Wire skidact-core PendingApprovalStore + ApprovalVerifier + ephemeral clipboard
     let store = PendingApprovalStore::new(32);
-    let verifier = ApprovalVerifier::new(vec![approver_kp.id().0], Arc::clone(&rev));
+    let verifier = ApprovalVerifier::new(vec![approver_kp.id()], Arc::clone(&rev));
     let ephemeral_cb = MacOsClipboard::unique_ephemeral();
     let act_schema = schema_hash(r#"{"type":"object"}"#).expect("schema_hash");
 
@@ -231,7 +231,9 @@ async fn dogfood_20_rounds_real_macos_app() {
         let t_round = Instant::now();
 
         // 1. Background ax.list_windows + ax.snapshot
-        let wins = ax.list_windows(Some(target_win.pid)).expect("list_windows");
+        let wins = ax
+            .list_windows(Some(target_win.pid()))
+            .expect("list_windows");
         if let Some(w) = wins.first() {
             target_win = w.id;
         }
@@ -249,8 +251,8 @@ async fn dogfood_20_rounds_real_macos_app() {
         let frame = cap
             .capture(
                 CaptureTarget::Window {
-                    pid: target_win.pid,
-                    os_window_id: target_win.os_window_id,
+                    pid: target_win.pid(),
+                    os_window_id: target_win.os_window_id(),
                 },
                 CaptureOptions {
                     max_width: 640,
@@ -272,7 +274,7 @@ async fn dogfood_20_rounds_real_macos_app() {
             .await
             .expect("uni recv timeout")
             .expect("uni frame");
-        assert_eq!(recv_frame.payload, frame.data);
+        assert_eq!(recv_frame.payload().as_slice(), frame.data.as_slice());
 
         // 3. MacOsClipboard::unique_ephemeral() Transient write + CAS restore_if_unchanged
         let _c = ephemeral_cb
@@ -304,7 +306,7 @@ async fn dogfood_20_rounds_real_macos_app() {
         let topic = action_topic(&digest);
         let ticket = UnverifiedTicket::issue(
             &approver_kp,
-            client_kp.id().0,
+            client_kp.id(),
             random_ticket_id().unwrap(),
             now.saturating_sub(1),
             now + 60,
@@ -328,13 +330,13 @@ async fn dogfood_20_rounds_real_macos_app() {
             )
             .expect("store.insert");
         store
-            .set_approved(&appr_id, ticket, approver_kp.id().0, now)
+            .set_approved(&appr_id, ticket, approver_kp.id(), now)
             .expect("store.set_approved");
-        let (_meta, tok, _pk) = store
+        let lease = store
             .try_begin_execute(&appr_id, &client_kp.id(), now)
             .expect("store.try_begin_execute");
         verifier
-            .verify_and_burn(&tok, &client_kp.id(), &topic, now)
+            .verify_and_burn(lease.ticket_bytes(), &client_kp.id(), &topic, now)
             .expect("verify_and_burn one-time SKTK");
 
         let press_res = ax.perform(&btn.handle, AxAction::Press);

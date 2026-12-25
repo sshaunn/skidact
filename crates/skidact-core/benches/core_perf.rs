@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
+use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket};
 use skidact_core::canonical::{action_digest, canonicalize_json_str, schema_hash};
 use skidact_core::gate::{
     ApprovalVerifier, PendingApproval, PendingApprovalStore, MAX_APPROVAL_TTL_S,
@@ -120,7 +120,7 @@ fn run() -> Result<(), String> {
     let subject = NodeKeypair::generate()
         .map_err(|e| format!("keygen: {e}"))?
         .id();
-    let issuer_pk = issuer.id().0;
+    let issuer_id = issuer.id();
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -133,17 +133,24 @@ fn run() -> Result<(), String> {
             a.copy_from_slice(&(i as u64).to_le_bytes());
             b.copy_from_slice(&0xDEAD_BEEF_u64.to_le_bytes());
         }
-        let bytes =
-            UnverifiedTicket::issue(&issuer, subject.0, tid, now_s, exp_s, 0, topics.clone())
-                .map_err(|e| format!("issue failed: {e:?}"))?;
+        let bytes = UnverifiedTicket::issue(
+            &issuer,
+            subject,
+            TicketId::from_bytes(tid),
+            now_s,
+            exp_s,
+            0,
+            topics.clone(),
+        )
+        .map_err(|e| format!("issue failed: {e:?}"))?;
         black_box(bytes);
         Ok(())
     })?;
 
     let ro_bytes = UnverifiedTicket::issue(
         &issuer,
-        subject.0,
-        [1u8; 16],
+        subject,
+        TicketId::from_bytes([1u8; 16]),
         now_s,
         exp_s,
         0,
@@ -155,7 +162,7 @@ fn run() -> Result<(), String> {
     bench_loop(&mut out, "sktk_verify_readonly", 500, 20_000, |_| {
         let uv = UnverifiedTicket::decode(&ro_bytes).map_err(|e| format!("decode: {e:?}"))?;
         let vt = uv
-            .verify(&issuer_pk, &subject.0, now_s + 1, false, &empty_rev, false)
+            .verify(&issuer_id, &subject, now_s + 1, false, &empty_rev, false)
             .map_err(|e| format!("verify: {e:?}"))?;
         black_box(vt);
         Ok(())
@@ -167,9 +174,16 @@ fn run() -> Result<(), String> {
         if let Some((a, _)) = tid.split_at_mut_checked(8) {
             a.copy_from_slice(&(i as u64).to_le_bytes());
         }
-        let bytes =
-            UnverifiedTicket::issue(&issuer, subject.0, tid, now_s, exp_s, 1, topics.clone())
-                .map_err(|e| format!("mem ticket issue: {e:?}"))?;
+        let bytes = UnverifiedTicket::issue(
+            &issuer,
+            subject,
+            TicketId::from_bytes(tid),
+            now_s,
+            exp_s,
+            1,
+            topics.clone(),
+        )
+        .map_err(|e| format!("mem ticket issue: {e:?}"))?;
         mem_tickets.push(bytes);
     }
     let mut mem_rev = RevocationSet::new();
@@ -184,7 +198,7 @@ fn run() -> Result<(), String> {
             .ok_or_else(|| "missing ticket".to_string())?;
         let uv = UnverifiedTicket::decode(raw).map_err(|e| format!("decode: {e:?}"))?;
         let vt = uv
-            .verify(&issuer_pk, &subject.0, now_s + 1, true, &mem_rev, true)
+            .verify(&issuer_id, &subject, now_s + 1, true, &mem_rev, true)
             .map_err(|e| format!("burn mem: {e:?}"))?;
         mem_count += 1;
         black_box(vt);
@@ -203,9 +217,16 @@ fn run() -> Result<(), String> {
                 a.copy_from_slice(&(i as u64).to_le_bytes());
                 b.copy_from_slice(&0xCAFE_BABE_u64.to_le_bytes());
             }
-            let bytes =
-                UnverifiedTicket::issue(&issuer, subject.0, tid, now_s, exp_s, 1, topics.clone())
-                    .map_err(|e| format!("wal ticket issue: {e:?}"))?;
+            let bytes = UnverifiedTicket::issue(
+                &issuer,
+                subject,
+                TicketId::from_bytes(tid),
+                now_s,
+                exp_s,
+                1,
+                topics.clone(),
+            )
+            .map_err(|e| format!("wal ticket issue: {e:?}"))?;
             wal_tickets.push(bytes);
         }
         bench_loop(&mut out, "revocation_burn_wal_fsync", 20, 500, |i| {
@@ -214,7 +235,7 @@ fn run() -> Result<(), String> {
                 .ok_or_else(|| "missing wal ticket".to_string())?;
             let uv = UnverifiedTicket::decode(raw).map_err(|e| format!("decode: {e:?}"))?;
             let vt = uv
-                .verify(&issuer_pk, &subject.0, now_s + 1, true, &wal_rev, true)
+                .verify(&issuer_id, &subject, now_s + 1, true, &wal_rev, true)
                 .map_err(|e| format!("burn wal: {e:?}"))?;
             black_box(vt);
             Ok(())
@@ -223,7 +244,7 @@ fn run() -> Result<(), String> {
 
     let store: PendingApprovalStore<()> = PendingApprovalStore::new(128);
     let verifier =
-        ApprovalVerifier::new(vec![issuer_pk], std::sync::Arc::new(RevocationSet::new()));
+        ApprovalVerifier::new(vec![issuer_id], std::sync::Arc::new(RevocationSet::new()));
     let mut gate_tickets = Vec::with_capacity(20_500);
     for i in 0..20_500usize {
         let mut tid = [0u8; 16];
@@ -231,9 +252,16 @@ fn run() -> Result<(), String> {
             a.copy_from_slice(&(i as u64).to_le_bytes());
             b.copy_from_slice(&0xFACE_B00C_u64.to_le_bytes());
         }
-        let bytes =
-            UnverifiedTicket::issue(&issuer, subject.0, tid, now_s, exp_s, 1, topics.clone())
-                .map_err(|e| format!("gate ticket issue: {e:?}"))?;
+        let bytes = UnverifiedTicket::issue(
+            &issuer,
+            subject,
+            TicketId::from_bytes(tid),
+            now_s,
+            exp_s,
+            1,
+            topics.clone(),
+        )
+        .map_err(|e| format!("gate ticket issue: {e:?}"))?;
         gate_tickets.push(bytes);
     }
     let sh = [7u8; 32];
@@ -256,21 +284,21 @@ fn run() -> Result<(), String> {
             .ok_or_else(|| "missing gate ticket".to_string())?
             .clone();
         store
-            .set_approved(&aid, raw, issuer_pk, now_s + 1)
+            .set_approved(&aid, raw, issuer_id, now_s + 1)
             .map_err(|e| format!("set_approved: {e}"))?;
-        let (_item, tk, _pk) = store
+        let lease = store
             .try_begin_execute(&aid, &subject, now_s + 2)
             .map_err(|e| format!("try_begin_execute: {e}"))?;
-        let (_pk, vt) = verifier
-            .dry_run_verify(&tk, &subject, "bench.echo", now_s + 2)
+        let approved = verifier
+            .dry_run_verify(lease.ticket_bytes(), &subject, "bench.echo", now_s + 2)
             .map_err(|e| format!("dry_run: {e}"))?;
         store.remove_completed(&aid);
-        black_box(vt);
+        black_box(approved);
         Ok(())
     })?;
 
     let sample_json = r#"{"tool":"ax_set_value","args":{"handle":"e1:n42","value":"hello","nested":{"a":1,"b":[true,false,"ok"]}},"nonce":987654}"#;
-    let peer = NodeId([3u8; 32]);
+    let peer = NodeId::from_bytes([3u8; 32]);
     bench_loop(&mut out, "canonical_json_blake3", 500, 20_000, |_| {
         let canon = canonicalize_json_str(sample_json).map_err(|e| format!("canon: {e}"))?;
         let sh = schema_hash(sample_json).map_err(|e| format!("schema_hash: {e}"))?;

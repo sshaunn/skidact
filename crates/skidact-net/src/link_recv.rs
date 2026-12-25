@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
-use crate::datagram::{DatagramQueue, DatagramReceiver};
+use crate::datagram_rx::{DatagramQueue, DatagramReceiver};
 use crate::uni_queue::UniQueue;
 use crate::{PeerLink, UniBackpressure, UniReceiver};
 
@@ -45,39 +45,55 @@ impl PeerLink {
     ) -> UniReceiver {
         let queue = Arc::new(UniQueue::new(backpressure));
         let q_weak = Arc::downgrade(&queue);
+        if let Ok(mut g) = self.uni_queues.lock() {
+            g.retain(|w| w.strong_count() > 0);
+            g.push(q_weak.clone());
+        }
         let receiver = UniReceiver { queue };
         let allowed_set: Option<HashSet<String>> = allowed_topics.map(|v| v.into_iter().collect());
         let mut session_rx = self.session_rx.clone();
         let mut shutdown_rx = self.shutdown_tx.subscribe();
-        self.rt_handle.spawn(async move {
-            let _close_guard = CloseUniOnDrop(q_weak.clone());
-            loop {
-                if *shutdown_rx.borrow_and_update() {
-                    break;
+        if let Ok(mut tasks) = self.recv_tasks.lock() {
+            if *self.shutdown_tx.borrow() {
+                if let Some(q) = q_weak.upgrade() {
+                    q.close();
                 }
-                let Some(q) = q_weak.upgrade() else {
-                    break;
-                };
-                let dropped = q.dropped_notified();
-                tokio::pin!(dropped);
-                dropped.as_mut().enable();
-                if q.is_dropped() {
-                    break;
-                }
-                if let Some(sess) = session_rx.borrow_and_update().clone() {
-                    q.reset_seq_tracking();
-                    sess.attach_uni_queue(q_weak.clone(), allowed_set.clone());
-                }
-                tokio::select! {
-                    biased;
-                    _ = shutdown_rx.changed() => break,
-                    _ = &mut dropped => break,
-                    res = session_rx.changed() => {
-                        if res.is_err() { break; }
-                    }
-                }
+                return receiver;
             }
-        });
+            while tasks.try_join_next().is_some() {}
+            tasks.spawn_on(
+                async move {
+                    let _close_guard = CloseUniOnDrop(q_weak.clone());
+                    loop {
+                        if *shutdown_rx.borrow_and_update() {
+                            break;
+                        }
+                        let Some(q) = q_weak.upgrade() else {
+                            break;
+                        };
+                        let dropped = q.dropped_notified();
+                        tokio::pin!(dropped);
+                        dropped.as_mut().enable();
+                        if q.is_dropped() {
+                            break;
+                        }
+                        if let Some(sess) = session_rx.borrow_and_update().clone() {
+                            q.reset_seq_tracking();
+                            sess.attach_uni_queue(q_weak.clone(), allowed_set.clone());
+                        }
+                        tokio::select! {
+                            biased;
+                            _ = shutdown_rx.changed() => break,
+                            _ = &mut dropped => break,
+                            res = session_rx.changed() => {
+                                if res.is_err() { break; }
+                            }
+                        }
+                    }
+                },
+                &self.rt_handle,
+            );
+        }
         receiver
     }
 
@@ -89,38 +105,54 @@ impl PeerLink {
     ) -> DatagramReceiver {
         let queue = Arc::new(DatagramQueue::new(capacity));
         let q_weak = Arc::downgrade(&queue);
+        if let Ok(mut g) = self.dgram_queues.lock() {
+            g.retain(|w| w.strong_count() > 0);
+            g.push(q_weak.clone());
+        }
         let receiver = DatagramReceiver { queue };
         let allowed_set: Option<HashSet<String>> = allowed_topics.map(|v| v.into_iter().collect());
         let mut session_rx = self.session_rx.clone();
         let mut shutdown_rx = self.shutdown_tx.subscribe();
-        self.rt_handle.spawn(async move {
-            let _close_guard = CloseDgramOnDrop(q_weak.clone());
-            loop {
-                if *shutdown_rx.borrow_and_update() {
-                    break;
+        if let Ok(mut tasks) = self.recv_tasks.lock() {
+            if *self.shutdown_tx.borrow() {
+                if let Some(q) = q_weak.upgrade() {
+                    q.close();
                 }
-                let Some(q) = q_weak.upgrade() else {
-                    break;
-                };
-                let dropped = q.dropped_notified();
-                tokio::pin!(dropped);
-                dropped.as_mut().enable();
-                if q.is_dropped() {
-                    break;
-                }
-                if let Some(sess) = session_rx.borrow_and_update().clone() {
-                    sess.attach_datagram_queue(q_weak.clone(), allowed_set.clone());
-                }
-                tokio::select! {
-                    biased;
-                    _ = shutdown_rx.changed() => break,
-                    _ = &mut dropped => break,
-                    res = session_rx.changed() => {
-                        if res.is_err() { break; }
-                    }
-                }
+                return receiver;
             }
-        });
+            while tasks.try_join_next().is_some() {}
+            tasks.spawn_on(
+                async move {
+                    let _close_guard = CloseDgramOnDrop(q_weak.clone());
+                    loop {
+                        if *shutdown_rx.borrow_and_update() {
+                            break;
+                        }
+                        let Some(q) = q_weak.upgrade() else {
+                            break;
+                        };
+                        let dropped = q.dropped_notified();
+                        tokio::pin!(dropped);
+                        dropped.as_mut().enable();
+                        if q.is_dropped() {
+                            break;
+                        }
+                        if let Some(sess) = session_rx.borrow_and_update().clone() {
+                            sess.attach_datagram_queue(q_weak.clone(), allowed_set.clone());
+                        }
+                        tokio::select! {
+                            biased;
+                            _ = shutdown_rx.changed() => break,
+                            _ = &mut dropped => break,
+                            res = session_rx.changed() => {
+                                if res.is_err() { break; }
+                            }
+                        }
+                    }
+                },
+                &self.rt_handle,
+            );
+        }
         receiver
     }
 }

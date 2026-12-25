@@ -22,19 +22,67 @@ pub const MAX_SAFE_INT: i64 = (1i64 << 53) - 1;
 pub const MAX_JSON_DEPTH: usize = 32;
 pub const MAX_JSON_BYTES: usize = 1024 * 1024;
 
+/// Coarse classification of strict canonical JSON errors.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StrictJsonError {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StrictJsonErrorKind {
     InputTooLarge,
-    InvalidJson(String),
-    DuplicateKey(String),
+    InvalidJson,
+    DuplicateKey,
     UnsafeNumber,
     DepthExceeded,
 }
 
+/// Opaque strict canonical JSON error (`!Clone`, `!PartialEq`).
+pub struct StrictJsonError {
+    kind: StrictJsonErrorKind,
+    detail: Option<String>,
+}
+
+impl StrictJsonError {
+    pub(super) fn new(kind: StrictJsonErrorKind) -> Self {
+        Self { kind, detail: None }
+    }
+
+    pub(super) fn with_detail(kind: StrictJsonErrorKind, detail: String) -> Self {
+        Self {
+            kind,
+            detail: Some(detail),
+        }
+    }
+
+    /// Returns the coarse error category.
+    #[must_use]
+    pub fn kind(&self) -> StrictJsonErrorKind {
+        self.kind
+    }
+
+    /// Returns the duplicate key name if `kind() == StrictJsonErrorKind::DuplicateKey`.
+    #[must_use]
+    pub fn duplicate_key(&self) -> Option<&str> {
+        (self.kind == StrictJsonErrorKind::DuplicateKey)
+            .then_some(self.detail.as_deref())
+            .flatten()
+    }
+}
+
+impl fmt::Debug for StrictJsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut ds = f.debug_struct("StrictJsonError");
+        ds.field("kind", &self.kind);
+        if let Some(ref d) = self.detail {
+            ds.field("detail", d);
+        }
+        ds.finish()
+    }
+}
+
 impl fmt::Display for StrictJsonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+        match &self.detail {
+            Some(d) => write!(f, "{:?}: {d}", self.kind),
+            None => write!(f, "{:?}", self.kind),
+        }
     }
 }
 
@@ -53,13 +101,16 @@ pub(super) enum JsonVal<'a> {
 /// Validates and canonicalizes `raw` according to `Skidact Canonical JSON v1`.
 pub fn canonicalize_json_str(raw: &str) -> Result<String, StrictJsonError> {
     if raw.len() > MAX_JSON_BYTES {
-        return Err(StrictJsonError::InputTooLarge);
+        return Err(StrictJsonError::new(StrictJsonErrorKind::InputTooLarge));
     }
     let mut parser = Parser::new(raw);
     let val = parser.parse_value(0)?;
     parser.skip_ws();
     if !parser.is_eof() {
-        return Err(StrictJsonError::InvalidJson("trailing bytes".into()));
+        return Err(StrictJsonError::with_detail(
+            StrictJsonErrorKind::InvalidJson,
+            "trailing bytes".into(),
+        ));
     }
     let mut out = String::with_capacity(raw.len());
     format::write_canonical(&val, &mut out);
@@ -80,6 +131,8 @@ fn update_len_prefixed(h: &mut blake3::Hasher, s: &str) {
     h.update(s.as_bytes());
 }
 
+/// Computes the domain-separated BLAKE3 action digest (`"skidact.action.v1\0"`).
+#[must_use]
 pub fn action_digest(
     peer: &NodeId,
     tool: &str,
@@ -89,7 +142,7 @@ pub fn action_digest(
 ) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(b"skidact.action.v1\0");
-    h.update(&peer.0);
+    h.update(peer.as_bytes());
     update_len_prefixed(&mut h, tool);
     h.update(schema_hash);
     update_len_prefixed(&mut h, canon_args);
@@ -97,6 +150,8 @@ pub fn action_digest(
     *h.finalize().as_bytes()
 }
 
+/// Formats an `action_digest` into its `a.<hex>` capability topic string.
+#[must_use]
 pub fn action_topic(digest: &[u8; 32]) -> String {
     format!("a.{}", encode_hex(digest))
 }

@@ -44,7 +44,7 @@ pub(crate) fn fast_active_displays() -> Result<Vec<DisplayInfo>, OsError> {
         };
         let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
         out.push(DisplayInfo {
-            id: DisplayId(raw_id),
+            id: DisplayId::from_raw(u64::from(raw_id)),
             bounds_points: DisplayBounds {
                 x: bounds.origin.x.round() as i32,
                 y: bounds.origin.y.round() as i32,

@@ -166,7 +166,7 @@ pub fn sign_approval_decision(
     let tid = random_ticket_id().map_err(|e| format!("rng: {e}"))?;
     let raw = UnverifiedTicket::issue(
         approver_kp,
-        subject.0,
+        subject,
         tid,
         now_s,
         exp,

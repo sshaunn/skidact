@@ -1,14 +1,14 @@
-use serde::{Deserialize, Serialize};
-
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PermissionStatus {
     Granted,
     Denied,
     NotApplicable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DoctorReport {
     pub accessibility: PermissionStatus,
     pub screen_capture: PermissionStatus,
@@ -17,14 +17,17 @@ pub struct DoctorReport {
 }
 
 impl DoctorReport {
+    #[must_use]
     pub fn can_ax(&self) -> bool {
         self.accessibility == PermissionStatus::Granted
     }
 
+    #[must_use]
     pub fn can_input(&self) -> bool {
         self.input_post == PermissionStatus::Granted
     }
 
+    #[must_use]
     pub fn can_capture(&self) -> bool {
         self.screen_capture == PermissionStatus::Granted
     }
@@ -56,3 +59,6 @@ impl OsDoctor for NativeOsDoctor {
         }
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+pub use crate::stub::StubOsDoctor as NativeOsDoctor;

@@ -1,52 +1,43 @@
 use core::fmt;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use crate::auth::{
-    encode_hex, random_ticket_id, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket,
-    MAX_CLOCK_SKEW_S,
-};
+use crate::auth::{encode_hex, random_ticket_id, NodeId};
+use crate::gate::{GateError, GateErrorKind};
 
 pub const MAX_PENDING_APPROVALS: usize = 128;
 pub const MAX_APPROVAL_TTL_S: u64 = 120;
 
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GateError {
-    LockPoisoned,
-    StoreFull,
-    NotFound,
-    Expired,
-    NotPending,
-    PeerMismatch,
-    StillPending,
-    AlreadyExecuting,
-    AlreadyExists,
-    Denied,
-    InvalidTicket(String),
-    AuthDenied(String),
-    RngFailed,
-}
-
-impl fmt::Display for GateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
-    }
-}
-
-impl std::error::Error for GateError {}
-
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ApprovalStatus {
     Pending,
     Approved {
         ticket_bytes: Vec<u8>,
-        approver_pk: [u8; 32],
+        approver_id: NodeId,
     },
     Executing,
     Denied,
     Expired,
+}
+
+impl fmt::Debug for ApprovalStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pending => f.write_str("Pending"),
+            Self::Approved {
+                ticket_bytes,
+                approver_id,
+            } => f
+                .debug_struct("Approved")
+                .field("approver_id", approver_id)
+                .field("ticket_len", &ticket_bytes.len())
+                .finish(),
+            Self::Executing => f.write_str("Executing"),
+            Self::Denied => f.write_str("Denied"),
+            Self::Expired => f.write_str("Expired"),
+        }
+    }
 }
 
 /// Protocol-agnostic pending approval item carrying caller-supplied opaque metadata `M`.
@@ -59,6 +50,49 @@ pub struct PendingApproval<M = ()> {
     pub expires_at_unix_s: u64,
     pub meta: M,
     pub status: ApprovalStatus,
+}
+
+/// Opaque execution lease returned by `PendingApprovalStore::try_begin_execute`.
+pub struct ExecutionLease<M = ()> {
+    approval: PendingApproval<M>,
+    ticket_bytes: Vec<u8>,
+    approver_id: NodeId,
+}
+
+impl<M: fmt::Debug> fmt::Debug for ExecutionLease<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecutionLease")
+            .field("approval", &self.approval)
+            .field("approver_id", &self.approver_id)
+            .field("ticket_len", &self.ticket_bytes.len())
+            .finish()
+    }
+}
+
+impl<M> ExecutionLease<M> {
+    /// Returns a reference to the leased `PendingApproval`.
+    #[must_use]
+    pub fn approval(&self) -> &PendingApproval<M> {
+        &self.approval
+    }
+
+    /// Consumes the lease and returns the owned `PendingApproval`.
+    #[must_use]
+    pub fn into_approval(self) -> PendingApproval<M> {
+        self.approval
+    }
+
+    /// Returns the raw approved one-time `SKTK` ticket bytes.
+    #[must_use]
+    pub fn ticket_bytes(&self) -> &[u8] {
+        &self.ticket_bytes
+    }
+
+    /// Returns the `NodeId` of the approver that signed the ticket.
+    #[must_use]
+    pub fn approver_id(&self) -> NodeId {
+        self.approver_id
+    }
 }
 
 struct StoreState<M> {
@@ -74,8 +108,6 @@ impl<M> Default for StoreState<M> {
         }
     }
 }
-
-pub type BeginExecuteOk<M> = (PendingApproval<M>, Vec<u8>, [u8; 32]);
 
 /// Bounded pending-approval state machine with atomic `Approved -> Executing` transition.
 pub struct PendingApprovalStore<M = ()> {
@@ -98,6 +130,7 @@ impl<M: Clone> Default for PendingApprovalStore<M> {
 }
 
 impl<M: Clone> PendingApprovalStore<M> {
+    #[must_use]
     pub fn new(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.clamp(1, MAX_PENDING_APPROVALS),
@@ -106,15 +139,18 @@ impl<M: Clone> PendingApprovalStore<M> {
     }
 
     pub fn new_approval_id() -> Result<String, GateError> {
-        let tid = random_ticket_id().map_err(|_| GateError::RngFailed)?;
-        Ok(format!("appr_{}", encode_hex(&tid)))
+        let tid = random_ticket_id().map_err(|_| GateError::new(GateErrorKind::RngFailed))?;
+        Ok(format!("appr_{}", encode_hex(tid.as_bytes())))
     }
 
     pub fn insert(&self, item: PendingApproval<M>, now_unix_s: u64) -> Result<(), GateError> {
         if !matches!(item.status, ApprovalStatus::Pending) {
-            return Err(GateError::NotPending);
+            return Err(GateError::new(GateErrorKind::NotPending));
         }
-        let mut g = self.state.lock().map_err(|_| GateError::LockPoisoned)?;
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;
         g.items.retain(|_, v| match v.status {
@@ -125,21 +161,25 @@ impl<M: Clone> PendingApprovalStore<M> {
             _ => v.expires_at_unix_s > eff_now,
         });
         if g.items.contains_key(&item.approval_id) {
-            return Err(GateError::AlreadyExists);
+            return Err(GateError::new(GateErrorKind::AlreadyExists));
         }
         if item.expires_at_unix_s <= eff_now {
-            return Err(GateError::Expired);
+            return Err(GateError::new(GateErrorKind::Expired));
         }
         if item.expires_at_unix_s - eff_now > MAX_APPROVAL_TTL_S {
-            return Err(GateError::AuthDenied("approval ttl exceeded".into()));
+            return Err(GateError::with_detail(
+                GateErrorKind::AuthDenied,
+                "approval ttl exceeded".into(),
+            ));
         }
         if g.items.len() >= self.max_entries {
-            return Err(GateError::StoreFull);
+            return Err(GateError::new(GateErrorKind::StoreFull));
         }
         g.items.insert(item.approval_id.clone(), item);
         Ok(())
     }
 
+    #[must_use]
     pub fn list_pending(&self, now_unix_s: u64) -> Vec<PendingApproval<M>> {
         let Ok(mut g) = self.state.lock() else {
             return Vec::new();
@@ -155,6 +195,7 @@ impl<M: Clone> PendingApprovalStore<M> {
             .collect()
     }
 
+    #[must_use]
     pub fn get(&self, approval_id: &str, now_unix_s: u64) -> Option<PendingApproval<M>> {
         let mut g = self.state.lock().ok()?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
@@ -174,41 +215,53 @@ impl<M: Clone> PendingApprovalStore<M> {
         &self,
         approval_id: &str,
         ticket_bytes: Vec<u8>,
-        approver_pk: [u8; 32],
+        approver_id: NodeId,
         now_unix_s: u64,
     ) -> Result<(), GateError> {
-        let mut g = self.state.lock().map_err(|_| GateError::LockPoisoned)?;
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;
-        let item = g.items.get_mut(approval_id).ok_or(GateError::NotFound)?;
+        let item = g
+            .items
+            .get_mut(approval_id)
+            .ok_or_else(|| GateError::new(GateErrorKind::NotFound))?;
         if eff_now >= item.expires_at_unix_s {
             item.status = ApprovalStatus::Expired;
-            return Err(GateError::Expired);
+            return Err(GateError::new(GateErrorKind::Expired));
         }
         if !matches!(item.status, ApprovalStatus::Pending) {
-            return Err(GateError::NotPending);
+            return Err(GateError::new(GateErrorKind::NotPending));
         }
         item.status = ApprovalStatus::Approved {
             ticket_bytes,
-            approver_pk,
+            approver_id,
         };
         Ok(())
     }
 
     pub fn set_denied(&self, approval_id: &str, now_unix_s: u64) -> Result<(), GateError> {
-        let mut g = self.state.lock().map_err(|_| GateError::LockPoisoned)?;
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;
-        let item = g.items.get_mut(approval_id).ok_or(GateError::NotFound)?;
+        let item = g
+            .items
+            .get_mut(approval_id)
+            .ok_or_else(|| GateError::new(GateErrorKind::NotFound))?;
         if eff_now >= item.expires_at_unix_s {
             item.status = ApprovalStatus::Expired;
-            return Err(GateError::Expired);
+            return Err(GateError::new(GateErrorKind::Expired));
         }
         if matches!(item.status, ApprovalStatus::Pending) {
             item.status = ApprovalStatus::Denied;
             Ok(())
         } else {
-            Err(GateError::NotPending)
+            Err(GateError::new(GateErrorKind::NotPending))
         }
     }
 
@@ -218,30 +271,40 @@ impl<M: Clone> PendingApprovalStore<M> {
         approval_id: &str,
         caller: &NodeId,
         now_unix_s: u64,
-    ) -> Result<BeginExecuteOk<M>, GateError> {
-        let mut g = self.state.lock().map_err(|_| GateError::LockPoisoned)?;
+    ) -> Result<ExecutionLease<M>, GateError> {
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;
-        let item = g.items.get_mut(approval_id).ok_or(GateError::NotFound)?;
+        let item = g
+            .items
+            .get_mut(approval_id)
+            .ok_or_else(|| GateError::new(GateErrorKind::NotFound))?;
         if item.peer_id != *caller {
-            return Err(GateError::PeerMismatch);
+            return Err(GateError::new(GateErrorKind::PeerMismatch));
         }
         match &item.status {
-            ApprovalStatus::Pending => Err(GateError::StillPending),
-            ApprovalStatus::Executing => Err(GateError::AlreadyExecuting),
-            ApprovalStatus::Denied => Err(GateError::Denied),
-            ApprovalStatus::Expired => Err(GateError::Expired),
+            ApprovalStatus::Pending => Err(GateError::new(GateErrorKind::StillPending)),
+            ApprovalStatus::Executing => Err(GateError::new(GateErrorKind::AlreadyExecuting)),
+            ApprovalStatus::Denied => Err(GateError::new(GateErrorKind::Denied)),
+            ApprovalStatus::Expired => Err(GateError::new(GateErrorKind::Expired)),
             ApprovalStatus::Approved {
                 ticket_bytes,
-                approver_pk,
+                approver_id,
             } => {
                 if eff_now >= item.expires_at_unix_s {
                     item.status = ApprovalStatus::Expired;
-                    return Err(GateError::Expired);
+                    return Err(GateError::new(GateErrorKind::Expired));
                 }
-                let ret = (item.clone(), ticket_bytes.clone(), *approver_pk);
+                let lease = ExecutionLease {
+                    approval: item.clone(),
+                    ticket_bytes: ticket_bytes.clone(),
+                    approver_id: *approver_id,
+                };
                 item.status = ApprovalStatus::Executing;
-                Ok(ret)
+                Ok(lease)
             }
         }
     }
@@ -250,14 +313,14 @@ impl<M: Clone> PendingApprovalStore<M> {
         &self,
         approval_id: &str,
         ticket_bytes: Vec<u8>,
-        approver_pk: [u8; 32],
+        approver_id: NodeId,
     ) {
         if let Ok(mut g) = self.state.lock() {
             if let Some(item) = g.items.get_mut(approval_id) {
                 if matches!(item.status, ApprovalStatus::Executing) {
                     item.status = ApprovalStatus::Approved {
                         ticket_bytes,
-                        approver_pk,
+                        approver_id,
                     };
                 }
             }
@@ -268,84 +331,5 @@ impl<M: Clone> PendingApprovalStore<M> {
         if let Ok(mut g) = self.state.lock() {
             g.items.remove(approval_id);
         }
-    }
-}
-
-/// Multi-approver `SKTK` verifier with single-pass non-burning dry-run and real WAL burn.
-#[derive(Debug)]
-pub struct ApprovalVerifier {
-    approver_pks: Vec<[u8; 32]>,
-    revocations: Arc<RevocationSet>,
-}
-
-impl ApprovalVerifier {
-    pub fn new(approver_pks: Vec<[u8; 32]>, revocations: Arc<RevocationSet>) -> Self {
-        Self {
-            approver_pks,
-            revocations,
-        }
-    }
-
-    pub fn is_approver(&self, pk: &[u8; 32]) -> bool {
-        self.approver_pks.contains(pk)
-    }
-
-    fn verify_inner(
-        &self,
-        ticket_bytes: &[u8],
-        subject: &NodeId,
-        exact_topic: &str,
-        now_unix_s: u64,
-        burn: bool,
-    ) -> Result<([u8; 32], VerifiedTicket), GateError> {
-        let uv = UnverifiedTicket::decode(ticket_bytes)
-            .map_err(|e| GateError::InvalidTicket(format!("{e:?}")))?;
-        let pk = uv.issuer_pk();
-        if !self.approver_pks.contains(&pk) {
-            return Err(GateError::AuthDenied(
-                "no matching approver_pk verified ticket".into(),
-            ));
-        }
-        let vt = uv
-            .verify(&pk, &subject.0, now_unix_s, true, &self.revocations, false)
-            .map_err(|e| GateError::AuthDenied(format!("{e:?}")))?;
-        if !vt.can_pub(exact_topic) {
-            return Err(GateError::AuthDenied(format!(
-                "missing exact topic {exact_topic}"
-            )));
-        }
-        if burn {
-            self.revocations
-                .record_burn(
-                    vt.ticket_id(),
-                    vt.expires_at_unix_s(),
-                    now_unix_s,
-                    MAX_CLOCK_SKEW_S,
-                )
-                .map_err(|e| GateError::AuthDenied(format!("{e:?}")))?;
-        }
-        Ok((pk, vt))
-    }
-
-    /// Validates an `SKTK` against any configured `approver_pk` WITHOUT burning it in the WAL.
-    pub fn dry_run_verify(
-        &self,
-        ticket_bytes: &[u8],
-        subject: &NodeId,
-        exact_topic: &str,
-        now_unix_s: u64,
-    ) -> Result<([u8; 32], VerifiedTicket), GateError> {
-        self.verify_inner(ticket_bytes, subject, exact_topic, now_unix_s, false)
-    }
-
-    /// Burns `FLAG_ONE_TIME` in the real `RevocationSet` WAL (`fsync`-before-execute).
-    pub fn verify_and_burn(
-        &self,
-        ticket_bytes: &[u8],
-        subject: &NodeId,
-        exact_topic: &str,
-        now_unix_s: u64,
-    ) -> Result<([u8; 32], VerifiedTicket), GateError> {
-        self.verify_inner(ticket_bytes, subject, exact_topic, now_unix_s, true)
     }
 }

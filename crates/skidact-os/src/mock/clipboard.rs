@@ -1,17 +1,21 @@
 use std::sync::{Arc, Mutex};
 
+use skidact_core::SharedBytes;
+
+use crate::clipboard::mime::{mime_to_uti, uti_to_mime};
 use crate::clipboard::{
-    Clipboard, ClipboardEntry, ClipboardSensitivity, ClipboardSnapshot, ClipboardWriteOptions,
+    Clipboard, ClipboardEntry, ClipboardRevision, ClipboardSensitivity, ClipboardSnapshot,
+    ClipboardWriteOptions,
 };
 use crate::error::OsError;
 
-const UTF8_TEXT_UTI: &str = "public.utf8-plain-text";
-const TRANSIENT_UTI: &str = "org.nspasteboard.TransientType";
-const CONCEALED_UTI: &str = "org.nspasteboard.ConcealedType";
+const TEXT_PLAIN_MIME: &str = "text/plain";
+const TRANSIENT_MIME: &str = "application/x-apple-uti.org.nspasteboard.TransientType";
+const CONCEALED_MIME: &str = "application/x-apple-uti.org.nspasteboard.ConcealedType";
 
 #[derive(Debug)]
 struct MockClipboardState {
-    change_count: i64,
+    revision: u64,
     entries: Vec<ClipboardEntry>,
     has_promise: bool,
 }
@@ -29,10 +33,11 @@ impl Default for MockClipboard {
 }
 
 impl MockClipboard {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(MockClipboardState {
-                change_count: 1,
+                revision: 1,
                 entries: Vec::new(),
                 has_promise: false,
             })),
@@ -45,10 +50,19 @@ impl MockClipboard {
         }
     }
 
+    #[must_use]
     pub fn current_utis(&self) -> Vec<String> {
         self.state.lock().map_or_else(
             |_| Vec::new(),
-            |g| g.entries.iter().map(|e| e.uti.clone()).collect(),
+            |g| g.entries.iter().map(|e| mime_to_uti(&e.mime)).collect(),
+        )
+    }
+
+    #[must_use]
+    pub fn current_formats(&self) -> Vec<String> {
+        self.state.lock().map_or_else(
+            |_| Vec::new(),
+            |g| g.entries.iter().map(|e| e.mime.clone()).collect(),
         )
     }
 }
@@ -57,42 +71,42 @@ fn append_mock_sensitivity(entries: &mut Vec<ClipboardEntry>, sensitivity: Clipb
     match sensitivity {
         ClipboardSensitivity::Normal => {}
         ClipboardSensitivity::Transient => entries.push(ClipboardEntry {
-            uti: TRANSIENT_UTI.to_string(),
-            data: Vec::new(),
+            mime: TRANSIENT_MIME.to_string(),
+            data: SharedBytes::from_static(b""),
         }),
         ClipboardSensitivity::Concealed => {
             entries.push(ClipboardEntry {
-                uti: CONCEALED_UTI.to_string(),
-                data: Vec::new(),
+                mime: CONCEALED_MIME.to_string(),
+                data: SharedBytes::from_static(b""),
             });
             entries.push(ClipboardEntry {
-                uti: TRANSIENT_UTI.to_string(),
-                data: Vec::new(),
+                mime: TRANSIENT_MIME.to_string(),
+                data: SharedBytes::from_static(b""),
             });
         }
     }
 }
 
 impl Clipboard for MockClipboard {
-    fn change_count(&self) -> Result<i64, OsError> {
+    fn revision(&self) -> Result<ClipboardRevision, OsError> {
         self.state
             .lock()
-            .map(|g| g.change_count)
+            .map(|g| ClipboardRevision::from_raw(g.revision))
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))
     }
 
-    fn available_utis(&self) -> Result<(i64, Vec<String>), OsError> {
+    fn available_formats(&self) -> Result<(ClipboardRevision, Vec<String>), OsError> {
         let g = self
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
         Ok((
-            g.change_count,
-            g.entries.iter().map(|e| e.uti.clone()).collect(),
+            ClipboardRevision::from_raw(g.revision),
+            g.entries.iter().map(|e| e.mime.clone()).collect(),
         ))
     }
 
-    fn read_text_with_count(&self) -> Result<(i64, Option<String>), OsError> {
+    fn read_text_with_revision(&self) -> Result<(ClipboardRevision, Option<String>), OsError> {
         let g = self
             .state
             .lock()
@@ -100,8 +114,12 @@ impl Clipboard for MockClipboard {
         let text = g
             .entries
             .iter()
-            .find(|e| e.uti == UTF8_TEXT_UTI)
-            .and_then(|e| String::from_utf8(e.data.clone()).ok());
+            .find(|e| e.mime == TEXT_PLAIN_MIME)
+            .and_then(|e| {
+                std::str::from_utf8(e.data.as_slice())
+                    .ok()
+                    .map(ToOwned::to_owned)
+            });
         if text
             .as_ref()
             .is_some_and(|t| t.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES)
@@ -110,38 +128,43 @@ impl Clipboard for MockClipboard {
                 "mock clipboard text exceeds max".into(),
             ));
         }
-        Ok((g.change_count, text))
+        Ok((ClipboardRevision::from_raw(g.revision), text))
     }
 
-    fn read_uti_with_count(&self, uti: &str) -> Result<(i64, Option<Vec<u8>>), OsError> {
+    fn read_format_with_revision(
+        &self,
+        mime: &str,
+    ) -> Result<(ClipboardRevision, Option<SharedBytes>), OsError> {
         let g = self
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
-        if crate::clipboard::is_promise_uti(uti) {
-            return Ok((g.change_count, None));
+        let uti = mime_to_uti(mime);
+        if crate::clipboard::is_promise_uti(&uti) {
+            return Ok((ClipboardRevision::from_raw(g.revision), None));
         }
+        let norm_mime = uti_to_mime(&uti);
         let data = g
             .entries
             .iter()
-            .find(|e| e.uti == uti)
+            .find(|e| e.mime == mime || e.mime == norm_mime)
             .map(|e| e.data.clone());
         if data
             .as_ref()
             .is_some_and(|b| b.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES)
         {
             return Err(OsError::InvalidInput(
-                "mock clipboard UTI exceeds max".into(),
+                "mock clipboard format exceeds max".into(),
             ));
         }
-        Ok((g.change_count, data))
+        Ok((ClipboardRevision::from_raw(g.revision), data))
     }
 
     fn write_entries_with_options(
         &self,
         entries: &[ClipboardEntry],
         options: ClipboardWriteOptions,
-    ) -> Result<i64, OsError> {
+    ) -> Result<ClipboardRevision, OsError> {
         let total: usize = entries
             .iter()
             .try_fold(0usize, |acc, e| acc.checked_add(e.data.len()))
@@ -153,14 +176,18 @@ impl Clipboard for MockClipboard {
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
-        g.change_count = g.change_count.saturating_add(1);
+        g.revision = g.revision.saturating_add(1);
         g.entries = entries.to_vec();
         append_mock_sensitivity(&mut g.entries, options.sensitivity);
         g.has_promise = false;
-        Ok(g.change_count)
+        Ok(ClipboardRevision::from_raw(g.revision))
     }
 
-    fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError> {
+    fn write_text(
+        &self,
+        text: &str,
+        options: ClipboardWriteOptions,
+    ) -> Result<ClipboardRevision, OsError> {
         if text.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
             return Err(OsError::InvalidInput(format!(
                 "clipboard text size {} exceeds max {}",
@@ -172,26 +199,26 @@ impl Clipboard for MockClipboard {
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
-        g.change_count = g.change_count.saturating_add(1);
+        g.revision = g.revision.saturating_add(1);
         g.entries.clear();
         g.has_promise = false;
         g.entries.push(ClipboardEntry {
-            uti: UTF8_TEXT_UTI.to_string(),
-            data: text.as_bytes().to_vec(),
+            mime: TEXT_PLAIN_MIME.to_string(),
+            data: SharedBytes::from(text.as_bytes().to_vec()),
         });
         append_mock_sensitivity(&mut g.entries, options.sensitivity);
-        Ok(g.change_count)
+        Ok(ClipboardRevision::from_raw(g.revision))
     }
 
-    fn clear(&self) -> Result<i64, OsError> {
+    fn clear(&self) -> Result<ClipboardRevision, OsError> {
         let mut g = self
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
-        g.change_count = g.change_count.saturating_add(1);
+        g.revision = g.revision.saturating_add(1);
         g.entries.clear();
         g.has_promise = false;
-        Ok(g.change_count)
+        Ok(ClipboardRevision::from_raw(g.revision))
     }
 
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
@@ -214,16 +241,16 @@ impl Clipboard for MockClipboard {
         }
 
         Ok(ClipboardSnapshot {
-            change_count: g.change_count,
+            revision: ClipboardRevision::from_raw(g.revision),
             entries,
             complete,
         })
     }
 
-    fn restore_if_change_count(
+    fn restore_if_revision(
         &self,
         snapshot: &ClipboardSnapshot,
-        expected_change_count: i64,
+        expected_revision: ClipboardRevision,
     ) -> Result<bool, OsError> {
         if !snapshot.complete {
             return Ok(false);
@@ -232,10 +259,10 @@ impl Clipboard for MockClipboard {
             .state
             .lock()
             .map_err(|_| OsError::ActionFailed("mock clipboard mutex poisoned".into()))?;
-        if g.change_count != expected_change_count {
+        if ClipboardRevision::from_raw(g.revision) != expected_revision {
             return Ok(false);
         }
-        g.change_count = g.change_count.saturating_add(1);
+        g.revision = g.revision.saturating_add(1);
         g.entries = snapshot.entries.clone();
         g.has_promise = false;
         Ok(true)

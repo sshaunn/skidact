@@ -78,17 +78,14 @@ fn tck_native_ax_worker_and_untrusted_contract() {
     if !ax.is_trusted() {
         assert_eq!(ax.list_windows(None), Err(OsError::NotTrusted));
         assert_eq!(
-            ax.snapshot(
-                WindowId {
-                    pid: 1,
-                    os_window_id: 1
-                },
-                AxBounds::default()
-            ),
+            ax.snapshot(WindowId::new(1, 1), AxBounds::default()),
             Err(OsError::NotTrusted)
         );
         assert_eq!(
-            ax.perform("e1:n0", AxAction::Press),
+            ax.perform(
+                &skidact_os::ax::ElementHandle::new("e1:n0"),
+                AxAction::Press
+            ),
             Err(OsError::NotTrusted)
         );
         assert_eq!(ax.focused_app_pid(), Err(OsError::NotTrusted));
@@ -103,18 +100,15 @@ fn tck_mock_os_focused_pid_window_not_found_and_perform_fault() {
     mock.set_focused_pid(Some(1234));
     assert_eq!(mock.focused_app_pid(), Ok(Some(1234)));
     assert_eq!(
-        mock.snapshot(
-            WindowId {
-                pid: 999,
-                os_window_id: 999
-            },
-            AxBounds::default()
-        ),
+        mock.snapshot(WindowId::new(999, 999), AxBounds::default()),
         Err(OsError::WindowNotFound)
     );
     mock.set_fault_flags(false, true);
     assert!(matches!(
-        mock.perform("e1:n0", AxAction::Press),
+        mock.perform(
+            &skidact_os::ax::ElementHandle::new("e1:n0"),
+            AxAction::Press
+        ),
         Err(OsError::ActionFailed(_))
     ));
 }
@@ -122,7 +116,7 @@ fn tck_mock_os_focused_pid_window_not_found_and_perform_fault() {
 #[cfg(all(feature = "ax", feature = "mock"))]
 fn sample_window(pid: i32, os_window_id: u64, title: &str) -> WindowInfo {
     WindowInfo {
-        id: WindowId { pid, os_window_id },
+        id: WindowId::new(pid, os_window_id),
         title: title.to_string(),
         app_name: "TestApp".to_string(),
         bounds: WindowBounds {
@@ -142,7 +136,7 @@ fn tck_ax_untrusted_rejected_everywhere() {
     mock.add_window(
         win.clone(),
         AxNode {
-            handle: String::new(),
+            handle: String::new().into(),
             role: "AXWindow".into(),
             title: Some("Main".into()),
             value: None,
@@ -159,7 +153,10 @@ fn tck_ax_untrusted_rejected_everywhere() {
         Err(OsError::NotTrusted)
     );
     assert_eq!(
-        mock.perform("e1:n0", AxAction::Press),
+        mock.perform(
+            &skidact_os::ax::ElementHandle::new("e1:n0"),
+            AxAction::Press
+        ),
         Err(OsError::NotTrusted)
     );
     assert_eq!(mock.focused_app_pid(), Err(OsError::NotTrusted));
@@ -172,7 +169,7 @@ fn tck_ax_list_windows_and_fault_injection() {
     mock.add_window(
         sample_window(10, 1, "One"),
         AxNode {
-            handle: String::new(),
+            handle: String::new().into(),
             role: "AXWindow".into(),
             title: Some("One".into()),
             value: None,
@@ -184,7 +181,7 @@ fn tck_ax_list_windows_and_fault_injection() {
     mock.add_window(
         sample_window(20, 2, "Two"),
         AxNode {
-            handle: String::new(),
+            handle: String::new().into(),
             role: "AXWindow".into(),
             title: Some("Two".into()),
             value: None,
@@ -197,7 +194,7 @@ fn tck_ax_list_windows_and_fault_injection() {
     assert_eq!(mock.list_windows(None).unwrap().len(), 2);
     let filtered = mock.list_windows(Some(20)).unwrap();
     assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].id.os_window_id, 2);
+    assert_eq!(filtered[0].id.os_window_id(), 2);
 
     mock.set_fault_flags(true, false);
     assert!(matches!(
@@ -228,14 +225,14 @@ fn tck_ax_snapshot_bounds_clamping_and_truncation() {
     mock.add_window(
         win.clone(),
         AxNode {
-            handle: String::new(),
+            handle: String::new().into(),
             role: "AXWindow".into(),
             title: Some("Root".into()),
             value: None,
             actions: vec![],
             children: vec![
                 AxNode {
-                    handle: String::new(),
+                    handle: String::new().into(),
                     role: "AXButton".into(),
                     title: Some("B1".into()),
                     value: None,
@@ -244,7 +241,7 @@ fn tck_ax_snapshot_bounds_clamping_and_truncation() {
                     ..AxNode::default()
                 },
                 AxNode {
-                    handle: String::new(),
+                    handle: String::new().into(),
                     role: "AXButton".into(),
                     title: Some("B2".into()),
                     value: None,
@@ -367,14 +364,14 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
     mock.add_window(
         win.clone(),
         AxNode {
-            handle: String::new(),
+            handle: String::new().into(),
             role: "AXWindow".into(),
             title: Some("Editor".into()),
             value: None,
             actions: vec![],
             children: vec![
                 AxNode {
-                    handle: String::new(),
+                    handle: String::new().into(),
                     role: "AXButton".into(),
                     title: Some(long_title.into()),
                     value: None,
@@ -383,7 +380,7 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
                     ..AxNode::default()
                 },
                 AxNode {
-                    handle: String::new(),
+                    handle: String::new().into(),
                     role: "AXTextField".into(),
                     title: Some("Input".into()),
                     value: Some("old".into()),
@@ -419,10 +416,10 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
         mock.action_log(),
         vec![
             RecordedAxAction::Press {
-                handle: btn_handle.clone()
+                handle: btn_handle.to_string()
             },
             RecordedAxAction::SetValue {
-                handle: field_handle.clone(),
+                handle: field_handle.to_string(),
                 value: "hello".into()
             }
         ]
@@ -430,12 +427,15 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
 
     // Unknown handle -> StaleHandle
     assert_eq!(
-        mock.perform("e999:n0", AxAction::Press),
+        mock.perform(
+            &skidact_os::ax::ElementHandle::new("e999:n0"),
+            AxAction::Press
+        ),
         Err(OsError::StaleHandle)
     );
 
     // Live title mutation -> StaleHandle
-    mock.mutate_live_title(btn_handle, Some("Changed Title".into()));
+    mock.mutate_live_title(btn_handle.as_str(), Some("Changed Title".into()));
     assert_eq!(
         mock.perform(btn_handle, AxAction::Press),
         Err(OsError::StaleHandle)
@@ -459,13 +459,13 @@ fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
     mock.add_window(
         win_a.clone(),
         AxNode {
-            handle: String::new(),
+            handle: String::new().into(),
             role: "AXWindow".into(),
             title: Some("WinA".into()),
             value: None,
             actions: vec![],
             children: vec![AxNode {
-                handle: String::new(),
+                handle: String::new().into(),
                 role: "AXButton".into(),
                 title: None,
                 value: None,
@@ -479,13 +479,13 @@ fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
     mock.add_window(
         win_b.clone(),
         AxNode {
-            handle: String::new(),
+            handle: String::new().into(),
             role: "AXWindow".into(),
             title: Some("WinB".into()),
             value: None,
             actions: vec![],
             children: vec![AxNode {
-                handle: String::new(),
+                handle: String::new().into(),
                 role: "AXButton".into(),
                 title: Some("Other".into()),
                 value: None,
@@ -507,7 +507,7 @@ fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
     mock.perform(btn_b, AxAction::Press).unwrap();
 
     // Mutating an unlabeled node's live title to Some(...) must fail with StaleHandle.
-    mock.mutate_live_title(btn_a, Some("Injected".into()));
+    mock.mutate_live_title(btn_a.as_str(), Some("Injected".into()));
     assert_eq!(
         mock.perform(btn_a, AxAction::Press),
         Err(OsError::StaleHandle)
@@ -836,7 +836,7 @@ mod capture_tck {
 
         assert!(matches!(
             cap.capture(
-                CaptureTarget::Display(DisplayId(1)),
+                CaptureTarget::Display(DisplayId::from_raw(1)),
                 CaptureOptions {
                     max_bytes: 16,
                     ..Default::default()
@@ -868,10 +868,7 @@ mod capture_tck {
     #[test]
     fn tck_capture_target_from_window_id() {
         use skidact_os::ax::WindowId;
-        let target = CaptureTarget::from(WindowId {
-            pid: 42,
-            os_window_id: 777,
-        });
+        let target = CaptureTarget::from(WindowId::new(42, 777));
         assert_eq!(
             target,
             CaptureTarget::Window {
@@ -890,7 +887,7 @@ mod clipboard_tck {
     #[test]
     fn tck_mock_clipboard_sensitivity_snapshot_and_cas() {
         let cb = MockClipboard::new();
-        let c0 = cb.change_count().expect("initial count");
+        let c0 = cb.revision().expect("initial count");
         assert_eq!(cb.read_text().expect("empty read"), None);
 
         let c1 = cb
@@ -904,7 +901,7 @@ mod clipboard_tck {
 
         let snap = cb.snapshot(4096).expect("snapshot");
         assert!(snap.complete);
-        assert_eq!(snap.change_count, c1);
+        assert_eq!(snap.revision, c1);
 
         let trunc = cb.snapshot(2).expect("truncated snapshot");
         assert!(!trunc.complete);
@@ -1024,10 +1021,7 @@ mod m4_ax_tck {
     fn tck_m4_ax_metadata_subtree_filtered_actions_and_sanitize() {
         let mock = MockOs::new();
         let win = WindowInfo {
-            id: WindowId {
-                pid: 77,
-                os_window_id: 999,
-            },
+            id: WindowId::new(77, 999),
             title: "M4".into(),
             app_name: "App".into(),
             bounds: WindowBounds {
@@ -1146,13 +1140,13 @@ mod m4_capture_clipboard_tck {
         let cb = MockClipboard::new();
         let _ = cb
             .write_entries(&[ClipboardEntry {
-                uti: "public.utf8-plain-text".into(),
-                data: b"uti-bytes".to_vec(),
+                mime: "text/plain".into(),
+                data: b"uti-bytes".to_vec().into(),
             }])
             .unwrap();
         assert_eq!(
-            cb.read_uti("public.utf8-plain-text").unwrap(),
-            Some(b"uti-bytes".to_vec())
+            cb.read_format("text/plain").unwrap(),
+            Some(skidact_core::SharedBytes::from_static(b"uti-bytes"))
         );
 
         cb.set_has_promise(true);
@@ -1173,10 +1167,7 @@ mod m4_hotfix_ax_tck {
     fn tck_a6_filtered_pre_walk_and_subtree_preserves_siblings() {
         let mock = MockOs::new();
         let win = WindowInfo {
-            id: WindowId {
-                pid: 88,
-                os_window_id: 888,
-            },
+            id: WindowId::new(88, 888),
             title: "Electron".into(),
             app_name: "Electron".into(),
             bounds: WindowBounds {
@@ -1265,12 +1256,12 @@ mod m4_hotfix_clipboard_tck {
             .write_text("temp-paste", ClipboardWriteOptions::default())
             .unwrap();
         assert!(!cb.restore_if_unchanged(&snap).unwrap());
-        assert!(cb.restore_if_change_count(&snap, c1).unwrap());
+        assert!(cb.restore_if_revision(&snap, c1).unwrap());
         assert_eq!(cb.read_text().unwrap().as_deref(), Some("original"));
 
         let oversized = ClipboardEntry {
-            uti: "public.utf8-plain-text".into(),
-            data: vec![b'a'; DEFAULT_MAX_CLIPBOARD_BYTES + 1],
+            mime: "text/plain".into(),
+            data: vec![b'a'; DEFAULT_MAX_CLIPBOARD_BYTES + 1].into(),
         };
         assert!(matches!(
             cb.write_entries(&[oversized]),
@@ -1285,27 +1276,34 @@ mod m4_hotfix_clipboard_tck {
         let c1 = cb
             .write_entries_with_options(
                 &[ClipboardEntry {
-                    uti: "public.utf8-plain-text".into(),
-                    data: b"secret-blob".to_vec(),
+                    mime: "text/plain".into(),
+                    data: b"secret-blob".to_vec().into(),
                 }],
                 ClipboardWriteOptions {
                     sensitivity: ClipboardSensitivity::Concealed,
                 },
             )
             .unwrap();
-        let (cc_utis, utis) = cb.available_utis().unwrap();
+        let (cc_utis, utis) = cb.available_formats().unwrap();
         assert_eq!(cc_utis, c1);
-        assert!(utis.contains(&"public.utf8-plain-text".to_string()));
-        assert!(utis.contains(&"org.nspasteboard.ConcealedType".to_string()));
-        assert!(utis.contains(&"org.nspasteboard.TransientType".to_string()));
+        assert!(utis.contains(&"text/plain".to_string()));
+        assert!(
+            utis.contains(&"application/x-apple-uti.org.nspasteboard.ConcealedType".to_string())
+        );
+        assert!(
+            utis.contains(&"application/x-apple-uti.org.nspasteboard.TransientType".to_string())
+        );
 
-        let (cc_text, text) = cb.read_text_with_count().unwrap();
+        let (cc_text, text) = cb.read_text_with_revision().unwrap();
         assert_eq!(cc_text, c1);
         assert_eq!(text.as_deref(), Some("secret-blob"));
 
-        let (cc_uti, raw) = cb.read_uti_with_count("public.utf8-plain-text").unwrap();
+        let (cc_uti, raw) = cb.read_format_with_revision("text/plain").unwrap();
         assert_eq!(cc_uti, c1);
-        assert_eq!(raw, Some(b"secret-blob".to_vec()));
+        assert_eq!(
+            raw,
+            Some(skidact_core::SharedBytes::from_static(b"secret-blob"))
+        );
     }
 }
 
@@ -1332,10 +1330,7 @@ mod m5_ergonomics_tck {
             max_handles_per_window: 32,
         });
         let win = WindowInfo {
-            id: WindowId {
-                pid: 90,
-                os_window_id: 9,
-            },
+            id: WindowId::new(90, 9),
             title: "Main".into(),
             app_name: "Demo".into(),
             bounds: WindowBounds {
@@ -1376,7 +1371,7 @@ mod m5_ergonomics_tck {
         assert_eq!(field.focused, Some(true));
 
         // Dynamic title mutation succeeds when AXIdentifier matches, fails closed without AXIdentifier.
-        mock.mutate_live_title(&field.handle, Some("UpdatedTitle".into()));
+        mock.mutate_live_title(field.handle.as_str(), Some("UpdatedTitle".into()));
         assert!(mock.perform(&field.handle, AxAction::SetInt(42)).is_ok());
         assert!(mock.perform(&field.handle, AxAction::SetFloat(3.5)).is_ok());
         assert!(mock
@@ -1413,7 +1408,7 @@ mod m5_ergonomics_tck {
         ));
 
         let no_id_btn = &snap.root.children[1];
-        mock.mutate_live_title(&no_id_btn.handle, Some("Mutated".into()));
+        mock.mutate_live_title(no_id_btn.handle.as_str(), Some("Mutated".into()));
         assert!(matches!(
             mock.perform(&no_id_btn.handle, AxAction::Press),
             Err(OsError::StaleHandle)
@@ -1451,10 +1446,7 @@ mod m5_ergonomics_tck {
             max_handles_per_window: 16,
         });
         let win = WindowInfo {
-            id: WindowId {
-                pid: 91,
-                os_window_id: 1,
-            },
+            id: WindowId::new(91, 1),
             title: "Big".into(),
             app_name: "Demo".into(),
             bounds: WindowBounds {
@@ -1491,7 +1483,7 @@ mod m5_ergonomics_tck {
                 },
             )
             .unwrap();
-        assert_eq!(snap.root.handle, "e1:n0");
+        assert_eq!(snap.root.handle.as_str(), "e1:n0");
         assert!(snap.truncated);
         assert!(mock
             .perform(&snap.root.handle, AxAction::SetPosition { x: 1.0, y: 2.0 })
@@ -1500,7 +1492,7 @@ mod m5_ergonomics_tck {
         // M15: Empty AXIdentifier ("") must fail closed on title change.
         let b0 = &snap.root.children[0];
         assert!(b0.identifier.is_none());
-        mock.mutate_live_title(&b0.handle, Some("Delete".into()));
+        mock.mutate_live_title(b0.handle.as_str(), Some("Delete".into()));
         assert!(matches!(
             mock.perform(&b0.handle, AxAction::Press),
             Err(OsError::StaleHandle)
@@ -1525,7 +1517,9 @@ mod m5_ergonomics_tck {
         let cap = MockCapture::new();
         assert!(matches!(
             cap.capture(
-                skidact_os::capture::CaptureTarget::Display(skidact_os::capture::DisplayId(1)),
+                skidact_os::capture::CaptureTarget::Display(
+                    skidact_os::capture::DisplayId::from_raw(1)
+                ),
                 skidact_os::capture::CaptureOptions {
                     source_rect: Some(skidact_os::capture::DisplayBounds {
                         x: 1900,

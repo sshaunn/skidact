@@ -4,7 +4,7 @@ use skidact_core::auth::{
     random_ticket_id, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, FLAG_ONE_TIME,
 };
 use skidact_core::gate::{
-    ApprovalStatus, ApprovalVerifier, GateError, PendingApproval, PendingApprovalStore,
+    ApprovalStatus, ApprovalVerifier, GateErrorKind, PendingApproval, PendingApprovalStore,
     MAX_APPROVAL_TTL_S,
 };
 
@@ -32,50 +32,71 @@ fn pending_store_error_variants_and_lifecycle() {
         .unwrap()
         .starts_with("appr_"));
     assert_eq!(store.get("missing", 10).map(|_| ()), None);
-    assert_eq!(store.set_denied("missing", 10), Err(GateError::NotFound));
     assert_eq!(
-        store.set_approved("missing", vec![], approver.id().0, 10),
-        Err(GateError::NotFound)
+        store.set_denied("missing", 10).unwrap_err().kind(),
+        GateErrorKind::NotFound
     );
     assert_eq!(
-        store.try_begin_execute("missing", &peer, 10).unwrap_err(),
-        GateError::NotFound
+        store
+            .set_approved("missing", vec![], approver.id(), 10)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::NotFound
+    );
+    assert_eq!(
+        store
+            .try_begin_execute("missing", &peer, 10)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::NotFound
     );
 
     store.insert(mk_pending("a1", peer, 100), 10).unwrap();
     store.insert(mk_pending("a2", peer, 100), 10).unwrap();
     assert_eq!(
-        store.insert(mk_pending("a3", peer, 100), 10),
-        Err(GateError::StoreFull)
+        store
+            .insert(mk_pending("a3", peer, 100), 10)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::StoreFull
     );
     assert_eq!(store.list_pending(10).len(), 2);
 
     // StillPending / PeerMismatch
     assert_eq!(
-        store.try_begin_execute("a1", &other_peer, 10).unwrap_err(),
-        GateError::PeerMismatch
+        store
+            .try_begin_execute("a1", &other_peer, 10)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::PeerMismatch
     );
     assert_eq!(
-        store.try_begin_execute("a1", &peer, 10).unwrap_err(),
-        GateError::StillPending
+        store.try_begin_execute("a1", &peer, 10).unwrap_err().kind(),
+        GateErrorKind::StillPending
     );
 
     // Deny -> Denied / NotPending
     store.set_denied("a1", 20).unwrap();
-    assert_eq!(store.set_denied("a1", 20), Err(GateError::NotPending));
     assert_eq!(
-        store.set_approved("a1", vec![], approver.id().0, 20),
-        Err(GateError::NotPending)
+        store.set_denied("a1", 20).unwrap_err().kind(),
+        GateErrorKind::NotPending
     );
     assert_eq!(
-        store.try_begin_execute("a1", &peer, 20).unwrap_err(),
-        GateError::Denied
+        store
+            .set_approved("a1", vec![], approver.id(), 20)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::NotPending
+    );
+    assert_eq!(
+        store.try_begin_execute("a1", &peer, 20).unwrap_err().kind(),
+        GateErrorKind::Denied
     );
 
     // Approve, revert, expire, remove
     let tik = UnverifiedTicket::issue(
         &approver,
-        peer.0,
+        peer,
         random_ticket_id().unwrap(),
         10,
         200,
@@ -84,33 +105,40 @@ fn pending_store_error_variants_and_lifecycle() {
     )
     .unwrap();
     store
-        .set_approved("a2", tik.clone(), approver.id().0, 20)
+        .set_approved("a2", tik.clone(), approver.id(), 20)
         .unwrap();
-    let (_, t, pk) = store.try_begin_execute("a2", &peer, 20).unwrap();
-    store.revert_to_approved("a2", t, pk);
+    let lease = store.try_begin_execute("a2", &peer, 20).unwrap();
+    store.revert_to_approved("a2", lease.ticket_bytes().to_vec(), lease.approver_id());
     assert_eq!(
-        store.try_begin_execute("a2", &peer, 100).unwrap_err(),
-        GateError::Expired
+        store
+            .try_begin_execute("a2", &peer, 100)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::Expired
     );
     assert_eq!(
-        store.try_begin_execute("a2", &peer, 100).unwrap_err(),
-        GateError::Expired
+        store
+            .try_begin_execute("a2", &peer, 100)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::Expired
     );
     store.remove_completed("a2");
     assert!(store.get("a2", 100).is_none());
 
     // ApprovalVerifier errors
     let rev = Arc::new(RevocationSet::new());
-    let verifier = ApprovalVerifier::new(vec![approver.id().0], rev);
-    assert!(verifier.is_approver(&approver.id().0));
-    assert!(!verifier.is_approver(&other_approver.id().0));
-    assert!(matches!(
-        verifier.dry_run_verify(b"bad", &peer, "a.deadbeef", 20),
-        Err(GateError::InvalidTicket(_))
-    ));
+    let verifier = ApprovalVerifier::new(vec![approver.id()], rev);
+    assert!(verifier.is_approver(&approver.id()));
+    assert!(!verifier.is_approver(&other_approver.id()));
+    let bad_tik_err = verifier
+        .dry_run_verify(b"bad", &peer, "a.deadbeef", 20)
+        .unwrap_err();
+    assert_eq!(bad_tik_err.kind(), GateErrorKind::InvalidTicket);
+    assert!(std::error::Error::source(&bad_tik_err).is_some());
     let wrong_tik = UnverifiedTicket::issue(
         &other_approver,
-        peer.0,
+        peer,
         random_ticket_id().unwrap(),
         10,
         200,
@@ -118,15 +146,18 @@ fn pending_store_error_variants_and_lifecycle() {
         vec!["a.deadbeef".into()],
     )
     .unwrap();
-    assert!(matches!(
-        verifier.dry_run_verify(&wrong_tik, &peer, "a.deadbeef", 20),
-        Err(GateError::AuthDenied(_))
-    ));
-    assert!(matches!(
-        verifier.dry_run_verify(&tik, &peer, "a.other", 20),
-        Err(GateError::AuthDenied(_))
-    ));
-    assert!(!GateError::StoreFull.to_string().is_empty());
+    let wrong_err = verifier
+        .dry_run_verify(&wrong_tik, &peer, "a.deadbeef", 20)
+        .unwrap_err();
+    assert_eq!(wrong_err.kind(), GateErrorKind::AuthDenied);
+    assert_eq!(
+        verifier
+            .dry_run_verify(&tik, &peer, "a.other", 20)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::AuthDenied
+    );
+    assert!(!wrong_err.to_string().is_empty());
     assert!(!format!("{store:?}").is_empty());
     assert!(!format!("{verifier:?}").is_empty());
 }
@@ -142,12 +173,15 @@ fn gate_expiry_double_redeem_and_dry_run_vs_burn() {
         store.get("a1", 100).unwrap().status,
         ApprovalStatus::Expired
     ));
-    assert_eq!(store.set_denied("a1", 100), Err(GateError::Expired));
+    assert_eq!(
+        store.set_denied("a1", 100).unwrap_err().kind(),
+        GateErrorKind::Expired
+    );
 
     store.insert(mk_pending("a2", peer, 200), 100).unwrap();
     let tik = UnverifiedTicket::issue(
         &approver,
-        peer.0,
+        peer,
         random_ticket_id().unwrap(),
         90,
         200,
@@ -156,28 +190,34 @@ fn gate_expiry_double_redeem_and_dry_run_vs_burn() {
     )
     .unwrap();
     store
-        .set_approved("a2", tik.clone(), approver.id().0, 110)
+        .set_approved("a2", tik.clone(), approver.id(), 110)
         .unwrap();
-    let (_, _, _) = store.try_begin_execute("a2", &peer, 120).unwrap();
+    let _lease = store.try_begin_execute("a2", &peer, 120).unwrap();
     assert_eq!(
-        store.try_begin_execute("a2", &peer, 120).unwrap_err(),
-        GateError::AlreadyExecuting
+        store
+            .try_begin_execute("a2", &peer, 120)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::AlreadyExecuting
     );
 
     let rev = Arc::new(RevocationSet::new());
-    let verifier = ApprovalVerifier::new(vec![approver.id().0], Arc::clone(&rev));
-    let (_, vt) = verifier
+    let verifier = ApprovalVerifier::new(vec![approver.id()], Arc::clone(&rev));
+    let approved = verifier
         .dry_run_verify(&tik, &peer, "a.deadbeef", 120)
         .unwrap();
-    assert!(!rev.is_revoked(&vt.ticket_id()));
+    assert!(!rev.is_revoked(&approved.ticket().ticket_id()));
     verifier
         .verify_and_burn(&tik, &peer, "a.deadbeef", 120)
         .unwrap();
-    assert!(rev.is_revoked(&vt.ticket_id()));
-    assert!(matches!(
-        verifier.verify_and_burn(&tik, &peer, "a.deadbeef", 120),
-        Err(GateError::AuthDenied(_))
-    ));
+    assert!(rev.is_revoked(&approved.ticket().ticket_id()));
+    assert_eq!(
+        verifier
+            .verify_and_burn(&tik, &peer, "a.deadbeef", 120)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::AuthDenied
+    );
 }
 
 #[test]
@@ -185,10 +225,10 @@ fn topic_mismatch_does_not_burn_one_time_ticket() {
     let approver = NodeKeypair::generate().unwrap();
     let peer = NodeKeypair::generate().unwrap().id();
     let rev = Arc::new(RevocationSet::new());
-    let verifier = ApprovalVerifier::new(vec![approver.id().0], Arc::clone(&rev));
+    let verifier = ApprovalVerifier::new(vec![approver.id()], Arc::clone(&rev));
     let tik = UnverifiedTicket::issue(
         &approver,
-        peer.0,
+        peer,
         random_ticket_id().unwrap(),
         90,
         200,
@@ -198,14 +238,17 @@ fn topic_mismatch_does_not_burn_one_time_ticket() {
     .unwrap();
 
     // P1 #9: Mismatched topic must fail WITHOUT burning the ticket
-    assert!(matches!(
-        verifier.verify_and_burn(&tik, &peer, "a.wrong", 120),
-        Err(GateError::AuthDenied(_))
-    ));
-    let (_, vt) = verifier
+    assert_eq!(
+        verifier
+            .verify_and_burn(&tik, &peer, "a.wrong", 120)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::AuthDenied
+    );
+    let approved = verifier
         .verify_and_burn(&tik, &peer, "a.expected", 120)
         .unwrap();
-    assert!(rev.is_revoked(&vt.ticket_id()));
+    assert!(rev.is_revoked(&approved.ticket().ticket_id()));
 }
 
 #[test]
@@ -216,28 +259,37 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
 
     // P1 #10: TTL enforcement
     assert_eq!(
-        store.insert(mk_pending("past", peer, 100), 100),
-        Err(GateError::Expired)
+        store
+            .insert(mk_pending("past", peer, 100), 100)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::Expired
     );
-    assert!(matches!(
-        store.insert(
-            mk_pending("too_long", peer, 100 + MAX_APPROVAL_TTL_S + 1),
-            100
-        ),
-        Err(GateError::AuthDenied(_))
-    ));
+    assert_eq!(
+        store
+            .insert(
+                mk_pending("too_long", peer, 100 + MAX_APPROVAL_TTL_S + 1),
+                100
+            )
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::AuthDenied
+    );
 
     // P1 #10: Duplicate rejection
     store.insert(mk_pending("exec_id", peer, 150), 100).unwrap();
     assert_eq!(
-        store.insert(mk_pending("exec_id", peer, 160), 100),
-        Err(GateError::AlreadyExists)
+        store
+            .insert(mk_pending("exec_id", peer, 160), 100)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::AlreadyExists
     );
 
     // Transition exec_id to Executing, and add a Denied item to fill capacity (2)
     let tik = UnverifiedTicket::issue(
         &approver,
-        peer.0,
+        peer,
         random_ticket_id().unwrap(),
         90,
         300,
@@ -246,7 +298,7 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
     )
     .unwrap();
     store
-        .set_approved("exec_id", tik, approver.id().0, 110)
+        .set_approved("exec_id", tik, approver.id(), 110)
         .unwrap();
     let _ = store.try_begin_execute("exec_id", &peer, 120).unwrap();
 
@@ -266,14 +318,20 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
 
     // Store is now full with exec_id (Executing) + new_id (Pending), so a 3rd insert fails with StoreFull
     assert_eq!(
-        store.insert(mk_pending("third", peer, 260), 200),
-        Err(GateError::StoreFull)
+        store
+            .insert(mk_pending("third", peer, 260), 200)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::StoreFull
     );
 
     // M3: non-Pending insert is rejected, and stale Executing is evicted after expires_at + MAX_APPROVAL_TTL_S.
     let mut bad = mk_pending("bad", peer, 300);
     bad.status = ApprovalStatus::Executing;
-    assert_eq!(store.insert(bad, 200), Err(GateError::NotPending));
+    assert_eq!(
+        store.insert(bad, 200).unwrap_err().kind(),
+        GateErrorKind::NotPending
+    );
 
     let stale_cutoff = 150 + skidact_core::gate::MAX_APPROVAL_TTL_S;
     store

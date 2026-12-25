@@ -1,93 +1,19 @@
-use core::fmt;
-use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Weak};
 
-use skidact_core::auth::{validate_topic_name, NodeId, MAX_TOPIC_LEN};
-use tokio::sync::Notify;
+use skidact_core::auth::{validate_topic_name, MAX_TOPIC_LEN};
+use skidact_core::SharedBytes;
 
+use crate::bytes_bridge::from_bytes;
 use crate::codec::now_unix_s;
+use crate::datagram_rx::DatagramQueue;
 use crate::error_codes::{EXPIRED, REVOKED};
 use crate::rpc::{PeerSession, SessionState};
 use crate::UniSendError;
 
+pub use crate::datagram_rx::{DatagramFrame, DatagramReceiver};
+
 const DGRAM_WIRE_VERSION: u8 = 1;
-const MAX_DGRAM_QUEUE_CAPACITY: usize = 4096;
-
-/// One received unreliable QUIC datagram frame (RFC 9221).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DatagramFrame {
-    pub peer_id: NodeId,
-    pub topic: String,
-    pub payload: Vec<u8>,
-}
-
-struct DatagramQueueInner {
-    buf: VecDeque<DatagramFrame>,
-    closed: bool,
-}
-
-pub(crate) struct DatagramQueue {
-    inner: Mutex<DatagramQueueInner>,
-    capacity: usize,
-    dropped: AtomicU64,
-    dropped_flag: AtomicBool,
-    notify: Notify,
-    drop_notify: Notify,
-}
-
-impl DatagramQueue {
-    pub(crate) fn new(capacity: usize) -> Self {
-        let cap = capacity.clamp(1, MAX_DGRAM_QUEUE_CAPACITY);
-        Self {
-            inner: Mutex::new(DatagramQueueInner {
-                buf: VecDeque::with_capacity(cap.min(256)),
-                closed: false,
-            }),
-            capacity: cap,
-            dropped: AtomicU64::new(0),
-            dropped_flag: AtomicBool::new(false),
-            notify: Notify::new(),
-            drop_notify: Notify::new(),
-        }
-    }
-
-    pub(crate) fn mark_dropped(&self) {
-        self.dropped_flag.store(true, Ordering::Release);
-        self.drop_notify.notify_waiters();
-    }
-
-    pub(crate) fn is_dropped(&self) -> bool {
-        self.dropped_flag.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.drop_notify.notified()
-    }
-
-    pub(crate) fn push(&self, frame: DatagramFrame) {
-        let Ok(mut g) = self.inner.lock() else {
-            return;
-        };
-        if g.closed {
-            return;
-        }
-        if g.buf.len() >= self.capacity {
-            let _ = g.buf.pop_front();
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-        }
-        g.buf.push_back(frame);
-        drop(g);
-        self.notify.notify_one();
-    }
-
-    pub(crate) fn close(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.closed = true;
-        }
-        self.notify.notify_waiters();
-    }
-}
 
 struct DgramSub {
     allowed: Option<HashSet<String>>,
@@ -144,7 +70,7 @@ impl DatagramDemux {
             };
             g.retain(|s| s.queue.strong_count() > 0);
             g.iter()
-                .filter(|s| s.matches(&frame.topic))
+                .filter(|s| s.matches(frame.topic()))
                 .filter_map(|s| s.queue.upgrade())
                 .collect()
         };
@@ -172,70 +98,19 @@ impl DatagramDemux {
     }
 }
 
-/// Bounded receiver for inbound unreliable QUIC datagrams.
-pub struct DatagramReceiver {
-    pub(crate) queue: Arc<DatagramQueue>,
-}
-
-impl fmt::Debug for DatagramReceiver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DatagramReceiver")
-            .field("dropped_count", &self.dropped_count())
-            .finish()
-    }
-}
-
-impl DatagramReceiver {
-    pub async fn recv(&mut self) -> Option<DatagramFrame> {
-        loop {
-            let notified = self.queue.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let Ok(mut g) = self.queue.inner.lock() else {
-                    return None;
-                };
-                if let Some(frame) = g.buf.pop_front() {
-                    return Some(frame);
-                }
-                if g.closed {
-                    return None;
-                }
-            }
-            notified.await;
-        }
-    }
-
-    pub fn try_recv(&mut self) -> Option<DatagramFrame> {
-        self.queue.inner.lock().ok()?.buf.pop_front()
-    }
-
-    pub fn dropped_count(&self) -> u64 {
-        self.queue.dropped.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for DatagramReceiver {
-    fn drop(&mut self) {
-        self.queue.mark_dropped();
-    }
-}
-
 fn encode_datagram(topic: &str, payload: &[u8], max_wire: usize) -> Result<Vec<u8>, UniSendError> {
     if !validate_topic_name(topic) {
-        return Err(UniSendError::NotSent("invalid topic name".into()));
+        return Err(UniSendError::not_sent("invalid topic name"));
     }
     let topic_b = topic.as_bytes();
     let topic_len =
-        u16::try_from(topic_b.len()).map_err(|_| UniSendError::NotSent("topic too long".into()))?;
+        u16::try_from(topic_b.len()).map_err(|_| UniSendError::not_sent("topic too long"))?;
     let total = 1usize
         .saturating_add(2)
         .saturating_add(topic_b.len())
         .saturating_add(payload.len());
     if total > max_wire {
-        return Err(UniSendError::NotSent(
-            "datagram exceeds max_datagram_size".into(),
-        ));
+        return Err(UniSendError::payload_too_large());
     }
     let mut out = Vec::with_capacity(total);
     out.push(DGRAM_WIRE_VERSION);
@@ -245,7 +120,7 @@ fn encode_datagram(topic: &str, payload: &[u8], max_wire: usize) -> Result<Vec<u
     Ok(out)
 }
 
-fn decode_datagram(raw: &[u8]) -> Option<(String, Vec<u8>)> {
+fn decode_datagram(raw: bytes::Bytes) -> Option<(String, SharedBytes)> {
     if raw.len() < 3 || *raw.first()? != DGRAM_WIRE_VERSION {
         return None;
     }
@@ -261,7 +136,8 @@ fn decode_datagram(raw: &[u8]) -> Option<(String, Vec<u8>)> {
     if !validate_topic_name(&topic) {
         return None;
     }
-    let payload = raw.get(topic_end..)?.to_vec();
+    let total_len = raw.len();
+    let payload = from_bytes(raw).try_slice(topic_end..total_len)?;
     Some((topic, payload))
 }
 
@@ -286,18 +162,18 @@ impl PeerSession {
     /// Sends one unreliable QUIC datagram (RFC 9221) on `topic`.
     pub fn send_datagram(&self, topic: &str, payload: &[u8]) -> Result<(), UniSendError> {
         if self.state.closed_rx.borrow().is_some() {
-            return Err(UniSendError::Closed);
+            return Err(UniSendError::closed());
         }
         let max_wire = self
             .state
             .conn
             .max_datagram_size()
-            .ok_or_else(|| UniSendError::NotSent("datagrams unsupported by peer".into()))?;
+            .ok_or_else(|| UniSendError::not_sent("datagrams unsupported by peer"))?;
         let wire = encode_datagram(topic, payload, max_wire)?;
         self.state
             .conn
             .send_datagram(wire.into())
-            .map_err(|e| UniSendError::NotSent(e.to_string()))
+            .map_err(|e| UniSendError::transport(e.to_string()))
     }
 
     /// Opens a bounded receiver for inbound unreliable QUIC datagrams (supports multiple filtered
@@ -326,6 +202,10 @@ impl PeerSession {
 
     fn ensure_datagram_task(&self) {
         if let Ok(mut guard) = self.datagram_task.lock() {
+            if *self.shutdown_tx.borrow() || self.state.closed_rx.borrow().is_some() {
+                self.state.dgram_demux.close_all();
+                return;
+            }
             let needs_spawn = guard
                 .as_ref()
                 .is_none_or(tokio::task::JoinHandle::is_finished);
@@ -360,7 +240,7 @@ async fn accept_datagrams(st: Arc<SessionState>) {
             _ = rx.changed() => break,
             res = st.conn.read_datagram() => {
                 let Ok(raw) = res else { break; };
-                let Some((topic, payload)) = decode_datagram(&raw) else {
+                let Some((topic, payload)) = decode_datagram(raw) else {
                     continue;
                 };
                 if let Some(ref vt) = st.peer_vt {
@@ -380,11 +260,11 @@ async fn accept_datagrams(st: Arc<SessionState>) {
                         continue;
                     }
                 }
-                st.dgram_demux.dispatch(DatagramFrame {
-                    peer_id: st.peer_id,
+                st.dgram_demux.dispatch(DatagramFrame::new(
+                    st.peer_id,
                     topic,
                     payload,
-                });
+                ));
             }
         }
     }

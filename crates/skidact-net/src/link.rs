@@ -1,29 +1,71 @@
 use core::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use skidact_core::auth::AuthError;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
-use tokio::time::Instant;
+use skidact_core::SharedBytes;
+use tokio::sync::{watch, OnceCell};
+use tokio::task::{JoinHandle, JoinSet};
 
+use crate::datagram_rx::DatagramQueue;
+use crate::link_dial::dial_loop;
+use crate::uni_queue::UniQueue;
 use crate::{
-    DisconnectReason, Invite, NetError, NetNode, PeerAddr, PeerSession, RpcCallError,
-    TransportStats, UniSendError,
+    Invite, NetError, NetNode, PeerAddr, PeerSession, RpcCallError, TransportStats, UniSendError,
 };
 
-const BACKOFF_INITIAL: Duration = Duration::from_millis(200);
-const BACKOFF_MAX: Duration = Duration::from_secs(30);
-const HEALTHY_RESET: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum LinkState {
     Connecting,
     Connected,
-    Terminal(NetError),
+    Terminal(Arc<NetError>),
     Stopped,
+}
+
+impl LinkState {
+    #[must_use]
+    pub fn is_connecting(&self) -> bool {
+        matches!(self, Self::Connecting)
+    }
+
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
+    }
+
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        matches!(self, Self::Stopped)
+    }
+
+    #[must_use]
+    pub fn terminal_error(&self) -> Option<&NetError> {
+        match self {
+            Self::Terminal(err) => Some(err.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// Opaque watcher for [`LinkState`] transitions.
+#[derive(Debug, Clone)]
+pub struct LinkStateWatcher {
+    rx: watch::Receiver<LinkState>,
+}
+
+impl LinkStateWatcher {
+    /// Returns the latest observed link state.
+    #[must_use]
+    pub fn current(&self) -> LinkState {
+        self.rx.borrow().clone()
+    }
+
+    /// Waits for the next state transition and returns the new state.
+    pub async fn changed(&mut self) -> Result<LinkState, NetError> {
+        self.rx.changed().await.map_err(|_| NetError::closed())?;
+        Ok(self.rx.borrow().clone())
+    }
 }
 
 /// Auto-reconnecting peer link with fail-closed termination on auth/expiry errors.
@@ -31,8 +73,12 @@ pub struct PeerLink {
     pub(crate) session_rx: watch::Receiver<Option<Arc<PeerSession>>>,
     state_rx: watch::Receiver<LinkState>,
     pub(crate) shutdown_tx: watch::Sender<bool>,
+    shutdown_done: OnceCell<()>,
     pub(crate) rt_handle: tokio::runtime::Handle,
-    task: Option<JoinHandle<()>>,
+    task: Mutex<Option<JoinHandle<()>>>,
+    pub(crate) recv_tasks: Mutex<JoinSet<()>>,
+    pub(crate) uni_queues: Mutex<Vec<Weak<UniQueue>>>,
+    pub(crate) dgram_queues: Mutex<Vec<Weak<DatagramQueue>>>,
 }
 
 impl fmt::Debug for PeerLink {
@@ -47,17 +93,16 @@ impl fmt::Debug for PeerLink {
 impl Drop for PeerLink {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
-        if let Some(t) = self.task.take() {
-            t.abort();
+        self.close_queues();
+        if let Ok(mut g) = self.recv_tasks.lock() {
+            g.abort_all();
+        }
+        if let Ok(mut g) = self.task.lock() {
+            if let Some(t) = g.take() {
+                t.abort();
+            }
         }
     }
-}
-
-async fn wait_backoff_or_cancel(delay: Duration, rx: &mut watch::Receiver<bool>) -> bool {
-    if *rx.borrow() {
-        return false;
-    }
-    tokio::time::timeout(delay, rx.changed()).await.is_err() && !*rx.borrow()
 }
 
 impl PeerLink {
@@ -114,7 +159,7 @@ impl PeerLink {
     {
         let dial_timeout = node
             .cfg
-            .io_timeout
+            .io_timeout()
             .saturating_add(Duration::from_millis(250));
         let (state_tx, state_rx) = watch::channel(LinkState::Connecting);
         let (session_tx, session_rx) = watch::channel(None);
@@ -134,40 +179,50 @@ impl PeerLink {
             session_rx,
             state_rx,
             shutdown_tx,
+            shutdown_done: OnceCell::new(),
             rt_handle: tokio::runtime::Handle::current(),
-            task: Some(task),
+            task: Mutex::new(Some(task)),
+            recv_tasks: Mutex::new(JoinSet::new()),
+            uni_queues: Mutex::new(Vec::new()),
+            dgram_queues: Mutex::new(Vec::new()),
         };
         let wait_fut = async {
             loop {
                 match &*wait_rx.borrow() {
                     LinkState::Connected => return Ok(()),
-                    LinkState::Terminal(err) => return Err(err.clone()),
-                    LinkState::Stopped => return Err(NetError::Transport("link stopped".into())),
+                    LinkState::Terminal(err) => return Err(err.clone_shallow()),
+                    LinkState::Stopped => return Err(NetError::transport("link stopped")),
                     LinkState::Connecting => {}
                 }
                 if wait_rx.changed().await.is_err() {
-                    return Err(NetError::Transport("link closed".into()));
+                    return Err(NetError::transport("link closed"));
                 }
             }
         };
         tokio::time::timeout(dial_timeout, wait_fut)
             .await
-            .map_err(|_| NetError::Timeout)??;
+            .map_err(|_| NetError::timeout())??;
         Ok(link)
     }
 
+    #[must_use]
     pub fn state(&self) -> LinkState {
         self.state_rx.borrow().clone()
     }
 
-    pub fn watch_state(&self) -> watch::Receiver<LinkState> {
-        self.state_rx.clone()
+    #[must_use]
+    pub fn watch_state(&self) -> LinkStateWatcher {
+        LinkStateWatcher {
+            rx: self.state_rx.clone(),
+        }
     }
 
+    #[must_use]
     pub fn path_rtt(&self) -> Option<Duration> {
         self.session_rx.borrow().as_ref().and_then(|s| s.path_rtt())
     }
 
+    #[must_use]
     pub fn transport_stats(&self) -> Option<TransportStats> {
         self.session_rx
             .borrow()
@@ -175,6 +230,7 @@ impl PeerLink {
             .and_then(|s| s.transport_stats())
     }
 
+    #[must_use]
     pub fn max_datagram_size(&self) -> Option<usize> {
         self.session_rx
             .borrow()
@@ -182,6 +238,7 @@ impl PeerLink {
             .and_then(|s| s.max_datagram_size())
     }
 
+    #[must_use]
     pub fn max_datagram_payload_size(&self, topic: &str) -> Option<usize> {
         self.session_rx
             .borrow()
@@ -192,23 +249,31 @@ impl PeerLink {
     /// Sends one unreliable QUIC datagram over the active session.
     pub fn send_datagram(&self, topic: &str, payload: &[u8]) -> Result<(), UniSendError> {
         let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::NotSent("link not connected".into()));
+            return Err(UniSendError::not_sent("link not connected"));
         };
         sess.send_datagram(topic, payload)
     }
 
     /// Sends one RPC over the active session; NEVER auto-retries after write starts.
-    pub async fn call(&self, service: &str, payload: Vec<u8>) -> Result<Vec<u8>, RpcCallError> {
+    pub async fn call(
+        &self,
+        service: &str,
+        payload: impl Into<SharedBytes>,
+    ) -> Result<SharedBytes, RpcCallError> {
         let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(RpcCallError::NotSent("link not connected".into()));
+            return Err(RpcCallError::not_sent("link not connected"));
         };
         sess.call(service, payload).await
     }
 
     /// Sends one unidirectional frame over the active session; never replays stale frames.
-    pub async fn send_uni(&self, topic: &str, payload: Vec<u8>) -> Result<(), UniSendError> {
+    pub async fn send_uni(
+        &self,
+        topic: &str,
+        payload: impl Into<SharedBytes>,
+    ) -> Result<(), UniSendError> {
         let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::NotSent("link not connected".into()));
+            return Err(UniSendError::not_sent("link not connected"));
         };
         sess.send_uni(topic, payload).await
     }
@@ -217,19 +282,23 @@ impl PeerLink {
     pub async fn send_uni_with_priority(
         &self,
         topic: &str,
-        payload: Vec<u8>,
+        payload: impl Into<SharedBytes>,
         priority: i32,
     ) -> Result<(), UniSendError> {
         let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::NotSent("link not connected".into()));
+            return Err(UniSendError::not_sent("link not connected"));
         };
         sess.send_uni_with_priority(topic, payload, priority).await
     }
 
     /// Non-blocking unidirectional frame send over the active session; never replays stale frames.
-    pub fn try_send_uni(&self, topic: &str, payload: Vec<u8>) -> Result<(), UniSendError> {
+    pub fn try_send_uni(
+        &self,
+        topic: &str,
+        payload: impl Into<SharedBytes>,
+    ) -> Result<(), UniSendError> {
         let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::NotSent("link not connected".into()));
+            return Err(UniSendError::not_sent("link not connected"));
         };
         sess.try_send_uni(topic, payload)
     }
@@ -238,155 +307,50 @@ impl PeerLink {
     pub fn try_send_uni_with_priority(
         &self,
         topic: &str,
-        payload: Vec<u8>,
+        payload: impl Into<SharedBytes>,
         priority: i32,
     ) -> Result<(), UniSendError> {
         let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::NotSent("link not connected".into()));
+            return Err(UniSendError::not_sent("link not connected"));
         };
         sess.try_send_uni_with_priority(topic, payload, priority)
     }
 
-    pub async fn shutdown(mut self) {
-        let _ = self.shutdown_tx.send(true);
-        if let Some(t) = self.task.take() {
-            let _ = t.await;
+    fn close_queues(&self) {
+        if let Ok(mut g) = self.uni_queues.lock() {
+            for w in g.drain(..) {
+                if let Some(q) = w.upgrade() {
+                    q.close();
+                }
+            }
+        }
+        if let Ok(mut g) = self.dgram_queues.lock() {
+            for w in g.drain(..) {
+                if let Some(q) = w.upgrade() {
+                    q.close();
+                }
+            }
         }
     }
-}
 
-async fn dial_loop<F, Fut>(
-    node: Arc<NetNode>,
-    can_refresh: bool,
-    mut refresh: F,
-    state_tx: watch::Sender<LinkState>,
-    session_tx: watch::Sender<Option<Arc<PeerSession>>>,
-    mut shutdown_rx: watch::Receiver<bool>,
-) where
-    F: FnMut() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(PeerAddr, Vec<u8>), NetError>> + Send + 'static,
-{
-    let mut attempt = 0u32;
-    let mut expired_ticket: Option<Vec<u8>> = None;
-    loop {
-        if *shutdown_rx.borrow() {
-            break;
-        }
-        attempt = attempt.saturating_add(1);
-        let _ = state_tx.send(LinkState::Connecting);
-        let (addr, ticket) = match tokio::select! {
-            biased;
-            _ = shutdown_rx.changed() => break,
-            r = refresh() => r,
-        } {
-            Ok(pair) => pair,
-            Err(err) => {
-                let _ = state_tx.send(LinkState::Terminal(err));
-                return;
-            }
-        };
-        if can_refresh && expired_ticket.as_ref() == Some(&ticket) {
-            let _ = state_tx.send(LinkState::Terminal(NetError::Auth(AuthError::Expired)));
-            return;
-        }
-        let res = tokio::select! {
-            biased;
-            _ = shutdown_rx.changed() => break,
-            r = node.connect_peer(&addr, ticket.clone()) => r,
-        };
-        match res {
-            Ok(session) => {
-                expired_ticket = None;
-                let (cont, reset) = run_connected_session(
-                    session,
-                    can_refresh,
-                    &state_tx,
-                    &session_tx,
-                    &mut shutdown_rx,
-                )
-                .await;
-                if reset {
-                    attempt = 0;
+    /// Deterministically shuts down the link, aborts, and drains all spawned tasks (concurrently idempotent).
+    pub async fn shutdown(&self) {
+        self.shutdown_done
+            .get_or_init(|| async {
+                let _ = self.shutdown_tx.send(true);
+                self.close_queues();
+                let mut recv_tasks = self
+                    .recv_tasks
+                    .lock()
+                    .map(|mut g| std::mem::take(&mut *g))
+                    .unwrap_or_default();
+                recv_tasks.abort_all();
+                while recv_tasks.join_next().await.is_some() {}
+                let task = self.task.lock().ok().and_then(|mut g| g.take());
+                if let Some(t) = task {
+                    let _ = t.await;
                 }
-                match cont {
-                    SessionEnd::Shutdown => break,
-                    SessionEnd::Terminal => return,
-                    SessionEnd::ExpiredRefresh => {
-                        expired_ticket = Some(ticket);
-                        if reset {
-                            continue;
-                        }
-                    }
-                    SessionEnd::Retry => {}
-                }
-            }
-            Err(err) => {
-                if matches!(err, NetError::Auth(AuthError::Expired))
-                    && can_refresh
-                    && expired_ticket.as_ref() != Some(&ticket)
-                {
-                    expired_ticket = Some(ticket);
-                    continue;
-                }
-                if !matches!(
-                    err,
-                    NetError::Timeout | NetError::Transport(_) | NetError::CapacityExceeded
-                ) {
-                    let _ = state_tx.send(LinkState::Terminal(err));
-                    return;
-                }
-            }
-        }
-        let shift = attempt.saturating_sub(1).min(20);
-        let delay = BACKOFF_INITIAL
-            .saturating_mul(1u32 << shift)
-            .min(BACKOFF_MAX);
-        if !wait_backoff_or_cancel(delay, &mut shutdown_rx).await {
-            break;
-        }
-    }
-    let _ = session_tx.send(None);
-    let _ = state_tx.send(LinkState::Stopped);
-}
-
-enum SessionEnd {
-    Shutdown,
-    Terminal,
-    ExpiredRefresh,
-    Retry,
-}
-
-async fn run_connected_session(
-    session: PeerSession,
-    can_refresh: bool,
-    state_tx: &watch::Sender<LinkState>,
-    session_tx: &watch::Sender<Option<Arc<PeerSession>>>,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) -> (SessionEnd, bool) {
-    let session = Arc::new(session);
-    let connected_at = Instant::now();
-    let _ = session_tx.send(Some(Arc::clone(&session)));
-    let _ = state_tx.send(LinkState::Connected);
-    let reason = tokio::select! {
-        biased;
-        _ = shutdown_rx.changed() => {
-            let _ = session_tx.send(None);
-            session.close_now();
-            return (SessionEnd::Shutdown, false);
-        }
-        why = session.wait_closed() => why,
-    };
-    let _ = session_tx.send(None);
-    let reset = connected_at.elapsed() >= HEALTHY_RESET;
-    let terminal = |err: NetError| {
-        let _ = state_tx.send(LinkState::Terminal(err));
-        (SessionEnd::Terminal, reset)
-    };
-    match reason {
-        DisconnectReason::Revoked => terminal(NetError::Auth(AuthError::RevokedOrReplayed)),
-        DisconnectReason::Replaced => terminal(NetError::Rejected("session replaced".into())),
-        DisconnectReason::Expired if !can_refresh => terminal(NetError::Auth(AuthError::Expired)),
-        DisconnectReason::Expired => (SessionEnd::ExpiredRefresh, reset),
-        DisconnectReason::Closed => (SessionEnd::Retry, reset),
+            })
+            .await;
     }
 }
