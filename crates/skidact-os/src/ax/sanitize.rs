@@ -75,6 +75,21 @@ fn match_secret_prefix(rest: &str, prev_is_alnum: bool) -> Option<usize> {
             }
         }
     }
+    if rest.starts_with("skinv") {
+        let after_ver = rest.get(5..)?;
+        let digits_len = after_ver.bytes().take_while(u8::is_ascii_digit).count();
+        if digits_len > 0 && after_ver.as_bytes().get(digits_len) == Some(&b'_') {
+            let token_start = 5 + digits_len + 1;
+            let tail_len = rest
+                .get(token_start..)?
+                .bytes()
+                .take_while(|b| is_token_char(*b))
+                .count();
+            if tail_len >= 12 {
+                return Some(token_start + tail_len);
+            }
+        }
+    }
     None
 }
 
@@ -131,4 +146,21 @@ pub fn sanitize_text(role: &str, raw: &str, max_bytes: usize) -> String {
     }
     let redacted = redact_tokens(&stripped);
     truncate_utf8(&redacted, max_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_skinv_invites_without_false_positives() {
+        let s2 = sanitize_text("AXTextField", "invite skinv2_abcdefghijkl123456 ok", 256);
+        assert_eq!(s2, "invite [REDACTED] ok");
+
+        let s10 = sanitize_text("AXTextField", "skinv10_ABCDEFGHIJKL", 256);
+        assert_eq!(s10, "[REDACTED]");
+
+        let safe = sanitize_text("AXTextField", "skinvalue_abcdefghijkl skinv2_short", 256);
+        assert_eq!(safe, "skinvalue_abcdefghijkl skinv2_short");
+    }
 }

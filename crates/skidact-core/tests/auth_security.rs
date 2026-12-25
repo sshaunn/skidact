@@ -576,3 +576,19 @@ fn v011_1_fake_clock_subsecond_accumulator() {
     clock.advance_ms(500);
     assert_eq!(clock.now_unix_s(), 101);
 }
+
+#[test]
+fn wave1_revocation_with_capacity_clamps_bounds() {
+    let rev_zero = RevocationSet::with_capacity(0);
+    let id1 = [1u8; 16];
+    let id2 = [2u8; 16];
+    rev_zero.revoke(id1, 200, 100).unwrap();
+    assert!(matches!(
+        rev_zero.revoke(id2, 200, 100),
+        Err(AuthError::RevocationFull)
+    ));
+
+    let rev_huge = RevocationSet::with_capacity(usize::MAX);
+    rev_huge.revoke(id1, 200, 100).unwrap();
+    assert!(rev_huge.is_revoked(&id1));
+}

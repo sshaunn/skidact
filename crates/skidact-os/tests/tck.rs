@@ -1540,3 +1540,31 @@ mod m5_ergonomics_tck {
         ));
     }
 }
+
+#[cfg(feature = "ax")]
+#[test]
+fn wave1_sanitize_redacts_skinv_invites_without_false_positives() {
+    use skidact_os::ax::sanitize_text;
+    assert_eq!(
+        sanitize_text("AXTextField", "use skinv2_abcdefghijkl123456 now", 256),
+        "use [REDACTED] now"
+    );
+    assert_eq!(
+        sanitize_text("AXWindow", "skinvalue_abcdefghijkl skinv2_short", 256),
+        "skinvalue_abcdefghijkl skinv2_short"
+    );
+}
+
+#[cfg(all(feature = "clipboard", feature = "mock"))]
+#[test]
+fn wave1_clipboard_snapshot_clamps_usize_max_without_oom() {
+    use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions};
+    use skidact_os::mock::MockClipboard;
+
+    let cb = MockClipboard::new();
+    cb.write_text("hello", ClipboardWriteOptions::default())
+        .unwrap();
+    let snap = cb.snapshot(usize::MAX).unwrap();
+    assert!(snap.complete);
+    assert_eq!(snap.entries.len(), 1);
+}

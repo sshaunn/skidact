@@ -954,3 +954,77 @@ async fn v011_1_io_bounds_expose_poison_and_host_guard() {
     .await
     .unwrap();
 }
+
+#[test]
+fn wave1_approve_decision_and_header_edges() {
+    use skidact_core::auth::{encode_hex, NodeKeypair};
+    use skidact_core::canonical::{parse_strict_json, schema_hash};
+    use skidact_mcp::cli::approve::{sign_approval_decision, validate_and_render_inspect};
+    use skidact_mcp::mcp::wire::ApprovalInspect;
+
+    let kp = NodeKeypair::generate();
+    let bad_schema = ApprovalInspect {
+        approval_id: "id1".into(),
+        peer_id_hex: "not-hex".into(),
+        tool_name: "act\r\n\u{061C}".into(),
+        schema_hash_hex: "00".repeat(32),
+        input_schema_canon: "{}".into(),
+        canon_args: "{}".into(),
+        expires_at_unix_s: u64::MAX,
+    };
+    assert!(validate_and_render_inspect(&bad_schema).is_err());
+    assert!(sign_approval_decision(&kp, &bad_schema, "a.1").is_err());
+
+    let sh = schema_hash(&parse_strict_json("{}").unwrap()).unwrap();
+    let valid_schema = ApprovalInspect {
+        peer_id_hex: kp.id().to_hex(),
+        schema_hash_hex: encode_hex(&sh),
+        ..bad_schema
+    };
+    let (rendered, _) = validate_and_render_inspect(&valid_schema).unwrap();
+    assert!(!rendered.contains('\r') && !rendered.contains('\u{061C}'));
+
+    let expired = ApprovalInspect {
+        expires_at_unix_s: 1,
+        ..valid_schema
+    };
+    assert!(sign_approval_decision(&kp, &expired, "a.1").is_err());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let reg = skidact_mcp::mcp::registry::ToolRegistry::default();
+        let rev = std::sync::Arc::new(skidact_core::auth::RevocationSet::new());
+        let verifier = std::sync::Arc::new(skidact_core::gate::ApprovalVerifier::new(
+            vec![kp.id().0],
+            rev,
+        ));
+        let host = skidact_mcp::mcp::host::McpHost::new(reg, verifier, None);
+        assert!(host.handle_approval_rpc(kp.id(), b"\xff").await.is_err());
+        assert!(host.handle_approval_rpc(kp.id(), b"{bad").await.is_err());
+        let list_req =
+            serde_json::to_vec(&skidact_mcp::mcp::wire::ApprovalRpcReq::ListPending).unwrap();
+        let list_res: skidact_mcp::mcp::wire::ApprovalRpcRes =
+            serde_json::from_slice(&host.handle_approval_rpc(kp.id(), &list_req).await.unwrap())
+                .unwrap();
+        assert!(matches!(
+            list_res,
+            skidact_mcp::mcp::wire::ApprovalRpcRes::PendingList { .. }
+        ));
+        let insp_req = serde_json::to_vec(&skidact_mcp::mcp::wire::ApprovalRpcReq::Inspect {
+            approval_id: "missing".into(),
+        })
+        .unwrap();
+        let insp_res: skidact_mcp::mcp::wire::ApprovalRpcRes =
+            serde_json::from_slice(&host.handle_approval_rpc(kp.id(), &insp_req).await.unwrap())
+                .unwrap();
+        assert!(matches!(
+            insp_res,
+            skidact_mcp::mcp::wire::ApprovalRpcRes::Err { .. }
+        ));
+        assert!(host.handle_mcp_rpc(kp.id(), b"\xff").await.is_err());
+        assert!(host.handle_mcp_rpc(kp.id(), b"{bad").await.is_err());
+    });
+}

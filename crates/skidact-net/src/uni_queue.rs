@@ -1,6 +1,6 @@
 use core::fmt;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use skidact_core::auth::NodeId;
@@ -24,6 +24,7 @@ pub enum UniBackpressure {
 }
 
 const MAX_TRACKED_TOPICS: usize = 256;
+const MAX_UNI_QUEUE_CAPACITY: usize = 4096;
 
 struct UniQueueInner {
     buf: VecDeque<UniFrame>,
@@ -37,6 +38,7 @@ pub(crate) struct UniQueue {
     backpressure: UniBackpressure,
     capacity: usize,
     dropped_count: AtomicU64,
+    dropped: AtomicBool,
     notify: Notify,
     drop_notify: Notify,
 }
@@ -45,7 +47,7 @@ impl UniQueue {
     pub(crate) fn new(backpressure: UniBackpressure) -> Self {
         let capacity = match backpressure {
             UniBackpressure::DropOldest { capacity } | UniBackpressure::DropNewest { capacity } => {
-                capacity.max(1)
+                capacity.clamp(1, MAX_UNI_QUEUE_CAPACITY)
             }
         };
         Self {
@@ -58,13 +60,19 @@ impl UniQueue {
             backpressure,
             capacity,
             dropped_count: AtomicU64::new(0),
+            dropped: AtomicBool::new(false),
             notify: Notify::new(),
             drop_notify: Notify::new(),
         }
     }
 
     pub(crate) fn mark_dropped(&self) {
+        self.dropped.store(true, Ordering::Release);
         self.drop_notify.notify_waiters();
+    }
+
+    pub(crate) fn is_dropped(&self) -> bool {
+        self.dropped.load(Ordering::Acquire)
     }
 
     pub(crate) fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
@@ -163,6 +171,8 @@ impl UniReceiver {
     pub async fn recv(&mut self) -> Option<UniFrame> {
         loop {
             let notified = self.queue.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
                 let Ok(mut g) = self.queue.inner.lock() else {
                     return None;

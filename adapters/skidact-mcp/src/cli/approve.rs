@@ -160,7 +160,8 @@ pub fn sign_approval_decision(
     let subject = NodeId::from_hex(&item.peer_id_hex).map_err(|e| format!("bad peer: {e}"))?;
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+        .map_err(|_| "system clock before unix epoch".to_string())?
+        .as_secs();
     if now_s >= item.expires_at_unix_s {
         return Err("approval request already expired".to_string());
     }

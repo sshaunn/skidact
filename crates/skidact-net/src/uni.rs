@@ -338,7 +338,11 @@ async fn handle_uni_stream(
             Err(_) => return drop(recv.stop(400u32.into())),
         };
         if let Some(ref vt) = st.peer_vt {
-            if now_unix_s().max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
+            let Ok(now_s) = now_unix_s() else {
+                st.conn.close(401u32.into(), b"expired");
+                return;
+            };
+            if now_s.max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
                 st.conn.close(401u32.into(), b"expired");
                 return;
             }

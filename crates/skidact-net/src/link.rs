@@ -31,6 +31,7 @@ pub struct PeerLink {
     pub(crate) session_rx: watch::Receiver<Option<Arc<PeerSession>>>,
     state_rx: watch::Receiver<LinkState>,
     pub(crate) shutdown_tx: watch::Sender<bool>,
+    pub(crate) rt_handle: tokio::runtime::Handle,
     task: Option<JoinHandle<()>>,
 }
 
@@ -133,6 +134,7 @@ impl PeerLink {
             session_rx,
             state_rx,
             shutdown_tx,
+            rt_handle: tokio::runtime::Handle::current(),
             task: Some(task),
         };
         let wait_fut = async {
@@ -376,18 +378,15 @@ async fn run_connected_session(
     };
     let _ = session_tx.send(None);
     let reset = connected_at.elapsed() >= HEALTHY_RESET;
-    if reason == DisconnectReason::Revoked {
-        let _ = state_tx.send(LinkState::Terminal(NetError::Auth(
-            AuthError::RevokedOrReplayed,
-        )));
-        return (SessionEnd::Terminal, reset);
+    let terminal = |err: NetError| {
+        let _ = state_tx.send(LinkState::Terminal(err));
+        (SessionEnd::Terminal, reset)
+    };
+    match reason {
+        DisconnectReason::Revoked => terminal(NetError::Auth(AuthError::RevokedOrReplayed)),
+        DisconnectReason::Replaced => terminal(NetError::Rejected("session replaced".into())),
+        DisconnectReason::Expired if !can_refresh => terminal(NetError::Auth(AuthError::Expired)),
+        DisconnectReason::Expired => (SessionEnd::ExpiredRefresh, reset),
+        DisconnectReason::Closed => (SessionEnd::Retry, reset),
     }
-    if reason == DisconnectReason::Expired {
-        if !can_refresh {
-            let _ = state_tx.send(LinkState::Terminal(NetError::Auth(AuthError::Expired)));
-            return (SessionEnd::Terminal, reset);
-        }
-        return (SessionEnd::ExpiredRefresh, reset);
-    }
-    (SessionEnd::Retry, reset)
 }

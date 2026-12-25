@@ -1,6 +1,6 @@
 use core::fmt;
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use skidact_core::auth::{validate_topic_name, NodeId, MAX_TOPIC_LEN};
@@ -11,6 +11,7 @@ use crate::rpc::{PeerSession, SessionState};
 use crate::UniSendError;
 
 const DGRAM_WIRE_VERSION: u8 = 1;
+const MAX_DGRAM_QUEUE_CAPACITY: usize = 4096;
 
 /// One received unreliable QUIC datagram frame (RFC 9221).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,30 +21,43 @@ pub struct DatagramFrame {
     pub payload: Vec<u8>,
 }
 
+struct DatagramQueueInner {
+    buf: VecDeque<DatagramFrame>,
+    closed: bool,
+}
+
 pub(crate) struct DatagramQueue {
-    buf: Mutex<VecDeque<DatagramFrame>>,
+    inner: Mutex<DatagramQueueInner>,
     capacity: usize,
     dropped: AtomicU64,
-    closed: Mutex<bool>,
+    dropped_flag: AtomicBool,
     notify: Notify,
     drop_notify: Notify,
 }
 
 impl DatagramQueue {
     pub(crate) fn new(capacity: usize) -> Self {
-        let cap = capacity.max(1);
+        let cap = capacity.clamp(1, MAX_DGRAM_QUEUE_CAPACITY);
         Self {
-            buf: Mutex::new(VecDeque::with_capacity(cap.min(256))),
+            inner: Mutex::new(DatagramQueueInner {
+                buf: VecDeque::with_capacity(cap.min(256)),
+                closed: false,
+            }),
             capacity: cap,
             dropped: AtomicU64::new(0),
-            closed: Mutex::new(false),
+            dropped_flag: AtomicBool::new(false),
             notify: Notify::new(),
             drop_notify: Notify::new(),
         }
     }
 
     pub(crate) fn mark_dropped(&self) {
+        self.dropped_flag.store(true, Ordering::Release);
         self.drop_notify.notify_waiters();
+    }
+
+    pub(crate) fn is_dropped(&self) -> bool {
+        self.dropped_flag.load(Ordering::Acquire)
     }
 
     pub(crate) fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
@@ -51,21 +65,24 @@ impl DatagramQueue {
     }
 
     pub(crate) fn push(&self, frame: DatagramFrame) {
-        let Ok(mut g) = self.buf.lock() else {
+        let Ok(mut g) = self.inner.lock() else {
             return;
         };
-        if g.len() >= self.capacity {
-            let _ = g.pop_front();
+        if g.closed {
+            return;
+        }
+        if g.buf.len() >= self.capacity {
+            let _ = g.buf.pop_front();
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
-        g.push_back(frame);
+        g.buf.push_back(frame);
         drop(g);
         self.notify.notify_one();
     }
 
     pub(crate) fn close(&self) {
-        if let Ok(mut c) = self.closed.lock() {
-            *c = true;
+        if let Ok(mut g) = self.inner.lock() {
+            g.closed = true;
         }
         self.notify.notify_waiters();
     }
@@ -140,7 +157,7 @@ impl DatagramDemux {
         }
     }
 
-    fn close_all(&self) {
+    pub(crate) fn close_all(&self) {
         let Ok(mut g) = self.subs.lock() else {
             return;
         };
@@ -171,14 +188,16 @@ impl DatagramReceiver {
     pub async fn recv(&mut self) -> Option<DatagramFrame> {
         loop {
             let notified = self.queue.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
-                let Ok(mut g) = self.queue.buf.lock() else {
+                let Ok(mut g) = self.queue.inner.lock() else {
                     return None;
                 };
-                if let Some(frame) = g.pop_front() {
+                if let Some(frame) = g.buf.pop_front() {
                     return Some(frame);
                 }
-                if self.queue.closed.lock().map_or(true, |c| *c) {
+                if g.closed {
                     return None;
                 }
             }
@@ -187,7 +206,7 @@ impl DatagramReceiver {
     }
 
     pub fn try_recv(&mut self) -> Option<DatagramFrame> {
-        self.queue.buf.lock().ok()?.pop_front()
+        self.queue.inner.lock().ok()?.buf.pop_front()
     }
 
     pub fn dropped_count(&self) -> u64 {
@@ -344,9 +363,11 @@ async fn accept_datagrams(st: Arc<SessionState>) {
                     continue;
                 };
                 if let Some(ref vt) = st.peer_vt {
-                    if now_unix_s().max(st.revocations.high_water_unix_s())
-                        >= vt.expires_at_unix_s()
-                    {
+                    let Ok(now_s) = now_unix_s() else {
+                        st.conn.close(401u32.into(), b"expired");
+                        break;
+                    };
+                    if now_s.max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
                         st.conn.close(401u32.into(), b"expired");
                         break;
                     }

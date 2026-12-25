@@ -2148,3 +2148,218 @@ async fn v011_1_accept_peer_returns_closed_and_invite_6to4_unknown_fields_reject
     ));
     node.close().await;
 }
+
+#[tokio::test]
+async fn wave1_peer_link_replaced_409_terminates_without_reconnect_loop() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host_rev = Arc::new(RevocationSet::new());
+    let client_rev = Arc::new(RevocationSet::new());
+
+    let host_cfg = NetConfig::default()
+        .with_transport_mode(TransportMode::DirectAndRelay)
+        .with_ticket_issuer(host_kp.id().0)
+        .with_allow_peers(vec![client_kp.id()])
+        .with_max_per_peer(1)
+        .with_replace_oldest_on_peer_limit(true);
+    let host = Arc::new(NetNode::bind(&host_kp, host_rev, host_cfg).await.unwrap());
+    let c_node_a = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::clone(&client_rev),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_allow_peers(vec![host_kp.id()]),
+        )
+        .await
+        .unwrap(),
+    );
+    let c_node_b = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            client_rev,
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_allow_peers(vec![host_kp.id()]),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let accept_task = tokio::spawn({
+        let host = Arc::clone(&host);
+        async move {
+            let s1 = host.accept_peer().await.unwrap();
+            let s2 = host.accept_peer().await.unwrap();
+            (s1, s2)
+        }
+    });
+
+    let inv_a = host
+        .mint_invite(&host_kp, client_kp.id(), 60, vec!["ping".into()])
+        .unwrap();
+    let parsed_a = Invite::decode(&inv_a).unwrap();
+    let link_a = PeerLink::dial_invite(Arc::clone(&c_node_a), &parsed_a)
+        .await
+        .unwrap();
+    let mut watch_a = link_a.watch_state();
+
+    let inv_b = host
+        .mint_invite(&host_kp, client_kp.id(), 60, vec!["ping".into()])
+        .unwrap();
+    let parsed_b = Invite::decode(&inv_b).unwrap();
+    let link_b = PeerLink::dial_invite(Arc::clone(&c_node_b), &parsed_b)
+        .await
+        .unwrap();
+
+    let (_s1, s2) = tokio::time::timeout(Duration::from_secs(5), accept_task)
+        .await
+        .unwrap()
+        .unwrap();
+    s2.serve(|_peer, _svc, body| async move { Ok(body) });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(
+                &*watch_a.borrow_and_update(),
+                skidact_net::LinkState::Terminal(_)
+            ) {
+                break;
+            }
+            watch_a.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        link_b.call("ping", b"alive".to_vec()).await.unwrap(),
+        b"alive"
+    );
+    link_a.shutdown().await;
+    link_b.shutdown().await;
+    Arc::try_unwrap(c_node_a).unwrap().close().await;
+    Arc::try_unwrap(c_node_b).unwrap().close().await;
+    Arc::try_unwrap(host).unwrap().close().await;
+}
+
+#[tokio::test]
+async fn wave1_sync_methods_work_from_non_tokio_os_thread() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(host_kp.id().0)
+                .with_allow_peers(vec![client_kp.id()])
+                .with_max_uni_streams(4),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_allow_peers(vec![host_kp.id()])
+                .with_max_uni_streams(4),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = host
+        .mint_invite(&host_kp, client_kp.id(), 60, vec!["echo".into()])
+        .unwrap();
+    let parsed = Invite::decode(&inv).unwrap();
+    let (link, host_sess) = tokio::join!(
+        PeerLink::dial_invite(Arc::clone(&client), &parsed),
+        host.accept_peer()
+    );
+    let link = link.unwrap();
+    let host_sess = host_sess.unwrap();
+
+    let (link, mut uni_rx, mut dg_rx) = std::thread::spawn(move || {
+        host_sess.serve(|_peer, _svc, body| async move { Ok(body) });
+        let u = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+        let d = link.open_datagram_receiver(8, None);
+        (link, u, d)
+    })
+    .join()
+    .unwrap();
+
+    // Verify receivers work and dropping them cleanly exits link_recv tasks without panic.
+    drop(uni_rx.try_recv());
+    drop(dg_rx.try_recv());
+    drop(uni_rx);
+    drop(dg_rx);
+    link.shutdown().await;
+    Arc::try_unwrap(client).unwrap().close().await;
+    Arc::try_unwrap(host).unwrap().close().await;
+}
+
+#[tokio::test]
+async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
+    let host_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(host_kp.id().0)
+                .with_allow_peers(vec![client_kp.id()])
+                .with_max_uni_streams(4),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_allow_peers(vec![host_kp.id()])
+                .with_max_uni_streams(4),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv = host
+        .mint_invite(&host_kp, client_kp.id(), 60, vec!["t".into()])
+        .unwrap();
+    let parsed = Invite::decode(&inv).unwrap();
+    let (link, host_sess) = tokio::join!(
+        PeerLink::dial_invite(Arc::clone(&client), &parsed),
+        host.accept_peer()
+    );
+    let link = link.unwrap();
+    let mut host_sess = host_sess.unwrap();
+
+    let u = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
+    let d = link.open_datagram_receiver(4, None);
+    drop(u);
+    drop(d);
+
+    let mut u2 = host_sess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
+    let mut d2 = host_sess.open_datagram_receiver(4, None);
+    host_sess.shutdown().await;
+    assert!(tokio::time::timeout(Duration::from_secs(2), u2.recv())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(tokio::time::timeout(Duration::from_secs(2), d2.recv())
+        .await
+        .unwrap()
+        .is_none());
+
+    link.shutdown().await;
+    Arc::try_unwrap(client).unwrap().close().await;
+    Arc::try_unwrap(host).unwrap().close().await;
+}

@@ -265,7 +265,7 @@ impl PeerSession {
     {
         let dyn_h: DynHandler = Arc::new(move |id, svc, body| Box::pin(handler(id, svc, body)));
         let st = Arc::clone(&self.state);
-        let task = tokio::spawn(serve_loop(st, dyn_h));
+        let task = self.state.rt_handle.spawn(serve_loop(st, dyn_h));
         if let Ok(mut guard) = self.serve_task.lock() {
             if let Some(old) = guard.replace(task) {
                 old.abort();
@@ -310,6 +310,8 @@ impl PeerSession {
                 t.abort();
             }
         }
+        self.state.uni_demux.close_all();
+        self.state.dgram_demux.close_all();
     }
 
     pub(crate) fn close_now(&self) {
@@ -363,7 +365,10 @@ async fn handle_stream(
         let Some(ref vt) = st.peer_vt else {
             return write_response(&mut send, 1, b"unauthorized").await;
         };
-        let eff_now = now_unix_s().max(st.revocations.high_water_unix_s());
+        let Ok(now_s) = now_unix_s() else {
+            return write_response(&mut send, 1, b"clock anomaly").await;
+        };
+        let eff_now = now_s.max(st.revocations.high_water_unix_s());
         if eff_now >= vt.expires_at_unix_s() {
             st.conn.close(401u32.into(), b"expired");
             return write_response(&mut send, 1, b"ticket expired").await;

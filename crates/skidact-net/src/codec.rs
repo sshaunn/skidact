@@ -13,10 +13,11 @@ use skidact_core::auth::{validate_topic_name, RevocationSet, MAX_TOPIC_LEN};
 
 const READ_CHUNK_BYTES: usize = 8192;
 
-pub(crate) fn now_unix_s() -> u64 {
+pub(crate) fn now_unix_s() -> Result<u64, skidact_core::auth::AuthError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+        .map(|d| d.as_secs())
+        .map_err(|_| skidact_core::auth::AuthError::ClockAnomaly)
 }
 
 fn close_reason(err: &ConnectionError) -> DisconnectReason {
@@ -30,6 +31,11 @@ fn close_reason(err: &ConnectionError) -> DisconnectReason {
             if *error_code == VarInt::from_u32(403) =>
         {
             DisconnectReason::Revoked
+        }
+        ConnectionError::ApplicationClosed(ApplicationClose { error_code, .. })
+            if *error_code == VarInt::from_u32(409) =>
+        {
+            DisconnectReason::Replaced
         }
         _ => DisconnectReason::Closed,
     }
@@ -47,7 +53,12 @@ pub(crate) async fn watch_session_ttl(
 ) {
     let reason = match exp_unix_s {
         Some(exp) => {
-            let eff_now = now_unix_s().max(revocations.high_water_unix_s());
+            let Ok(now_s) = now_unix_s() else {
+                conn.close(401u32.into(), b"expired");
+                let _ = closed_tx.send(Some(DisconnectReason::Expired));
+                return;
+            };
+            let eff_now = now_s.max(revocations.high_water_unix_s());
             let rem = Duration::from_secs(exp.saturating_sub(eff_now));
             tokio::select! {
                 biased;
