@@ -5,11 +5,11 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
 use skidact_core::auth::{
-    random_ticket_id, AuthError, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
+    random_ticket_id, AuthErrorKind, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
 };
 use skidact_net::{
-    DisconnectReason, Invite, NetConfig, NetError, NetNode, PeerLink, RpcCallError, TransportMode,
-    UniBackpressure, UniSendError,
+    DisconnectReason, Invite, NetConfig, NetErrorKind, NetNode, PeerAddr, PeerLink,
+    RpcCallErrorKind, TransportMode, UniBackpressure, UniSendErrorKind,
 };
 
 fn now_s() -> u64 {
@@ -37,7 +37,7 @@ fn invite_ssrf_and_decode_guards() {
     let kp = NodeKeypair::generate().unwrap();
     let ticket = UnverifiedTicket::issue(
         &kp,
-        kp.id().0,
+        kp.id(),
         random_ticket_id().unwrap(),
         now_s(),
         now_s() + 60,
@@ -67,7 +67,7 @@ fn invite_ssrf_and_decode_guards() {
     ] {
         let enc = make_raw_invite_json(kp.id(), &[bad_relay], &ticket);
         assert!(
-            matches!(Invite::decode(&enc), Err(NetError::InvalidRelayUrl)),
+            Invite::decode(&enc).is_err_and(|e| e.kind() == NetErrorKind::InvalidRelayUrl),
             "decode must reject {bad_relay}"
         );
     }
@@ -85,7 +85,7 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_per_peer(2),
         )
         .await
@@ -121,7 +121,7 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0),
+                .with_ticket_issuer(host_kp.id()),
         )
         .await
         .unwrap(),
@@ -130,26 +130,29 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
         .await
         .unwrap();
     assert!(!format!("{link:?}").is_empty());
-    let mut sess = accept_task.await.unwrap();
+    let sess = accept_task.await.unwrap();
     assert_eq!(sess.peer_id(), client_kp.id());
     assert!(!format!("{sess:?}").is_empty());
 
     // Authorized service roundtrip (small & >8192B chunked payload)
     let echoed = link.call("mcp", b"ping".to_vec()).await.unwrap();
-    assert_eq!(echoed, b"ping");
+    assert_eq!(echoed.as_slice(), b"ping");
     let big = vec![0x42u8; 32_768];
-    assert_eq!(link.call("mcp", big.clone()).await.unwrap(), big);
+    assert_eq!(
+        link.call("mcp", big.clone()).await.unwrap().as_slice(),
+        big.as_slice()
+    );
 
     // Unauthorized service rejected by ticket.can_pub
     let rej = link.call("skidact.approval", b"x".to_vec()).await;
     assert!(matches!(
         rej,
-        Err(RpcCallError::AuthRejected(AuthError::PolicyDenied))
+        Err(ref e) if e.kind() == RpcCallErrorKind::AuthRejected && e.auth_category() == Some(AuthErrorKind::PolicyDenied)
     ));
 
     // Invalid service rejected before send
     let bad = link.call("bad service!", b"x".to_vec()).await;
-    assert!(matches!(bad, Err(RpcCallError::NotSent(_))));
+    assert_eq!(bad.unwrap_err().kind(), RpcCallErrorKind::NotSent);
 
     // Rogue peer rejected
     let rogue_node = NetNode::bind(
@@ -157,7 +160,7 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
         Arc::new(RevocationSet::new()),
         NetConfig::default()
             .with_allow_peers(vec![host_kp.id()])
-            .with_ticket_issuer(host_kp.id().0)
+            .with_ticket_issuer(host_kp.id())
             .with_io_timeout(Duration::from_millis(500)),
     )
     .await
@@ -187,16 +190,16 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
                 NetConfig::default().with_relay_urls(vec![bad_url.into()]),
             )
             .await,
-            Err(NetError::InvalidRelayUrl)
+            Err(ref e) if e.kind() == NetErrorKind::InvalidRelayUrl
         ));
     }
     assert!(matches!(
         Invite::decode("bad_prefix"),
-        Err(NetError::Protocol(_))
+        Err(ref e) if e.kind() == NetErrorKind::Protocol
     ));
     assert!(matches!(
         Invite::decode("skinv2_!!!"),
-        Err(NetError::Protocol(_))
+        Err(ref e) if e.kind() == NetErrorKind::Protocol
     ));
 
     // Short TTL session expires cleanly with DisconnectReason::Expired
@@ -208,7 +211,7 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0),
+                .with_ticket_issuer(host_kp.id()),
         )
         .await
         .unwrap(),
@@ -218,7 +221,7 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
         Arc::new(RevocationSet::new()),
         NetConfig::default()
             .with_allow_peers(vec![host_kp.id()])
-            .with_ticket_issuer(host_kp.id().0),
+            .with_ticket_issuer(host_kp.id()),
     )
     .await
     .unwrap();
@@ -230,7 +233,7 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
     .unwrap();
     let host_c = Arc::clone(&host);
     let acc = tokio::spawn(async move { host_c.accept_peer().await.unwrap() });
-    let mut csess = client.connect_invite(&inv).await.unwrap();
+    let csess = client.connect_invite(&inv).await.unwrap();
     let hsess = acc.await.unwrap();
     assert_eq!(hsess.wait_closed().await, DisconnectReason::Expired);
     assert_eq!(csess.wait_closed().await, DisconnectReason::Expired);
@@ -250,7 +253,7 @@ async fn max_peers_one_capacity_without_deadlock() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![c1_kp.id(), c2_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_peers(1)
                 .with_max_per_peer(1)
                 .with_io_timeout(Duration::from_secs(2)),
@@ -279,12 +282,12 @@ async fn max_peers_one_capacity_without_deadlock() {
         Arc::new(RevocationSet::new()),
         NetConfig::default()
             .with_allow_peers(vec![host_kp.id()])
-            .with_ticket_issuer(host_kp.id().0),
+            .with_ticket_issuer(host_kp.id()),
     )
     .await
     .unwrap();
-    let mut s1_c = c1.connect_invite(&inv1).await.unwrap();
-    let mut s1_h = acc1.await.unwrap().unwrap();
+    let s1_c = c1.connect_invite(&inv1).await.unwrap();
+    let s1_h = acc1.await.unwrap().unwrap();
 
     // Second peer exceeds max_peers=1 without deadlock on peer_counts.
     let host_c2 = Arc::clone(&host);
@@ -294,7 +297,7 @@ async fn max_peers_one_capacity_without_deadlock() {
         Arc::new(RevocationSet::new()),
         NetConfig::default()
             .with_allow_peers(vec![host_kp.id()])
-            .with_ticket_issuer(host_kp.id().0)
+            .with_ticket_issuer(host_kp.id())
             .with_io_timeout(Duration::from_secs(2)),
     )
     .await
@@ -302,7 +305,7 @@ async fn max_peers_one_capacity_without_deadlock() {
     assert!(c2.connect_invite(&inv2).await.is_err());
     assert!(matches!(
         acc2.await.unwrap(),
-        Err(NetError::CapacityExceeded)
+        Err(ref e) if e.kind() == NetErrorKind::CapacityExceeded
     ));
 
     // Releasing first slot allows second peer to connect cleanly.
@@ -311,8 +314,8 @@ async fn max_peers_one_capacity_without_deadlock() {
 
     let host_c3 = Arc::clone(&host);
     let acc3 = tokio::spawn(async move { host_c3.accept_peer().await });
-    let mut s2_c = c2.connect_invite(&inv2).await.unwrap();
-    let mut s2_h = acc3.await.unwrap().unwrap();
+    let s2_c = c2.connect_invite(&inv2).await.unwrap();
+    let s2_h = acc3.await.unwrap().unwrap();
     s2_c.shutdown().await;
     s2_h.shutdown().await;
     c1.close().await;
@@ -329,7 +332,7 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -344,7 +347,7 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
     .unwrap();
     let expired_ticket = UnverifiedTicket::issue(
         &host_kp,
-        client_kp.id().0,
+        client_kp.id(),
         random_ticket_id().unwrap(),
         now_s().saturating_sub(120),
         now_s().saturating_sub(60),
@@ -363,7 +366,7 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -371,18 +374,19 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
     );
     let start = std::time::Instant::now();
     let res = PeerLink::dial_invite(Arc::clone(&client), &expired_inv).await;
-    assert!(matches!(res, Err(NetError::Auth(AuthError::Expired))));
+    let res_err = res.unwrap_err();
+    assert_eq!(res_err.kind(), NetErrorKind::Auth);
+    assert_eq!(res_err.auth_category(), Some(AuthErrorKind::Expired));
     assert!(start.elapsed() < Duration::from_secs(2));
     assert!(matches!(
         acc.await.unwrap(),
-        Err(NetError::Auth(AuthError::Expired))
+        Err(ref e) if e.kind() == NetErrorKind::Auth && e.auth_category() == Some(AuthErrorKind::Expired)
     ));
 }
 
 #[tokio::test]
 async fn net_error_display_relay_only_and_rejected_ticket() {
-    assert!(!NetError::Timeout.to_string().is_empty());
-    assert!(!RpcCallError::NotSent("x".into()).to_string().is_empty());
+    assert!(!PeerAddr::decode("bad").unwrap_err().to_string().is_empty());
 
     let host_kp = NodeKeypair::generate().unwrap();
     let client_kp = NodeKeypair::generate().unwrap();
@@ -407,7 +411,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -421,7 +425,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     .unwrap();
     let bad_ticket = UnverifiedTicket::issue(
         &wrong_issuer,
-        client_kp.id().0,
+        client_kp.id(),
         random_ticket_id().unwrap(),
         now_s().saturating_sub(10),
         now_s() + 60,
@@ -439,7 +443,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -450,7 +454,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
         .is_err());
     assert!(matches!(
         acc.await.unwrap(),
-        Err(NetError::Auth(AuthError::WrongIssuer))
+        Err(ref e) if e.kind() == NetErrorKind::Auth && e.auth_category() == Some(AuthErrorKind::WrongIssuer)
     ));
 
     // Empty ticket fails client_handshake early with Protocol error
@@ -458,7 +462,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     let acc2 = tokio::spawn(async move { host_c2.accept_peer().await });
     assert!(matches!(
         client.connect_peer(bad_inv.peer_addr(), vec![]).await,
-        Err(NetError::Protocol(_))
+        Err(ref e) if e.kind() == NetErrorKind::Protocol
     ));
     let _ = tokio::time::timeout(Duration::from_millis(500), acc2).await;
 
@@ -472,7 +476,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     .unwrap();
     assert!(matches!(
         stranger_node.connect_invite(&bad_inv).await,
-        Err(NetError::UnauthorizedPeer)
+        Err(ref e) if e.kind() == NetErrorKind::UnauthorizedPeer
     ));
     stranger_node.close().await;
 
@@ -505,13 +509,13 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     );
     assert!(matches!(
         PeerLink::dial_invite(Arc::clone(&fast_client), &unreachable_inv).await,
-        Err(NetError::Timeout)
+        Err(ref e) if e.kind() == NetErrorKind::Timeout
     ));
 
     // wait_online times out cleanly when no relay/network is reachable within 1ms
     assert!(matches!(
         fast_client.wait_online(Duration::from_millis(1)).await,
-        Err(NetError::Timeout)
+        Err(ref e) if e.kind() == NetErrorKind::Timeout
     ));
 
     // host accept_peer unauthorized peer (403)
@@ -530,7 +534,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     let _ = rogue_node.connect_invite(&bad_inv).await;
     assert!(matches!(
         acc3.await.unwrap(),
-        Err(NetError::UnauthorizedPeer)
+        Err(ref e) if e.kind() == NetErrorKind::UnauthorizedPeer
     ));
     rogue_node.close().await;
 }
@@ -540,7 +544,7 @@ fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
     let kp = NodeKeypair::generate().unwrap();
     let ticket = UnverifiedTicket::issue(
         &kp,
-        kp.id().0,
+        kp.id(),
         random_ticket_id().unwrap(),
         now_s(),
         now_s() + 60,
@@ -553,7 +557,7 @@ fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
     let oversized_str = format!("skinv2_{}", "A".repeat(12_000));
     assert!(matches!(
         Invite::decode(&oversized_str),
-        Err(NetError::Protocol(_))
+        Err(ref e) if e.kind() == NetErrorKind::Protocol
     ));
 
     // IPv6 SSRF edges: ::1, ::, fc00::1, fe80::1, localhost, .localhost
@@ -567,7 +571,7 @@ fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
     ] {
         let enc = make_raw_invite_json(kp.id(), &[bad_relay], &ticket);
         assert!(
-            matches!(Invite::decode(&enc), Err(NetError::InvalidRelayUrl)),
+            Invite::decode(&enc).is_err_and(|e| e.kind() == NetErrorKind::InvalidRelayUrl),
             "expected InvalidRelayUrl for {bad_relay}"
         );
     }
@@ -583,7 +587,7 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_per_peer(2)
                 .with_io_timeout(Duration::from_secs(5)),
         )
@@ -596,7 +600,7 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -619,8 +623,14 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
     let link = PeerLink::dial_invite(Arc::clone(&client), &inv)
         .await
         .unwrap();
-    let mut sess1 = acc1.await.unwrap();
-    assert_eq!(link.call("mcp", b"first".to_vec()).await.unwrap(), b"first");
+    let sess1 = acc1.await.unwrap();
+    assert_eq!(
+        link.call("mcp", b"first".to_vec())
+            .await
+            .unwrap()
+            .as_slice(),
+        b"first"
+    );
 
     // Prepare second accept before closing first session so reconnect succeeds quickly
     let host_c2 = Arc::clone(&host);
@@ -636,7 +646,7 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
     let reconnected = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             if let Ok(resp) = link.call("mcp", b"second".to_vec()).await {
-                assert_eq!(resp, b"second");
+                assert_eq!(resp.as_slice(), b"second");
                 return true;
             }
             tokio::task::yield_now().await;
@@ -655,7 +665,7 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
         loop {
             if matches!(
                 link.call("mcp", b"after-expiry".to_vec()).await,
-                Err(RpcCallError::NotSent(_))
+                Err(ref e) if e.kind() == RpcCallErrorKind::NotSent
             ) {
                 return true;
             }
@@ -683,7 +693,7 @@ async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![stalled_kp.id(), legit_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -698,11 +708,13 @@ async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
 
     // Stalled raw QUIC peer connects and never opens stream #0
     let stalled_ep = Endpoint::builder(presets::Minimal)
-        .secret_key(SecretKey::from_bytes(&stalled_kp.to_bytes()))
+        .secret_key(SecretKey::from_bytes(
+            stalled_kp.to_bytes().expose_bytes().try_into().unwrap(),
+        ))
         .bind()
         .await
         .unwrap();
-    let host_pk = PublicKey::from_bytes(&inv.node_id().0).unwrap();
+    let host_pk = PublicKey::from_bytes(inv.node_id().as_bytes()).unwrap();
     let raw_addr = EndpointAddr::new(host_pk)
         .with_addrs(inv.direct_addrs().into_iter().map(TransportAddr::Ip));
     let _stalled_conn = stalled_ep
@@ -716,7 +728,7 @@ async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
         Arc::new(RevocationSet::new()),
         NetConfig::default()
             .with_allow_peers(vec![host_kp.id()])
-            .with_ticket_issuer(host_kp.id().0)
+            .with_ticket_issuer(host_kp.id())
             .with_io_timeout(Duration::from_secs(5)),
     )
     .await
@@ -725,8 +737,8 @@ async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
     let start = std::time::Instant::now();
     let (client_res, host_res) =
         tokio::join!(legit_client.connect_invite(&inv), host.accept_peer());
-    let mut csess = client_res.unwrap();
-    let mut hsess = host_res.unwrap();
+    let csess = client_res.unwrap();
+    let hsess = host_res.unwrap();
     assert!(
         start.elapsed() < Duration::from_secs(2),
         "stalled peer blocked legitimate accept_peer"
@@ -760,7 +772,7 @@ async fn setup_uni_pair(
             Arc::new(RevocationSet::new()),
             host_cfg
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0),
+                .with_ticket_issuer(host_kp.id()),
         )
         .await
         .map_err(|e| e.to_string())?,
@@ -771,7 +783,7 @@ async fn setup_uni_pair(
             Arc::new(RevocationSet::new()),
             client_cfg
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0),
+                .with_ticket_issuer(host_kp.id()),
         )
         .await
         .map_err(|e| e.to_string())?,
@@ -791,7 +803,7 @@ async fn setup_uni_pair(
 
 #[tokio::test]
 async fn uni_stream_default_disabled_rejects_local_and_remote() {
-    let (host, client, mut csess, mut hsess) = setup_uni_pair(
+    let (host, client, csess, hsess) = setup_uni_pair(
         NetConfig::default().with_stream_timeout(Duration::from_millis(250)),
         NetConfig::default().with_stream_timeout(Duration::from_millis(250)),
         vec!["video.frame".into()],
@@ -801,11 +813,11 @@ async fn uni_stream_default_disabled_rejects_local_and_remote() {
 
     assert!(matches!(
         csess.send_uni("video.frame", vec![1, 2, 3]).await,
-        Err(UniSendError::NotSent(_))
+        Err(ref e) if e.kind() == UniSendErrorKind::NotSent
     ));
     assert!(matches!(
         csess.try_send_uni("video.frame", vec![1, 2, 3]),
-        Err(UniSendError::NotSent(_))
+        Err(ref e) if e.kind() == UniSendErrorKind::NotSent
     ));
     csess.shutdown().await;
     hsess.shutdown().await;
@@ -817,7 +829,7 @@ async fn uni_stream_default_disabled_rejects_local_and_remote() {
     }
 
     // Remote disabled (0), local enabled (4) -> open_uni times out
-    let (host2, client2, mut csess2, mut hsess2) = setup_uni_pair(
+    let (host2, client2, csess2, hsess2) = setup_uni_pair(
         NetConfig::default()
             .with_max_uni_streams(0)
             .with_stream_timeout(Duration::from_millis(200)),
@@ -830,7 +842,7 @@ async fn uni_stream_default_disabled_rejects_local_and_remote() {
     .unwrap();
     assert!(matches!(
         csess2.send_uni("video.frame", vec![9; 16]).await,
-        Err(UniSendError::Timeout)
+        Err(ref e) if e.kind() == UniSendErrorKind::Timeout
     ));
     csess2.shutdown().await;
     hsess2.shutdown().await;
@@ -852,7 +864,7 @@ async fn uni_stream_sktk_403_and_401_expiry() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_uni_streams(8),
         )
         .await
@@ -864,7 +876,7 @@ async fn uni_stream_sktk_403_and_401_expiry() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_uni_streams(8),
         )
         .await
@@ -877,8 +889,8 @@ async fn uni_stream_sktk_403_and_401_expiry() {
     )
     .unwrap();
     let (c_res, h_res) = tokio::join!(client.connect_invite(&inv), host.accept_peer());
-    let mut csess = c_res.unwrap();
-    let mut hsess = h_res.unwrap();
+    let csess = c_res.unwrap();
+    let hsess = h_res.unwrap();
     let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
 
     // Unauthorized topic -> stream-only 403, session stays alive
@@ -891,8 +903,8 @@ async fn uni_stream_sktk_403_and_401_expiry() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(f.topic, "video.frame");
-    assert_eq!(f.payload, b"ok1");
+    assert_eq!(f.topic(), "video.frame");
+    assert_eq!(f.payload().as_slice(), b"ok1");
 
     // Wait for 2s ticket to expire -> session closes with Expired (401)
     let reason = tokio::time::timeout(Duration::from_secs(5), hsess.wait_closed())
@@ -912,7 +924,7 @@ async fn uni_stream_sktk_403_and_401_expiry() {
 
 #[tokio::test]
 async fn uni_stream_host_to_client_allowed_topics() {
-    let (host, client, mut csess, mut hsess) = setup_uni_pair(
+    let (host, client, csess, hsess) = setup_uni_pair(
         NetConfig::default().with_max_uni_streams(8),
         NetConfig::default().with_max_uni_streams(8),
         vec!["video.frame".into()],
@@ -934,8 +946,8 @@ async fn uni_stream_host_to_client_allowed_topics() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(frame.topic, "hud.overlay");
-    assert_eq!(frame.payload, b"allowed");
+    assert_eq!(frame.topic(), "hud.overlay");
+    assert_eq!(frame.payload().as_slice(), b"allowed");
 
     csess.shutdown().await;
     hsess.shutdown().await;
@@ -949,7 +961,7 @@ async fn uni_stream_host_to_client_allowed_topics() {
 
 #[tokio::test]
 async fn uni_stream_drop_oldest_and_drop_newest_429() {
-    let (host, client, mut csess, mut hsess) = setup_uni_pair(
+    let (host, client, csess, hsess) = setup_uni_pair(
         NetConfig::default().with_max_uni_streams(16),
         NetConfig::default().with_max_uni_streams(16),
         vec!["video.frame".into()],
@@ -969,7 +981,7 @@ async fn uni_stream_drop_oldest_and_drop_newest_429() {
     assert!(rx_oldest.dropped_count() >= 3);
     let mut got = Vec::new();
     while let Some(f) = rx_oldest.try_recv() {
-        got.push(f.payload);
+        got.push(f.payload().to_vec());
     }
     assert_eq!(got.len(), 2);
 
@@ -984,7 +996,7 @@ async fn uni_stream_drop_oldest_and_drop_newest_429() {
     }
     assert!(rx_newest.dropped_count() >= 1);
     let first = rx_newest.try_recv().unwrap();
-    assert_eq!(first.payload.len(), 1024);
+    assert_eq!(first.payload().len(), 1024);
     // Subsequent send succeeds after draining (drain any in-flight frames from the burst)
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
@@ -996,7 +1008,7 @@ async fn uni_stream_drop_oldest_and_drop_newest_429() {
         if let Ok(Some(frame)) =
             tokio::time::timeout(Duration::from_millis(100), rx_newest.recv()).await
         {
-            if frame.payload == vec![99; 64] {
+            if frame.payload().as_slice() == vec![99; 64].as_slice() {
                 break;
             }
         }
@@ -1022,7 +1034,7 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_uni_streams(2),
         )
         .await
@@ -1034,7 +1046,7 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_uni_streams(2),
         )
         .await
@@ -1052,7 +1064,7 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
         host.accept_peer()
     );
     let link = link_res.unwrap();
-    let mut hsess = h_res.unwrap();
+    let hsess = h_res.unwrap();
     let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 32 });
 
     // PeerLink::send_uni + try_send_uni saturation
@@ -1063,13 +1075,13 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(f.payload, b"hello");
+    assert_eq!(f.payload().as_slice(), b"hello");
 
     let mut saw_saturated = false;
     for _ in 0..32 {
         if matches!(
             link.try_send_uni("video.frame", vec![0xAA; 512 * 1024]),
-            Err(UniSendError::Saturated)
+            Err(ref e) if e.kind() == UniSendErrorKind::QueueFull
         ) {
             saw_saturated = true;
             break;
@@ -1080,8 +1092,8 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
     // path_rtt & transport_stats
     assert!(hsess.path_rtt().is_some());
     let stats = hsess.transport_stats().unwrap();
-    assert!(!stats.is_relay);
-    assert!(stats.sent_bytes > 0);
+    assert!(!stats.is_relay());
+    assert!(stats.sent_bytes() > 0);
 
     // Disconnect host session -> PeerLink returns NotSent without replaying stale frames
     hsess.shutdown().await;
@@ -1089,7 +1101,7 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
     loop {
         if matches!(
             link.try_send_uni("video.frame", b"stale".to_vec()),
-            Err(UniSendError::NotSent(_))
+            Err(ref e) if e.kind() == UniSendErrorKind::NotSent
         ) {
             break;
         }
@@ -1101,7 +1113,7 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
     }
     assert!(matches!(
         link.send_uni("video.frame", b"stale".to_vec()).await,
-        Err(UniSendError::NotSent(_))
+        Err(ref e) if e.kind() == UniSendErrorKind::NotSent
     ));
 
     link.shutdown().await;
@@ -1115,7 +1127,7 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
 
 #[tokio::test]
 async fn rpc_64b_non_starvation_under_uni_saturation() {
-    let (host, client, csess, mut hsess) = setup_uni_pair(
+    let (host, client, csess, hsess) = setup_uni_pair(
         NetConfig::default().with_max_uni_streams(16),
         NetConfig::default().with_max_uni_streams(16),
         vec!["mcp".into(), "video.frame".into()],
@@ -1154,7 +1166,7 @@ async fn rpc_64b_non_starvation_under_uni_saturation() {
     for t in uni_tasks {
         let _ = t.await;
     }
-    if let Ok(mut s) = Arc::try_unwrap(csess) {
+    if let Ok(s) = Arc::try_unwrap(csess) {
         s.shutdown().await;
     }
     hsess.shutdown().await;
@@ -1169,7 +1181,7 @@ async fn rpc_64b_non_starvation_under_uni_saturation() {
 
 #[tokio::test]
 async fn drop_oldest_concurrent_topics_do_not_drop_each_other() {
-    let (host, client, csess, mut hsess) = setup_uni_pair(
+    let (host, client, csess, hsess) = setup_uni_pair(
         NetConfig::default().with_max_uni_streams(16),
         NetConfig::default().with_max_uni_streams(16),
         vec!["topic.a".into(), "topic.b".into()],
@@ -1202,7 +1214,7 @@ async fn drop_oldest_concurrent_topics_do_not_drop_each_other() {
             .await
             .expect("recv timeout")
             .expect("uni frame");
-        match frame.topic.as_str() {
+        match frame.topic() {
             "topic.a" => got_a += 1,
             "topic.b" => got_b += 1,
             other => unreachable!("unexpected topic {other}"),
@@ -1212,7 +1224,7 @@ async fn drop_oldest_concurrent_topics_do_not_drop_each_other() {
     assert_eq!(got_b, 10);
     assert_eq!(rx.dropped_count(), 0);
 
-    if let Ok(mut s) = Arc::try_unwrap(csess) {
+    if let Ok(s) = Arc::try_unwrap(csess) {
         s.shutdown().await;
     }
     hsess.shutdown().await;
@@ -1234,7 +1246,7 @@ async fn datagram_send_recv_filtered_and_peer_link() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_datagram_buffer_bytes(Some(256 * 1024))
                 .with_io_timeout(Duration::from_secs(5)),
         )
@@ -1247,7 +1259,7 @@ async fn datagram_send_recv_filtered_and_peer_link() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_io_timeout(Duration::from_secs(5)),
         )
         .await
@@ -1272,7 +1284,7 @@ async fn datagram_send_recv_filtered_and_peer_link() {
     let link = PeerLink::dial_invite(Arc::clone(&client), &inv)
         .await
         .unwrap();
-    let mut hsess = h_acc.await.unwrap();
+    let hsess = h_acc.await.unwrap();
 
     let mut drx = hsess.open_datagram_receiver(8, Some(vec!["dgram.ok".into()]));
     assert!(hsess.max_datagram_size().is_some());
@@ -1283,8 +1295,8 @@ async fn datagram_send_recv_filtered_and_peer_link() {
         .await
         .expect("datagram recv timeout")
         .expect("datagram frame");
-    assert_eq!(frame.topic, "dgram.ok");
-    assert_eq!(frame.payload, b"ping-dgram");
+    assert_eq!(frame.topic(), "dgram.ok");
+    assert_eq!(frame.payload().as_slice(), b"ping-dgram");
 
     assert!(link.send_datagram("dgram.ok", &[0u8; 65536]).is_err());
 
@@ -1310,7 +1322,7 @@ async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
             &host_kp,
             Arc::clone(&revocations),
             NetConfig::default()
-                .with_ticket_issuers(vec![host_kp.id().0])
+                .with_ticket_issuers(vec![host_kp.id()])
                 .with_max_uni_streams(4)
                 .with_io_timeout(Duration::from_secs(5)),
         )
@@ -1337,7 +1349,7 @@ async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
     let tid = skidact_core::auth::random_ticket_id().unwrap();
     let tik = skidact_core::auth::UnverifiedTicket::issue(
         &issuer2,
-        client_kp.id().0,
+        client_kp.id(),
         tid,
         now - 5,
         now + 60,
@@ -1354,7 +1366,7 @@ async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
     let inv2 = Invite::new(inv.peer_addr().clone(), tik);
 
     host.allow_peer(client_kp.id());
-    host.add_ticket_issuer(issuer2.id().0);
+    host.add_ticket_issuer(issuer2.id());
 
     let h_acc = tokio::spawn({
         let h = Arc::clone(&host);
@@ -1364,16 +1376,19 @@ async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
             s
         }
     });
-    let mut csess = client.connect_invite(&inv2).await.unwrap();
-    let mut hsess = h_acc.await.unwrap();
-    assert_eq!(csess.call("mcp", b"ok".to_vec()).await.unwrap(), b"ok");
+    let csess = client.connect_invite(&inv2).await.unwrap();
+    let hsess = h_acc.await.unwrap();
+    assert_eq!(
+        csess.call("mcp", b"ok".to_vec()).await.unwrap().as_slice(),
+        b"ok"
+    );
 
     revocations.revoke(tid, now + 60, now).unwrap();
     let after_revoke = csess.call("mcp", b"blocked".to_vec()).await;
     assert!(after_revoke.is_err());
 
     host.revoke_peer(&client_kp.id());
-    host.remove_ticket_issuer(&issuer2.id().0);
+    host.remove_ticket_issuer(&issuer2.id());
     assert!(client.connect_invite(&inv2).await.is_err());
 
     csess.shutdown().await;
@@ -1388,7 +1403,6 @@ async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
 
 #[tokio::test]
 async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
-    use skidact_net::LinkState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let host_kp = NodeKeypair::generate().unwrap();
@@ -1399,7 +1413,7 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_per_peer(2)
                 .with_max_uni_streams(4)
                 .with_io_timeout(Duration::from_secs(5)),
@@ -1430,7 +1444,7 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
     let refreshes = Arc::new(AtomicUsize::new(0));
     let refreshes_c = Arc::clone(&refreshes);
     let host_kp_bytes = host_kp.to_bytes();
-    let client_id = client_kp.id().0;
+    let client_id = client_kp.id();
 
     let acc1 = tokio::spawn({
         let h = Arc::clone(&host);
@@ -1438,7 +1452,7 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
     });
     let link = PeerLink::dial_with_refresh(Arc::clone(&client), addr, move || {
         let count = refreshes_c.fetch_add(1, Ordering::Relaxed);
-        let kp = NodeKeypair::from_bytes(&host_kp_bytes);
+        let kp = NodeKeypair::from_bytes(host_kp_bytes.expose_bytes().try_into().unwrap());
         async move {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1458,9 +1472,9 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
     })
     .await
     .unwrap();
-    let mut sess1 = acc1.await.unwrap();
+    let sess1 = acc1.await.unwrap();
 
-    assert_eq!(link.state(), LinkState::Connected);
+    assert!(link.state().is_connected());
     let _watch = link.watch_state();
     assert!(link.path_rtt().is_some());
     let mut lrx = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
@@ -1472,18 +1486,18 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(f1.payload, b"one");
+    assert_eq!(f1.payload().as_slice(), b"one");
     let stats = link.transport_stats().unwrap();
-    assert!(stats.sent_packets > 0);
+    assert!(stats.sent_packets() > 0);
 
     let acc2 = tokio::spawn({
         let h = Arc::clone(&host);
         async move { h.accept_peer().await.unwrap() }
     });
     sess1.shutdown().await;
-    let mut sess2 = acc2.await.unwrap();
+    let sess2 = acc2.await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
-        while link.state() != LinkState::Connected {
+        while !link.state().is_connected() {
             tokio::task::yield_now().await;
         }
     })
@@ -1495,7 +1509,7 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(f2.payload, b"two");
+    assert_eq!(f2.payload().as_slice(), b"two");
 
     sess2.shutdown().await;
     link.shutdown().await;
@@ -1540,7 +1554,6 @@ async fn private_relay_config_window_overrides_and_network_change() {
 
 #[tokio::test]
 async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refresh() {
-    use skidact_net::LinkState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let host_kp = NodeKeypair::generate().unwrap();
@@ -1552,7 +1565,7 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
             Arc::clone(&revocations),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_per_peer(2)
                 .with_io_timeout(Duration::from_secs(5)),
         )
@@ -1581,7 +1594,7 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
     let refreshes = Arc::new(AtomicUsize::new(0));
     let refreshes_c = Arc::clone(&refreshes);
     let host_kp_bytes = host_kp.to_bytes();
-    let client_id = client_kp.id().0;
+    let client_id = client_kp.id();
     let last_tid = Arc::new(std::sync::Mutex::new([0u8; 16]));
     let last_tid_c = Arc::clone(&last_tid);
 
@@ -1600,7 +1613,7 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
 
     let link = PeerLink::dial_with_refresh(Arc::clone(&client), addr.clone(), move || {
         let count = refreshes_c.fetch_add(1, Ordering::Relaxed);
-        let kp = NodeKeypair::from_bytes(&host_kp_bytes);
+        let kp = NodeKeypair::from_bytes(host_kp_bytes.expose_bytes().try_into().unwrap());
         let tid_slot = Arc::clone(&last_tid_c);
         async move {
             let now = std::time::SystemTime::now()
@@ -1609,7 +1622,7 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
                 .as_secs();
             let tid = skidact_core::auth::random_ticket_id().unwrap();
             if let Ok(mut g) = tid_slot.lock() {
-                *g = tid;
+                *g = *tid.as_bytes();
             }
             // First ticket expires in 2s; refreshed ticket lasts 60s.
             let ttl = if count == 0 { 2 } else { 60 };
@@ -1629,15 +1642,18 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
     .unwrap();
 
     assert_eq!(
-        link.call("mcp", b"before-exp".to_vec()).await.unwrap(),
-        b"before-exp"
+        link.call("mcp", b"before-exp".to_vec())
+            .await
+            .unwrap()
+            .as_slice(),
+        b"before-exp".as_slice()
     );
     // Wait past 2s expiry; dial_with_refresh must invoke refresh() and keep working.
     tokio::time::timeout(Duration::from_secs(6), async {
         loop {
             if refreshes.load(Ordering::Relaxed) >= 2 {
                 if let Ok(resp) = link.call("mcp", b"after-exp".to_vec()).await {
-                    if resp == b"after-exp" {
+                    if resp.as_slice() == b"after-exp" {
                         break;
                     }
                 }
@@ -1654,12 +1670,22 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    revocations.revoke(active_tid, now + 120, now).unwrap();
+    revocations
+        .revoke(
+            skidact_core::auth::TicketId::from_bytes(active_tid),
+            now + 120,
+            now,
+        )
+        .unwrap();
     let _ = link.call("mcp", b"trigger-revoke".to_vec()).await;
     let mut state_rx = link.watch_state();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if matches!(&*state_rx.borrow(), LinkState::Terminal(NetError::Auth(_))) {
+            if state_rx
+                .current()
+                .terminal_error()
+                .is_some_and(|e| e.kind() == NetErrorKind::Auth)
+            {
                 break;
             }
             state_rx.changed().await.unwrap();
@@ -1688,7 +1714,7 @@ async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_datagram_buffer_bytes(None)
                 .with_max_uni_streams(8)
                 .with_io_timeout(Duration::from_secs(5)),
@@ -1720,7 +1746,7 @@ async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
         async move { h.accept_peer().await.unwrap() }
     });
     let csess = client.connect_invite(&inv).await.unwrap();
-    let mut hsess = h_acc.await.unwrap();
+    let hsess = h_acc.await.unwrap();
 
     // A5: datagram_buffer_bytes(None) disables datagrams cleanly.
     assert!(csess.max_datagram_size().is_none());
@@ -1736,7 +1762,7 @@ async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
             .await
             .unwrap()
             .unwrap();
-        seqs.push((f.seq, f.payload[0]));
+        seqs.push((f.seq(), f.payload().as_slice()[0]));
     }
     seqs.sort_by_key(|&(seq, _)| seq);
     for (idx, (seq, val)) in seqs.iter().enumerate() {
@@ -1767,7 +1793,7 @@ async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_congestion_control(CongestionControl::Bbr)
                 .with_datagram_send_buffer_bytes(Some(256 * 1024))
                 .with_stream_receive_window_bytes(Some(512 * 1024))
@@ -1848,7 +1874,7 @@ async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(a1.payload, b"aud-1");
+    assert_eq!(a1.payload().as_slice(), b"aud-1");
     assert_eq!(rx_audio.dropped_count(), 0);
     let _ = rx_video.try_recv();
 
@@ -1865,23 +1891,24 @@ async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(d1.payload, b"dgram-aud");
+    assert_eq!(d1.payload().as_slice(), b"dgram-aud");
     let _ = drx_v.try_recv();
 
     // BBR populates bandwidth_estimate + current_mtu > 0.
     let stats = link.transport_stats().unwrap();
-    assert!(stats.bandwidth_estimate.is_some());
-    assert!(stats.current_mtu > 0);
+    assert!(stats.bandwidth_estimate().is_some());
+    assert!(stats.current_mtu() > 0);
 
     // Active revoke_peer immediately closes live session (host sees Closed, client sees Terminal RevokedOrReplayed).
     host.revoke_peer(&client_kp.id());
     assert_eq!(hsess.wait_closed().await, DisconnectReason::Closed);
     let mut link_state_rx = link.watch_state();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !matches!(
-            &*link_state_rx.borrow(),
-            skidact_net::LinkState::Terminal(NetError::Auth(_))
-        ) {
+        while !link_state_rx
+            .current()
+            .terminal_error()
+            .is_some_and(|e| e.kind() == NetErrorKind::Auth)
+        {
             link_state_rx.changed().await.unwrap();
         }
     })
@@ -1907,7 +1934,7 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_per_peer(1)
                 .with_replace_oldest_on_peer_limit(true)
                 .with_io_timeout(Duration::from_secs(5)),
@@ -1949,7 +1976,7 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
         .as_secs();
     let bad_tik = skidact_core::auth::UnverifiedTicket::issue(
         &bad_kp,
-        client_kp.id().0,
+        client_kp.id(),
         skidact_core::auth::random_ticket_id().unwrap(),
         now.saturating_sub(1),
         now + 60,
@@ -1969,11 +1996,15 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
             s
         }
     });
-    let mut csess2 = client.connect_invite(&inv).await.unwrap();
-    let mut hsess2 = acc2.await.unwrap();
+    let csess2 = client.connect_invite(&inv).await.unwrap();
+    let hsess2 = acc2.await.unwrap();
     assert_eq!(
-        csess2.call("mcp", b"fresh".to_vec()).await.unwrap(),
-        b"fresh"
+        csess2
+            .call("mcp", b"fresh".to_vec())
+            .await
+            .unwrap()
+            .as_slice(),
+        b"fresh".as_slice()
     );
     assert_eq!(hsess1.wait_closed().await, DisconnectReason::Closed);
 
@@ -2004,7 +2035,7 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_allow_peers(vec![client_id])
-                .with_ticket_issuer(issuer.id().0)
+                .with_ticket_issuer(issuer.id())
                 .with_max_uni_streams(4)
                 .with_datagram_send_buffer_bytes(Some(1024 * 1024)),
         )
@@ -2028,7 +2059,7 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
     let now = now_s();
     let one_time_tik = UnverifiedTicket::issue(
         &issuer,
-        client_id.0,
+        client_id,
         skidact_core::auth::random_ticket_id().unwrap(),
         now.saturating_sub(1),
         now + 60,
@@ -2038,17 +2069,17 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
     .unwrap();
     assert!(matches!(
         client.connect_peer(&host.peer_addr(), one_time_tik).await,
-        Err(NetError::Rejected(_))
+        Err(ref e) if e.kind() == NetErrorKind::Rejected
     ));
     assert!(matches!(
         host.accept_peer().await,
-        Err(NetError::Auth(AuthError::PolicyDenied))
+        Err(ref e) if e.kind() == NetErrorKind::Auth && e.auth_category() == Some(AuthErrorKind::PolicyDenied)
     ));
 
     // M5 + M6 + M7: PeerLink receivers close cleanly on shutdown; off-Tokio try_send_uni_with_priority works; revoke_peer closes outbound.
     let valid_tik = UnverifiedTicket::issue(
         &issuer,
-        client_id.0,
+        client_id,
         skidact_core::auth::random_ticket_id().unwrap(),
         now.saturating_sub(1),
         now + 60,
@@ -2085,7 +2116,7 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(frame.payload, b"from-os-thread");
+    assert_eq!(frame.payload().as_slice(), b"from-os-thread");
 
     // M5: link.shutdown() immediately unblocks and closes both uni and datagram receivers.
     link.shutdown().await;
@@ -2140,14 +2171,14 @@ async fn v011_1_accept_peer_returns_closed_and_invite_6to4_unknown_fields_reject
         data_encoding::BASE64URL_NOPAD.encode(
             format!(
                 "{{\"v\":2,\"node_id\":\"{}\",\"relays\":[\"https://[2002:7f00:0001::1]:443\"],\"addrs\":[]}}",
-                skidact_core::auth::encode_hex(&kp_id.0)
+                skidact_core::auth::encode_hex(kp_id.as_bytes())
             )
             .as_bytes()
         )
     );
     assert!(matches!(
         skidact_net::PeerAddr::decode(&bad_6to4),
-        Err(NetError::InvalidRelayUrl)
+        Err(ref e) if e.kind() == NetErrorKind::InvalidRelayUrl
     ));
     node.close().await;
 }
@@ -2161,7 +2192,7 @@ async fn wave1_peer_link_replaced_409_terminates_without_reconnect_loop() {
 
     let host_cfg = NetConfig::default()
         .with_transport_mode(TransportMode::DirectAndRelay)
-        .with_ticket_issuer(host_kp.id().0)
+        .with_ticket_issuer(host_kp.id())
         .with_allow_peers(vec![client_kp.id()])
         .with_max_per_peer(1)
         .with_replace_oldest_on_peer_limit(true);
@@ -2223,10 +2254,7 @@ async fn wave1_peer_link_replaced_409_terminates_without_reconnect_loop() {
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if matches!(
-                &*watch_a.borrow_and_update(),
-                skidact_net::LinkState::Terminal(_)
-            ) {
+            if watch_a.current().terminal_error().is_some() {
                 break;
             }
             watch_a.changed().await.unwrap();
@@ -2236,8 +2264,12 @@ async fn wave1_peer_link_replaced_409_terminates_without_reconnect_loop() {
     .unwrap();
 
     assert_eq!(
-        link_b.call("ping", b"alive".to_vec()).await.unwrap(),
-        b"alive"
+        link_b
+            .call("ping", b"alive".to_vec())
+            .await
+            .unwrap()
+            .as_slice(),
+        b"alive".as_slice()
     );
     link_a.shutdown().await;
     link_b.shutdown().await;
@@ -2256,7 +2288,7 @@ async fn wave1_sync_methods_work_from_non_tokio_os_thread() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_transport_mode(TransportMode::DirectAndRelay)
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_allow_peers(vec![client_kp.id()])
                 .with_max_uni_streams(4),
         )
@@ -2315,7 +2347,7 @@ async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_transport_mode(TransportMode::DirectAndRelay)
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_allow_peers(vec![client_kp.id()])
                 .with_max_uni_streams(4),
         )
@@ -2343,7 +2375,7 @@ async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
         host.accept_peer()
     );
     let link = link.unwrap();
-    let mut host_sess = host_sess.unwrap();
+    let host_sess = host_sess.unwrap();
 
     let u = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
     let d = link.open_datagram_receiver(4, None);

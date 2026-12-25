@@ -3,7 +3,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use data_encoding::BASE64URL_NOPAD;
 use skidact_core::auth::{random_ticket_id, NodeKeypair, RevocationSet, UnverifiedTicket};
-use skidact_net::{Invite, NetConfig, NetError, NetNode};
+use skidact_net::{Invite, NetConfig, NetErrorKind, NetNode};
 
 struct XorShift64(u64);
 
@@ -41,7 +41,7 @@ fn fuzz_invite_decode_never_panics_and_guards_ssrf() {
         .map_or(0, |d| d.as_secs());
     let ticket = UnverifiedTicket::issue(
         &kp,
-        kp.id().0,
+        kp.id(),
         random_ticket_id().unwrap(),
         now,
         now + 60,
@@ -97,9 +97,10 @@ fn fuzz_invite_decode_never_panics_and_guards_ssrf() {
         let res = Invite::decode(&candidate);
         if i % 5 == 0 {
             let host = ssrf_hosts.get(i % ssrf_hosts.len()).copied().unwrap_or("");
-            assert!(
-                matches!(res, Err(NetError::InvalidRelayUrl)),
-                "SSRF host {host} must be rejected, got {res:?}"
+            assert_eq!(
+                res.unwrap_err().kind(),
+                NetErrorKind::InvalidRelayUrl,
+                "SSRF host {host} must be rejected"
             );
         } else {
             let _ = res;
@@ -152,7 +153,7 @@ async fn fuzz_net_config_with_relay_urls_rejects_ssrf() {
 
         let cfg = NetConfig::default().with_relay_urls(vec![url]);
         let res = NetNode::bind(&kp, Arc::clone(&rev), cfg).await;
-        assert!(matches!(res, Err(NetError::InvalidRelayUrl)));
+        assert_eq!(res.unwrap_err().kind(), NetErrorKind::InvalidRelayUrl);
     }
 
     assert!(t0.elapsed().as_secs() < 5, "relay url fuzz exceeded budget");

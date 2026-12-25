@@ -4,11 +4,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{watch, OwnedSemaphorePermit};
 use tokio::time::timeout;
 
+use crate::bytes_bridge::to_bytes;
 use crate::config::MAX_RPC_BYTES;
 use crate::error_codes::{close_reason, EXPIRED, TIMEOUT_OR_CANCEL};
 use crate::node_access::PeerSlotGuard;
 use crate::DisconnectReason;
 use skidact_core::auth::{validate_topic_name, RevocationSet, MAX_TOPIC_LEN};
+use skidact_core::SharedBytes;
 
 const READ_CHUNK_BYTES: usize = 8192;
 pub(crate) const RPC_VER: u8 = 1;
@@ -20,11 +22,11 @@ pub(crate) const RPC_STATUS_AUTH_REVOKED: u8 = 3;
 pub(crate) const RPC_STATUS_UNAUTHORIZED_SERVICE: u8 = 4;
 pub(crate) const RPC_STATUS_PROTOCOL_ERROR: u8 = 5;
 
-pub(crate) fn now_unix_s() -> Result<u64, skidact_core::auth::AuthError> {
+pub(crate) fn now_unix_s() -> Result<u64, crate::NetError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .map_err(|_| skidact_core::auth::AuthError::ClockAnomaly)
+        .map_err(|_| crate::NetError::auth_kind(skidact_core::auth::AuthErrorKind::ClockAnomaly))
 }
 
 /// Zero-poll session lifecycle task: waits on `shutdown_rx`, `conn.closed()`, and single TTL timer.
@@ -93,7 +95,7 @@ async fn read_bounded_payload(recv: &mut RecvStream, plen: usize) -> Result<Vec<
 pub(crate) async fn write_request(
     send: &mut SendStream,
     service: &str,
-    payload: &[u8],
+    payload: SharedBytes,
 ) -> Result<(), String> {
     let svc_b = service.as_bytes();
     let mut hdr = Vec::with_capacity(4 + svc_b.len() + 4);
@@ -103,12 +105,16 @@ pub(crate) async fn write_request(
     hdr.extend_from_slice(svc_b);
     hdr.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     send.write_all(&hdr).await.map_err(|e| e.to_string())?;
-    send.write_all(payload).await.map_err(|e| e.to_string())?;
+    if !payload.is_empty() {
+        send.write_chunk(to_bytes(payload))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     send.finish().map_err(|e| e.to_string())?;
     Ok(())
 }
 
-pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, Vec<u8>), String> {
+pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, SharedBytes), String> {
     let mut pre = [0u8; 4];
     recv.read_exact(&mut pre).await.map_err(|e| e.to_string())?;
     if pre[0] != RPC_VER {
@@ -138,13 +144,13 @@ pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, Vec<u
         return Err("request payload too large".into());
     }
     let pbuf = read_bounded_payload(recv, plen).await?;
-    Ok((svc, pbuf))
+    Ok((svc, SharedBytes::from(pbuf)))
 }
 
 pub(crate) async fn write_response(
     send: &mut SendStream,
     status: u8,
-    payload: &[u8],
+    payload: SharedBytes,
 ) -> Result<(), String> {
     if payload.len() > MAX_RPC_BYTES {
         return Err("response payload too large".into());
@@ -155,12 +161,16 @@ pub(crate) async fn write_response(
     hdr[2] = RPC_FLAGS_NONE;
     hdr[3..7].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     send.write_all(&hdr).await.map_err(|e| e.to_string())?;
-    send.write_all(payload).await.map_err(|e| e.to_string())?;
+    if !payload.is_empty() {
+        send.write_chunk(to_bytes(payload))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     send.finish().map_err(|e| e.to_string())?;
     Ok(())
 }
 
-pub(crate) async fn read_response(recv: &mut RecvStream) -> Result<(u8, Vec<u8>), String> {
+pub(crate) async fn read_response(recv: &mut RecvStream) -> Result<(u8, SharedBytes), String> {
     let mut hdr = [0u8; 7];
     recv.read_exact(&mut hdr).await.map_err(|e| e.to_string())?;
     if hdr[0] != RPC_VER {
@@ -175,5 +185,5 @@ pub(crate) async fn read_response(recv: &mut RecvStream) -> Result<(u8, Vec<u8>)
         return Err("response payload too large".into());
     }
     let pbuf = read_bounded_payload(recv, plen).await?;
-    Ok((status, pbuf))
+    Ok((status, SharedBytes::from(pbuf)))
 }

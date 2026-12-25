@@ -3,10 +3,11 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::auth::crc32c::crc32c;
-use crate::auth::{encode_hex, random_ticket_id, AuthError, NodeKeypair};
+use crate::auth::{encode_hex, random_ticket_id, AuthError, AuthErrorKind, NodeKeypair};
+use crate::SecretString;
 
 const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
 const KEY_MAGIC: &[u8; 4] = b"SKKY";
@@ -34,13 +35,13 @@ fn check_secure_meta(
     expected_len: Option<u64>,
 ) -> Result<(), AuthError> {
     if !meta.is_file() || (meta.mode() & 0o7777) != 0o600 || meta.nlink() != 1 {
-        return Err(AuthError::InsecurePermissions);
+        return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
     }
     if expected_uid.is_some_and(|uid| meta.uid() != uid) {
-        return Err(AuthError::InsecurePermissions);
+        return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
     }
     if expected_len.is_some_and(|len| meta.len() != len) {
-        return Err(AuthError::InsecurePermissions);
+        return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
     }
     Ok(())
 }
@@ -52,7 +53,7 @@ fn ensure_secure_dir_readable(dir: &Path) -> Result<(u32, u32), AuthError> {
     let meta = nofollow_opts().read(true).open(dir)?.metadata()?;
     let mode = meta.mode() & 0o7777;
     if !meta.is_dir() || (mode != 0o700 && mode != 0o500) {
-        return Err(AuthError::InsecurePermissions);
+        return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
     }
     Ok((meta.uid(), mode))
 }
@@ -60,7 +61,7 @@ fn ensure_secure_dir_readable(dir: &Path) -> Result<(u32, u32), AuthError> {
 fn ensure_secure_dir(dir: &Path) -> Result<u32, AuthError> {
     let (uid, mode) = ensure_secure_dir_readable(dir)?;
     if mode != 0o700 {
-        return Err(AuthError::InsecurePermissions);
+        return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
     }
     Ok(uid)
 }
@@ -78,7 +79,7 @@ fn encode_keypair_v1(keypair: &NodeKeypair) -> Zeroizing<[u8; KEY_V1_LEN]> {
         *a = KEY_ALG_ED25519;
     }
     if let Some(s) = buf.get_mut(6..38) {
-        s.copy_from_slice(&*seed);
+        s.copy_from_slice(seed.expose_bytes());
     }
     let csum = crc32c(buf.get(0..38).unwrap_or(&[]));
     if let Some(s) = buf.get_mut(38..42) {
@@ -89,27 +90,38 @@ fn encode_keypair_v1(keypair: &NodeKeypair) -> Zeroizing<[u8; KEY_V1_LEN]> {
 
 fn decode_keypair_v1(buf: &[u8; KEY_V1_LEN]) -> Result<NodeKeypair, AuthError> {
     if buf.get(0..4) != Some(KEY_MAGIC.as_slice()) {
-        return Err(AuthError::BadFormat);
+        return Err(AuthError::new(AuthErrorKind::BadFormat));
     }
-    let ver = buf.get(4).copied().ok_or(AuthError::BadFormat)?;
+    let ver = buf
+        .get(4)
+        .copied()
+        .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?;
     if ver != KEY_VERSION {
-        return Err(AuthError::UnsupportedVersion(ver));
+        return Err(AuthError::unsupported_version_err(ver));
     }
-    let alg = buf.get(5).copied().ok_or(AuthError::BadFormat)?;
+    let alg = buf
+        .get(5)
+        .copied()
+        .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?;
     if alg != KEY_ALG_ED25519 {
-        return Err(AuthError::UnsupportedVersion(alg));
+        return Err(AuthError::unsupported_version_err(alg));
     }
     let expected_crc = u32::from_le_bytes(
         buf.get(38..42)
             .and_then(|s| s.try_into().ok())
-            .ok_or(AuthError::BadFormat)?,
+            .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?,
     );
-    let actual_crc = crc32c(buf.get(0..38).ok_or(AuthError::BadFormat)?);
+    let actual_crc = crc32c(
+        buf.get(0..38)
+            .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?,
+    );
     if actual_crc != expected_crc {
-        return Err(AuthError::BadFormat);
+        return Err(AuthError::new(AuthErrorKind::BadFormat));
     }
     let mut seed = Zeroizing::new([0u8; 32]);
-    let raw_seed = buf.get(6..38).ok_or(AuthError::BadFormat)?;
+    let raw_seed = buf
+        .get(6..38)
+        .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?;
     seed.copy_from_slice(raw_seed);
     Ok(NodeKeypair::from_bytes(&seed))
 }
@@ -123,7 +135,7 @@ fn save_keypair_exclusive(dir: &Path, keypair: &NodeKeypair) -> Result<(), SaveE
     ensure_secure_dir(dir).map_err(SaveErr::Auth)?;
     let path = dir.join("node.key");
     let tid = random_ticket_id().map_err(SaveErr::Auth)?;
-    let tmp = dir.join(format!(".sk-key-{}", encode_hex(&tid)));
+    let tmp = dir.join(format!(".sk-key-{}", encode_hex(tid.as_bytes())));
     let mut f = nofollow_opts()
         .write(true)
         .create_new(true)
@@ -159,7 +171,7 @@ fn load_keypair(dir: &Path) -> Result<Option<NodeKeypair>, AuthError> {
     let mut f = match nofollow_opts().read(true).open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(AuthError::Io(e.to_string())),
+        Err(e) => return Err(AuthError::io(e)),
     };
     let meta = f.metadata()?;
     let len = meta.len();
@@ -189,7 +201,7 @@ fn load_keypair(dir: &Path) -> Result<Option<NodeKeypair>, AuthError> {
         }
         return Ok(Some(kp));
     }
-    Err(AuthError::BadFormat)
+    Err(AuthError::new(AuthErrorKind::BadFormat))
 }
 
 /// Loads an existing keypair from `dir` or generates and saves a `0600` `node.key` v1 keypair.
@@ -200,7 +212,9 @@ pub fn load_or_create_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
     let k = NodeKeypair::generate()?;
     match save_keypair_exclusive(dir, &k) {
         Ok(()) => Ok(k),
-        Err(SaveErr::AlreadyExists) => load_keypair(dir)?.ok_or(AuthError::BadFormat),
+        Err(SaveErr::AlreadyExists) => {
+            load_keypair(dir)?.ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))
+        }
         Err(SaveErr::Auth(e)) => Err(e),
     }
 }
@@ -214,7 +228,7 @@ fn write_secret_file_raw(path: &Path, bytes: &[u8]) -> Result<(), WriteErr> {
     let parent = parent_dir(path);
     ensure_secure_dir(parent).map_err(WriteErr::Auth)?;
     let tid = random_ticket_id().map_err(WriteErr::Auth)?;
-    let tmp = parent.join(format!(".sk-tmp-{}", encode_hex(&tid)));
+    let tmp = parent.join(format!(".sk-tmp-{}", encode_hex(tid.as_bytes())));
     let mut f = nofollow_opts()
         .write(true)
         .create_new(true)
@@ -244,8 +258,8 @@ pub fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
     }
 }
 
-/// Reads a `0600` regular non-symlink secret file (`<= 64 KiB`) into a `Zeroizing<String>`.
-pub fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, AuthError> {
+/// Reads a `0600` regular non-symlink secret file (`<= 64 KiB`) into a `SecretString`.
+pub fn read_secret_file(path: &Path) -> Result<SecretString, AuthError> {
     let parent = parent_dir(path);
     let dir_meta = nofollow_opts().read(true).open(parent)?.metadata()?;
     let mut f = nofollow_opts().read(true).open(path)?;
@@ -253,7 +267,7 @@ pub fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, AuthError> {
     let expected_uid = ((dir_meta.mode() & 0o1000) == 0).then_some(dir_meta.uid());
     check_secure_meta(&meta, expected_uid, None)?;
     if meta.len() > MAX_SECRET_FILE_BYTES as u64 {
-        return Err(AuthError::BadFormat);
+        return Err(AuthError::new(AuthErrorKind::BadFormat));
     }
     let mut raw = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
     let mut chunk = Zeroizing::new([0u8; 4096]);
@@ -263,14 +277,18 @@ pub fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, AuthError> {
             break;
         }
         if raw.len().saturating_add(n) > MAX_SECRET_FILE_BYTES {
-            return Err(AuthError::BadFormat);
+            return Err(AuthError::new(AuthErrorKind::BadFormat));
         }
         if let Some(slice) = chunk.get(..n) {
             raw.extend_from_slice(slice);
         }
     }
-    let text = String::from_utf8(std::mem::take(&mut *raw)).map_err(|_| AuthError::BadFormat)?;
-    Ok(Zeroizing::new(text))
+    let text = String::from_utf8(std::mem::take(&mut *raw)).map_err(|e| {
+        let mut bytes = e.into_bytes();
+        bytes.zeroize();
+        AuthError::new(AuthErrorKind::BadFormat)
+    })?;
+    Ok(SecretString::new(text))
 }
 
 pub(crate) fn open_wal_file(path: &Path) -> Result<File, AuthError> {

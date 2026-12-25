@@ -6,9 +6,9 @@ use crate::NetError;
 
 pub(crate) fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
     if url.scheme() != "https" {
-        return Err(NetError::InvalidRelayUrl);
+        return Err(NetError::invalid_relay_url());
     }
-    let host = url.host_str().ok_or(NetError::InvalidRelayUrl)?;
+    let host = url.host_str().ok_or(NetError::invalid_relay_url())?;
     let unbracketed = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
@@ -19,13 +19,13 @@ pub(crate) fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
             IpAddr::V6(v6) => is_forbidden_v6(v6),
         };
         if forbidden {
-            return Err(NetError::InvalidRelayUrl);
+            return Err(NetError::invalid_relay_url());
         }
         return Ok(());
     }
     let lower = unbracketed.trim_end_matches('.').to_ascii_lowercase();
     if lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".localhost") {
-        return Err(NetError::InvalidRelayUrl);
+        return Err(NetError::invalid_relay_url());
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use skidact_core::auth::{NodeKeypair, RevocationSet};
+use skidact_core::SecretString;
 use skidact_net::{Invite, NetConfig, NetNode, TransportMode, UniBackpressure};
 
 #[tokio::test]
@@ -24,10 +25,10 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_relay_urls(vec![relay_url.clone()])
-                .with_relay_auth_token(token.clone())
+                .with_relay_auth_token(token.clone().map(SecretString::new))
                 .with_transport_mode(TransportMode::RelayOnly)
                 .with_allow_peers(vec![client_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_uni_streams(8)
                 .with_io_timeout(Duration::from_secs(15)),
         )
@@ -41,10 +42,10 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_relay_urls(vec![relay_url])
-                .with_relay_auth_token(token)
+                .with_relay_auth_token(token.map(SecretString::new))
                 .with_transport_mode(TransportMode::RelayOnly)
                 .with_allow_peers(vec![host_kp.id()])
-                .with_ticket_issuer(host_kp.id().0)
+                .with_ticket_issuer(host_kp.id())
                 .with_max_uni_streams(8)
                 .with_io_timeout(Duration::from_secs(15)),
         )
@@ -74,13 +75,13 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
     let accept_task = tokio::spawn(async move { host_c.accept_peer().await });
 
     let t_connect = Instant::now();
-    let mut csess = client
+    let csess = client
         .connect_invite(&inv)
         .await
         .expect("connect_invite over relay");
     let connect_ms = t_connect.elapsed().as_millis();
 
-    let mut hsess = accept_task
+    let hsess = accept_task
         .await
         .expect("accept task join")
         .expect("accept_peer over relay");
@@ -107,13 +108,13 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
         .expect("64 KiB uni recv timeout")
         .expect("64 KiB uni frame");
     let uni_ms = t_uni.elapsed().as_millis();
-    assert_eq!(frame.topic, "video.frame");
-    assert_eq!(frame.payload.len(), 64 * 1024);
-    assert_eq!(frame.payload, payload);
+    assert_eq!(frame.topic(), "video.frame");
+    assert_eq!(frame.payload().len(), 64 * 1024);
+    assert_eq!(frame.payload().as_slice(), payload.as_slice());
 
     let stats = hsess.transport_stats().expect("transport_stats");
     assert!(
-        stats.is_relay,
+        stats.is_relay(),
         "expected RelayOnly transport_stats().is_relay == true"
     );
     let rtt = hsess.path_rtt().expect("path_rtt");
@@ -121,8 +122,8 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
     let summary = format!(
         "WAN_RELAY_OK connect_ms={connect_ms} rpc_64b_ms={rpc_ms} uni_64kib_ms={uni_ms} path_rtt_ms={:.2} is_relay={} sent_bytes={}\n",
         rtt.as_secs_f64() * 1000.0,
-        stats.is_relay,
-        stats.sent_bytes
+        stats.is_relay(),
+        stats.sent_bytes()
     );
     let _ = std::io::stdout().write_all(summary.as_bytes());
 

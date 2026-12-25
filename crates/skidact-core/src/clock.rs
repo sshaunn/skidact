@@ -1,5 +1,6 @@
 //! Monotonic-clock abstraction with a deterministic `FakeClock` for tests.
 
+#[cfg(any(test, feature = "test-util"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -10,6 +11,18 @@ pub trait MonoClock: Send + Sync {
 }
 
 impl<T: MonoClock + ?Sized> MonoClock for Arc<T> {
+    fn now_ms(&self) -> u64 {
+        (**self).now_ms()
+    }
+}
+
+impl<T: MonoClock + ?Sized> MonoClock for Box<T> {
+    fn now_ms(&self) -> u64 {
+        (**self).now_ms()
+    }
+}
+
+impl<T: MonoClock + ?Sized> MonoClock for &T {
     fn now_ms(&self) -> u64 {
         (**self).now_ms()
     }
@@ -41,7 +54,8 @@ impl MonoClock for StdMonoClock {
     }
 }
 
-/// Deterministic atomic clock implementing `MonoClock`.
+/// Deterministic atomic clock implementing `MonoClock` (available under `feature = "test-util"`).
+#[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Default)]
 pub struct FakeClock {
     unix_s: AtomicU64,
@@ -49,6 +63,7 @@ pub struct FakeClock {
     mono_ms: AtomicU64,
 }
 
+#[cfg(any(test, feature = "test-util"))]
 impl FakeClock {
     pub fn new(unix_s: u64, mono_ms: u64) -> Self {
         Self {
@@ -85,6 +100,7 @@ impl FakeClock {
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
 impl MonoClock for FakeClock {
     fn now_ms(&self) -> u64 {
         self.mono_ms.load(Ordering::SeqCst)

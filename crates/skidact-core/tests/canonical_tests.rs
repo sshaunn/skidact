@@ -2,7 +2,7 @@
 
 use skidact_core::auth::NodeKeypair;
 use skidact_core::canonical::{
-    action_digest, action_topic, canonicalize_json_str, schema_hash, StrictJsonError,
+    action_digest, action_topic, canonicalize_json_str, schema_hash, StrictJsonErrorKind,
     MAX_JSON_BYTES, MAX_JSON_DEPTH, MAX_SAFE_INT,
 };
 
@@ -16,43 +16,49 @@ fn canonicalize_json_str_covers_all_types_escapes_and_errors() {
     assert!(canon.contains("\"fp\":150"));
 
     assert_eq!(
-        canonicalize_json_str(r#"{"a":1,"a":2}"#),
-        Err(StrictJsonError::DuplicateKey("a".into()))
+        canonicalize_json_str(r#"{"a":1,"a":2}"#)
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::DuplicateKey
     );
 
     assert_eq!(
-        canonicalize_json_str(&format!("{}", MAX_SAFE_INT + 1)),
-        Err(StrictJsonError::UnsafeNumber)
+        canonicalize_json_str(&format!("{}", MAX_SAFE_INT + 1))
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::UnsafeNumber
     );
     assert_eq!(
-        canonicalize_json_str(&format!("{}", -MAX_SAFE_INT - 1)),
-        Err(StrictJsonError::UnsafeNumber)
+        canonicalize_json_str(&format!("{}", -MAX_SAFE_INT - 1))
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::UnsafeNumber
     );
     assert_eq!(
-        canonicalize_json_str("1e30"),
-        Err(StrictJsonError::UnsafeNumber)
+        canonicalize_json_str("1e30").unwrap_err().kind(),
+        StrictJsonErrorKind::UnsafeNumber
     );
 
     let oversized = format!("\"{}\"", "a".repeat(MAX_JSON_BYTES));
     assert_eq!(
-        canonicalize_json_str(&oversized),
-        Err(StrictJsonError::InputTooLarge)
+        canonicalize_json_str(&oversized).unwrap_err().kind(),
+        StrictJsonErrorKind::InputTooLarge
     );
 
     let mut deep = "[".repeat(MAX_JSON_DEPTH + 1);
     deep.push('1');
     deep.push_str(&"]".repeat(MAX_JSON_DEPTH + 1));
     assert_eq!(
-        canonicalize_json_str(&deep),
-        Err(StrictJsonError::DepthExceeded)
+        canonicalize_json_str(&deep).unwrap_err().kind(),
+        StrictJsonErrorKind::DepthExceeded
     );
 
     let mut deep_obj = "{\"a\":".repeat(MAX_JSON_DEPTH + 1);
     deep_obj.push('1');
     deep_obj.push_str(&"}".repeat(MAX_JSON_DEPTH + 1));
     assert_eq!(
-        canonicalize_json_str(&deep_obj),
-        Err(StrictJsonError::DepthExceeded)
+        canonicalize_json_str(&deep_obj).unwrap_err().kind(),
+        StrictJsonErrorKind::DepthExceeded
     );
 
     for bad in [
@@ -134,7 +140,7 @@ fn large_cjk_neg_zero_and_empty_depth_alignment() {
         "]".repeat(MAX_JSON_DEPTH + 1)
     );
     assert_eq!(
-        canonicalize_json_str(&too_deep_empty),
-        Err(StrictJsonError::DepthExceeded)
+        canonicalize_json_str(&too_deep_empty).unwrap_err().kind(),
+        StrictJsonErrorKind::DepthExceeded
     );
 }

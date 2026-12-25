@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::auth::wal::{
     encode_wal_snapshot, open_wal_rw, stream_wal_records, write_wal_rec, WalFile,
 };
-use crate::auth::AuthError;
+use crate::auth::{AuthError, AuthErrorKind, TicketId};
 
 /// Maximum entries retained in the in-memory one-time replay cache.
 pub const MAX_REVOCATIONS: usize = 4096;
@@ -20,7 +20,7 @@ const MAX_ALLOWED_REVOCATIONS: usize = 65_536;
 struct RevocationState {
     capacity: usize,
     high_water_unix_s: u64,
-    entries: HashMap<[u8; 16], u64>,
+    entries: HashMap<TicketId, u64>,
     #[cfg(unix)]
     wal: Option<WalFile>,
 }
@@ -42,7 +42,7 @@ fn wall_now_s() -> Result<u64, AuthError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .map_err(|_| AuthError::ClockAnomaly)
+        .map_err(|_| AuthError::new(AuthErrorKind::ClockAnomaly))
 }
 
 /// Bounded fail-closed replay cache with monotonic high-water mark and atomic WAL compaction.
@@ -53,11 +53,13 @@ pub struct RevocationSet {
 }
 
 impl RevocationSet {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Creates an in-memory replay/revocation cache with an explicit entry capacity.
+    #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         let capacity = capacity.clamp(1, MAX_ALLOWED_REVOCATIONS);
         Self {
@@ -130,6 +132,7 @@ impl RevocationSet {
     }
 
     /// Returns the monotonic high-water timestamp (seconds) observed by this replay cache.
+    #[must_use]
     pub fn high_water_unix_s(&self) -> u64 {
         if self.state.is_poisoned() {
             return u64::MAX;
@@ -138,7 +141,8 @@ impl RevocationSet {
     }
 
     /// Fail-closed: returns `true` when the lock is poisoned so replayed tickets are never accepted.
-    pub fn is_revoked(&self, ticket_id: &[u8; 16]) -> bool {
+    #[must_use]
+    pub fn is_revoked(&self, ticket_id: &TicketId) -> bool {
         self.state
             .lock()
             .map_or(true, |guard| guard.entries.contains_key(ticket_id))
@@ -147,7 +151,7 @@ impl RevocationSet {
     /// Explicitly revokes `ticket_id` until `exp_unix_s` (idempotent if already revoked).
     pub fn revoke(
         &self,
-        ticket_id: [u8; 16],
+        ticket_id: TicketId,
         exp_unix_s: u64,
         now_unix_s: u64,
     ) -> Result<(), AuthError> {
@@ -158,14 +162,15 @@ impl RevocationSet {
             crate::auth::ticket::MAX_CLOCK_SKEW_S,
             false,
         ) {
-            Ok(()) | Err(AuthError::RevokedOrReplayed) => Ok(()),
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == AuthErrorKind::RevokedOrReplayed => Ok(()),
             Err(err) => Err(err),
         }
     }
 
     pub(crate) fn record_burn(
         &self,
-        ticket_id: [u8; 16],
+        ticket_id: TicketId,
         exp_unix_s: u64,
         now_unix_s: u64,
         skew_s: u64,
@@ -175,30 +180,30 @@ impl RevocationSet {
 
     fn record_burn_checked(
         &self,
-        ticket_id: [u8; 16],
+        ticket_id: TicketId,
         exp_unix_s: u64,
         now_unix_s: u64,
         skew_s: u64,
         enforce_unexpired: bool,
     ) -> Result<(), AuthError> {
         let Ok(mut guard) = self.state.lock() else {
-            return Err(AuthError::RevocationFull);
+            return Err(AuthError::new(AuthErrorKind::RevocationFull));
         };
         let eff_now = guard.high_water_unix_s.max(now_unix_s);
         if enforce_unexpired && eff_now >= exp_unix_s {
-            return Err(AuthError::Expired);
+            return Err(AuthError::new(AuthErrorKind::Expired));
         }
         let mut live_count = 0usize;
         for (&id, &exp) in &guard.entries {
             if exp.saturating_add(skew_s) > eff_now {
                 if id == ticket_id {
-                    return Err(AuthError::RevokedOrReplayed);
+                    return Err(AuthError::new(AuthErrorKind::RevokedOrReplayed));
                 }
                 live_count += 1;
             }
         }
         if live_count >= guard.capacity {
-            return Err(AuthError::RevocationFull);
+            return Err(AuthError::new(AuthErrorKind::RevocationFull));
         }
 
         // Persist WAL record + fsync BEFORE mutating in-memory high-water or entries.
@@ -209,7 +214,7 @@ impl RevocationSet {
                 .as_ref()
                 .is_some_and(|w| w.wal_records >= guard.capacity.saturating_mul(2));
             let compacted = if needs_compact {
-                let live_entries: HashMap<[u8; 16], u64> = guard
+                let live_entries: HashMap<TicketId, u64> = guard
                     .entries
                     .iter()
                     .filter(|(_, exp)| exp.saturating_add(skew_s) > eff_now)
@@ -259,11 +264,13 @@ mod tests {
             panic!("intentional poison");
         })
         .join();
-        assert!(rev.is_revoked(&[0u8; 16]));
+        assert!(rev.is_revoked(&TicketId::from_bytes([0u8; 16])));
         assert_eq!(rev.high_water_unix_s(), u64::MAX);
         assert_eq!(
-            rev.record_burn([1u8; 16], 200, 100, 0),
-            Err(AuthError::RevocationFull)
+            rev.record_burn(TicketId::from_bytes([1u8; 16]), 200, 100, 0)
+                .unwrap_err()
+                .kind(),
+            AuthErrorKind::RevocationFull
         );
     }
 }

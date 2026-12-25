@@ -30,7 +30,7 @@ impl Default for MockCapture {
 impl MockCapture {
     pub fn new() -> Self {
         let default_display = DisplayInfo {
-            id: DisplayId(1),
+            id: DisplayId::from_raw(1),
             bounds_points: DisplayBounds {
                 x: 0,
                 y: 0,
@@ -136,7 +136,7 @@ impl ScreenCapture for MockCapture {
                         d.scale_factor_milli.max(1000),
                     )
                 })
-                .ok_or_else(|| OsError::InvalidInput(format!("display {} not found", did.0)))?,
+                .ok_or_else(|| OsError::InvalidInput(format!("display {did} not found")))?,
             CaptureTarget::Window { pid, os_window_id } => g
                 .windows
                 .get(&(pid, os_window_id))
@@ -210,7 +210,7 @@ impl ScreenCapture for MockCapture {
             color_space: opts.color_space,
             content_rect_points,
             scale_factor_milli,
-            data: vec![g.fill_byte; total_bytes],
+            data: skidact_core::SharedBytes::from(vec![g.fill_byte; total_bytes]),
         })
     }
 }

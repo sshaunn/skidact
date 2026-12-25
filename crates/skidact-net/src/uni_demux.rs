@@ -97,7 +97,7 @@ impl UniDemux {
             };
             g.retain(|s| s.queue.strong_count() > 0);
             g.iter()
-                .filter(|s| s.matches(&frame.topic))
+                .filter(|s| s.matches(frame.topic()))
                 .filter_map(|s| s.queue.upgrade())
                 .collect()
         };

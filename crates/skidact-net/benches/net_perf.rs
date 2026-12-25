@@ -58,7 +58,7 @@ fn report_row(
     .map_err(|e| format!("stdout write failed: {e}"))
 }
 
-fn local_cfg(issuer_pk: [u8; 32], allowed_peer: NodeId) -> NetConfig {
+fn local_cfg(issuer_pk: NodeId, allowed_peer: NodeId) -> NetConfig {
     NetConfig::default()
         .with_allow_peers(vec![allowed_peer])
         .with_ticket_issuer(issuer_pk)
@@ -82,19 +82,15 @@ async fn run_async() -> Result<(), String> {
     let client_rev = Arc::new(RevocationSet::new());
 
     let host = Arc::new(
-        NetNode::bind(
-            &host_kp,
-            host_rev,
-            local_cfg(host_kp.id().0, client_kp.id()),
-        )
-        .await
-        .map_err(|e| format!("host bind: {e}"))?,
+        NetNode::bind(&host_kp, host_rev, local_cfg(host_kp.id(), client_kp.id()))
+            .await
+            .map_err(|e| format!("host bind: {e}"))?,
     );
     let client = Arc::new(
         NetNode::bind(
             &client_kp,
             client_rev,
-            local_cfg(host_kp.id().0, host_kp.id()),
+            local_cfg(host_kp.id(), host_kp.id()),
         )
         .await
         .map_err(|e| format!("client bind: {e}"))?,
@@ -129,7 +125,7 @@ async fn run_async() -> Result<(), String> {
 
     // 1. quic_handshake_with_ack
     for _ in 0..10 {
-        let mut sess = client
+        let sess = client
             .connect_invite(&inv)
             .await
             .map_err(|e| format!("warmup connect_invite: {e}"))?;
@@ -139,7 +135,7 @@ async fn run_async() -> Result<(), String> {
     let hs_start = Instant::now();
     for _ in 0..100 {
         let t0 = Instant::now();
-        let mut sess = client
+        let sess = client
             .connect_invite(&inv)
             .await
             .map_err(|e| format!("connect_invite: {e}"))?;
@@ -330,7 +326,7 @@ async fn run_async() -> Result<(), String> {
         sat_rpc_total,
     )?;
 
-    if let Ok(mut s) = Arc::try_unwrap(shared_sess) {
+    if let Ok(s) = Arc::try_unwrap(shared_sess) {
         s.shutdown().await;
     }
     accept_task.abort();

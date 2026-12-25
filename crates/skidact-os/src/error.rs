@@ -1,8 +1,8 @@
 use core::fmt;
-use serde::{Deserialize, Serialize};
 
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PermissionKind {
     Accessibility,
     ScreenCapture,
@@ -22,7 +22,8 @@ impl fmt::Display for PermissionKind {
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum OsError {
     NotTrusted,
     PermissionDenied(PermissionKind),

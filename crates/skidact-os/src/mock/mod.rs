@@ -1,5 +1,7 @@
 #[cfg(feature = "ax")]
 mod ax;
+#[cfg(feature = "ax")]
+mod ax_walk;
 #[cfg(feature = "capture")]
 mod capture;
 #[cfg(feature = "clipboard")]

@@ -1,19 +1,48 @@
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod mime;
 
+use core::fmt;
+
+use skidact_core::SharedBytes;
+
+#[cfg(not(target_os = "macos"))]
+pub use crate::stub::StubClipboard as NativeClipboard;
 #[cfg(target_os = "macos")]
-pub use macos::MacOsClipboard;
-
-use serde::{Deserialize, Serialize};
+pub use macos::{MacOsClipboard, MacOsClipboard as NativeClipboard};
 
 use crate::error::OsError;
 
 /// Default maximum total bytes read during a clipboard snapshot (16 MiB).
 pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 
+/// Opaque cross-platform clipboard revision token for compare-and-swap restoration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ClipboardRevision(u64);
+
+impl ClipboardRevision {
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub const fn as_raw(&self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for ClipboardRevision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Sensitivity marker attached to clipboard writes.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ClipboardSensitivity {
     Normal,
     Transient,
@@ -21,7 +50,8 @@ pub enum ClipboardSensitivity {
 }
 
 /// Options controlling how text is written to the clipboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClipboardWriteOptions {
     pub sensitivity: ClipboardSensitivity,
 }
@@ -34,21 +64,25 @@ impl Default for ClipboardWriteOptions {
     }
 }
 
-/// Single UTI-typed payload captured in a clipboard snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Single MIME-typed payload captured in a clipboard snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClipboardEntry {
-    pub uti: String,
-    pub data: Vec<u8>,
+    pub mime: String,
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_bytes"))]
+    pub data: SharedBytes,
 }
 
 /// Bounded snapshot of clipboard contents for compare-and-swap restoration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClipboardSnapshot {
-    pub change_count: i64,
+    pub revision: ClipboardRevision,
     pub entries: Vec<ClipboardEntry>,
     pub complete: bool,
 }
 
+#[cfg(any(target_os = "macos", feature = "mock", feature = "test-util"))]
 pub(crate) fn is_promise_uti(uti: &str) -> bool {
     let lower = uti.to_ascii_lowercase();
     lower.contains("promise") || lower.starts_with("com.apple.nsfilepromise")
@@ -56,33 +90,40 @@ pub(crate) fn is_promise_uti(uti: &str) -> bool {
 
 /// Cross-platform clipboard interface with CAS snapshot/restore support.
 pub trait Clipboard: Send + Sync {
-    fn change_count(&self) -> Result<i64, OsError>;
-    fn available_utis(&self) -> Result<(i64, Vec<String>), OsError>;
+    fn revision(&self) -> Result<ClipboardRevision, OsError>;
+    fn available_formats(&self) -> Result<(ClipboardRevision, Vec<String>), OsError>;
     fn read_text(&self) -> Result<Option<String>, OsError> {
-        Ok(self.read_text_with_count()?.1)
+        Ok(self.read_text_with_revision()?.1)
     }
-    fn read_text_with_count(&self) -> Result<(i64, Option<String>), OsError>;
-    fn read_uti(&self, uti: &str) -> Result<Option<Vec<u8>>, OsError> {
-        Ok(self.read_uti_with_count(uti)?.1)
+    fn read_text_with_revision(&self) -> Result<(ClipboardRevision, Option<String>), OsError>;
+    fn read_format(&self, mime: &str) -> Result<Option<SharedBytes>, OsError> {
+        Ok(self.read_format_with_revision(mime)?.1)
     }
-    fn read_uti_with_count(&self, uti: &str) -> Result<(i64, Option<Vec<u8>>), OsError>;
-    fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError>;
+    fn read_format_with_revision(
+        &self,
+        mime: &str,
+    ) -> Result<(ClipboardRevision, Option<SharedBytes>), OsError>;
+    fn write_text(
+        &self,
+        text: &str,
+        options: ClipboardWriteOptions,
+    ) -> Result<ClipboardRevision, OsError>;
     fn write_entries_with_options(
         &self,
         entries: &[ClipboardEntry],
         options: ClipboardWriteOptions,
-    ) -> Result<i64, OsError>;
-    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<i64, OsError> {
+    ) -> Result<ClipboardRevision, OsError>;
+    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<ClipboardRevision, OsError> {
         self.write_entries_with_options(entries, ClipboardWriteOptions::default())
     }
-    fn clear(&self) -> Result<i64, OsError>;
+    fn clear(&self) -> Result<ClipboardRevision, OsError>;
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError>;
-    fn restore_if_change_count(
+    fn restore_if_revision(
         &self,
         snapshot: &ClipboardSnapshot,
-        expected_change_count: i64,
+        expected_revision: ClipboardRevision,
     ) -> Result<bool, OsError>;
     fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
-        self.restore_if_change_count(snapshot, snapshot.change_count)
+        self.restore_if_revision(snapshot, snapshot.revision)
     }
 }

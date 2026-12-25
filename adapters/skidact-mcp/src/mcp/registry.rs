@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::mcp::strict_json::{canonicalize_json_str, schema_hash, StrictJsonError};
+use crate::mcp::strict_json::{canonicalize_json_str, schema_hash};
 use crate::{BoxFuture, RESERVED_EXECUTE_TOOL};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,11 +28,11 @@ impl ToolDef {
         description: impl Into<String>,
         input_schema: Value,
         risk: ToolRisk,
-    ) -> Result<Self, StrictJsonError> {
-        let raw_schema = serde_json::to_string(&input_schema)
-            .map_err(|e| StrictJsonError::InvalidJson(e.to_string()))?;
-        let input_schema_canon = canonicalize_json_str(&raw_schema)?;
-        let hash = schema_hash(&input_schema_canon)?;
+    ) -> Result<Self, String> {
+        let raw_schema =
+            serde_json::to_string(&input_schema).map_err(|e| format!("invalid json: {e}"))?;
+        let input_schema_canon = canonicalize_json_str(&raw_schema).map_err(|e| e.to_string())?;
+        let hash = schema_hash(&input_schema_canon).map_err(|e| e.to_string())?;
         Ok(Self {
             name: name.into(),
             description: description.into(),

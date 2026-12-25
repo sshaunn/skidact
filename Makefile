@@ -26,6 +26,8 @@ dev:
 	$(CARGO) clippy -p skidact-os --no-default-features --features "ax,mock" --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features "foreground-input,mock" --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features "default,mock" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "default,serde,test-util" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features serde --all-targets -- -D warnings
 	$(CARGO) clippy --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets -- -D warnings
 
 deny:

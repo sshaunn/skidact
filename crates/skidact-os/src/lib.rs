@@ -2,6 +2,13 @@
 #![cfg_attr(not(test), forbid(clippy::expect_used))]
 
 pub mod error;
+pub mod platform;
+
+#[cfg(all(feature = "serde", any(feature = "capture", feature = "clipboard")))]
+mod serde_bytes;
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) mod stub;
 
 #[cfg(feature = "doctor")]
 pub mod doctor;
@@ -18,5 +25,5 @@ pub mod capture;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 
-#[cfg(feature = "mock")]
+#[cfg(any(feature = "mock", feature = "test-util"))]
 pub mod mock;

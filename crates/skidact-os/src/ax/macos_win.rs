@@ -84,7 +84,7 @@ fn cg_list_windows_raw(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsErr
             continue;
         };
         out.push(WindowInfo {
-            id: WindowId { pid, os_window_id },
+            id: WindowId::new(pid, os_window_id),
             title: dict_string(entry, cg::window_keys::name()),
             app_name: dict_string(entry, cg::window_keys::owner_name()),
             bounds: dict_bounds(entry),
@@ -160,13 +160,13 @@ pub(crate) fn cg_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>
 }
 
 pub(crate) fn resolve_ax_window(window: WindowId) -> Result<arc::R<ax::UiElement>, OsError> {
-    let candidates = cg_list_windows_raw(Some(window.pid))?;
+    let candidates = cg_list_windows_raw(Some(window.pid()))?;
     let target = candidates
         .into_iter()
-        .find(|w| w.id.os_window_id == window.os_window_id)
+        .find(|w| w.id.os_window_id() == window.os_window_id())
         .ok_or(OsError::WindowNotFound)?;
 
-    let mut app = ax::UiElement::with_app_pid(window.pid);
+    let mut app = ax::UiElement::with_app_pid(window.pid());
     let _ = app.set_messaging_timeout_secs(0.5);
     let manual_attr = ax::Attr::with_string(cf::str!(c"AXManualAccessibility"));
     let _ = app.set_attr(manual_attr, cf::Boolean::value_true());

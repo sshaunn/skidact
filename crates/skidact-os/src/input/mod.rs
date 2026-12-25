@@ -1,3 +1,4 @@
+mod hid;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -11,9 +12,11 @@ use skidact_core::clock::MonoClock;
 
 use crate::error::{OsError, PermissionKind};
 
+#[cfg(not(target_os = "macos"))]
+pub use crate::stub::StubInputBackend as NativeInputBackend;
 #[cfg(target_os = "macos")]
-pub use macos::MacOsInputBackend;
-pub use types::{ForegroundFocusConsent, KeyCode, MouseButton, ScrollUnit};
+pub use macos::{MacOsInputBackend, MacOsInputBackend as NativeInputBackend};
+pub use types::{ForegroundFocusConsent, InputEvent, KeyCode, MouseButton, ScrollUnit};
 
 pub const DEFAULT_STUCK_KEY_TIMEOUT_MS: u64 = 3_000;
 pub const MIN_STUCK_KEY_TIMEOUT_MS: u64 = 100;
@@ -264,6 +267,25 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
             let _ = self.backend.mouse_up(b, x, y);
         }
         self.held_buttons.clear();
+    }
+
+    /// Dispatches one unified cross-platform [`InputEvent`] through the session's stuck-key and safety guards.
+    pub fn send_event(&mut self, event: InputEvent) -> Result<(), OsError> {
+        match event {
+            InputEvent::KeyDown(k) => self.key_down(k),
+            InputEvent::KeyUp(k) => self.key_up(k),
+            InputEvent::MouseMove { x, y } => self.mouse_move(x, y),
+            InputEvent::MouseMoveRelative { dx, dy } => self.mouse_move_relative(dx, dy),
+            InputEvent::MouseDown {
+                button,
+                x,
+                y,
+                click_count,
+            } => self.mouse_down_with_clicks(button, x, y, click_count),
+            InputEvent::MouseUp { button, x, y } => self.mouse_up(button, x, y),
+            InputEvent::Scroll { dx, dy, unit } => self.scroll_with_unit(dx, dy, unit),
+            InputEvent::TypeText(text) => self.type_text(&text),
+        }
     }
 }
 

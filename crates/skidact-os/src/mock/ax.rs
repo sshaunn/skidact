@@ -1,153 +1,12 @@
 use std::collections::HashMap;
 
 use crate::ax::{
-    sanitize_text, AxAction, AxBounds, AxFilter, AxNode, AxSnapshot, BackgroundAx, WindowId,
-    WindowInfo,
+    AxAction, AxBounds, AxFilter, AxNode, AxRole, AxSnapshot, BackgroundAx, ElementHandle,
+    WindowId, WindowInfo,
 };
 use crate::error::OsError;
-use crate::mock::{MockHandle, MockNodeTemplate, MockOs, RecordedAxAction};
-
-struct WalkCtx<'a> {
-    window: WindowId,
-    bounds: AxBounds,
-    filter: Option<&'a AxFilter>,
-    epoch: u64,
-    next_id: usize,
-    visited: usize,
-    max_visited: usize,
-    max_handles_per_window: usize,
-    handles: HashMap<String, MockHandle>,
-    truncated: bool,
-}
-
-fn walk_mock(tpl: &MockNodeTemplate, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<AxNode> {
-    ctx.visited = ctx.visited.saturating_add(1);
-    let is_match = ctx
-        .filter
-        .is_none_or(|f| matches_tpl(&tpl.role, &tpl.actions, f));
-
-    let raw_id = tpl
-        .identifier
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let handle = if depth == 1 || is_match {
-        if ctx.next_id < ctx.bounds.max_nodes && ctx.handles.len() < ctx.max_handles_per_window {
-            let id = ctx.next_id;
-            ctx.next_id = ctx.next_id.saturating_add(1);
-            let h = format!("e{}:n{id}", ctx.epoch);
-            ctx.handles.insert(
-                h.clone(),
-                MockHandle {
-                    window: ctx.window,
-                    epoch: ctx.epoch,
-                    seq: id,
-                    tpl: tpl.clone(),
-                    expected_role: tpl.role.clone(),
-                    expected_raw_title: tpl.title.clone(),
-                    expected_identifier: raw_id.clone(),
-                    live_role: tpl.role.clone(),
-                    live_title: tpl.title.clone(),
-                    live_identifier: raw_id.clone(),
-                },
-            );
-            h
-        } else {
-            ctx.truncated = true;
-            String::new()
-        }
-    } else {
-        String::new()
-    };
-
-    let mut children = Vec::new();
-    if depth < ctx.bounds.max_depth {
-        for ch in &tpl.children {
-            if ctx.next_id >= ctx.bounds.max_nodes
-                || ctx.visited >= ctx.max_visited
-                || ctx.handles.len() >= ctx.max_handles_per_window
-            {
-                ctx.truncated = true;
-                break;
-            }
-            if let Some(child_node) = walk_mock(ch, depth + 1, ctx) {
-                children.push(child_node);
-            }
-        }
-    } else if !tpl.children.is_empty() {
-        ctx.truncated = true;
-    }
-
-    if depth > 1 && !is_match && children.is_empty() {
-        return None;
-    }
-
-    if !is_match && depth > 1 {
-        return Some(AxNode {
-            handle: String::new(),
-            role: tpl.role.clone(),
-            subrole: tpl.subrole.clone(),
-            actions: tpl.actions.clone(),
-            children,
-            ..AxNode::default()
-        });
-    }
-
-    let title = tpl
-        .title
-        .as_deref()
-        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
-    let value = tpl
-        .value
-        .as_deref()
-        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
-    let typed_value = tpl.typed_value.as_ref().map(|tv| match tv {
-        crate::ax::AxValue::Text(s) => {
-            crate::ax::AxValue::Text(sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes))
-        }
-        other => other.clone(),
-    });
-    let identifier = raw_id
-        .as_deref()
-        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
-    let placeholder = tpl
-        .placeholder
-        .as_deref()
-        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
-    let help = tpl
-        .help
-        .as_deref()
-        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
-    let url = tpl
-        .url
-        .as_deref()
-        .map(|s| sanitize_text(&tpl.role, s, ctx.bounds.max_text_bytes));
-
-    Some(AxNode {
-        handle,
-        role: tpl.role.clone(),
-        title,
-        value,
-        typed_value,
-        bounds: tpl.bounds,
-        subrole: tpl.subrole.clone(),
-        identifier,
-        enabled: tpl.enabled,
-        selected: tpl.selected,
-        placeholder,
-        help,
-        url,
-        focused: tpl.focused,
-        actions: tpl.actions.clone(),
-        children,
-    })
-}
-
-fn matches_tpl(role: &str, actions: &[String], filter: &AxFilter) -> bool {
-    let role_ok = filter.roles.is_empty() || filter.roles.iter().any(|r| r == role);
-    let interactive_ok = !filter.interactive_only || !actions.is_empty();
-    role_ok && interactive_ok
-}
+use crate::mock::ax_walk::{walk_mock, WalkCtx};
+use crate::mock::{MockOs, RecordedAxAction};
 
 impl MockOs {
     fn snapshot_impl(
@@ -189,8 +48,9 @@ impl MockOs {
             truncated: false,
         };
         let root = walk_mock(&tpl, 1, &mut ctx).unwrap_or_else(|| AxNode {
-            handle: format!("e{epoch}:n0"),
+            handle: ElementHandle::new(format!("e{epoch}:n0")),
             role: "AXWindow".to_string(),
+            canonical_role: AxRole::Window,
             ..AxNode::default()
         });
         let max_handles = g.config.max_handles;
@@ -229,7 +89,7 @@ impl BackgroundAx for MockOs {
         }
         Ok(g.windows
             .iter()
-            .filter(|w| pid_filter.is_none_or(|pid| w.id.pid == pid))
+            .filter(|w| pid_filter.is_none_or(|pid| w.id.pid() == pid))
             .cloned()
             .collect())
     }
@@ -238,7 +98,11 @@ impl BackgroundAx for MockOs {
         self.snapshot_impl(window, bounds, None)
     }
 
-    fn snapshot_subtree(&self, handle: &str, bounds: AxBounds) -> Result<AxSnapshot, OsError> {
+    fn snapshot_subtree(
+        &self,
+        handle: &ElementHandle,
+        bounds: AxBounds,
+    ) -> Result<AxSnapshot, OsError> {
         let mut g = self
             .state
             .lock()
@@ -250,7 +114,7 @@ impl BackgroundAx for MockOs {
             .handle_windows
             .iter()
             .rev()
-            .find_map(|(_, t)| t.get(handle))
+            .find_map(|(_, t)| t.get(handle.as_str()))
             .filter(|ent| ent.live_role == ent.expected_role)
             .map(|ent| (ent.window, ent.tpl.clone()))
             .ok_or(OsError::StaleHandle)?;
@@ -316,7 +180,7 @@ impl BackgroundAx for MockOs {
         self.snapshot_impl(window, bounds, active)
     }
 
-    fn perform(&self, handle: &str, action: AxAction) -> Result<(), OsError> {
+    fn perform(&self, handle: &ElementHandle, action: AxAction) -> Result<(), OsError> {
         let mut g = self
             .state
             .lock()
@@ -331,7 +195,7 @@ impl BackgroundAx for MockOs {
             .handle_windows
             .iter()
             .rev()
-            .find_map(|(_, t)| t.get(handle))
+            .find_map(|(_, t)| t.get(handle.as_str()))
             .ok_or(OsError::StaleHandle)?;
         if ent.live_role != ent.expected_role {
             return Err(OsError::StaleHandle);
@@ -344,10 +208,10 @@ impl BackgroundAx for MockOs {
         }
         let recorded = match action {
             AxAction::Press => RecordedAxAction::Press {
-                handle: handle.to_string(),
+                handle: handle.as_str().to_string(),
             },
             AxAction::SetValue(value) => RecordedAxAction::SetValue {
-                handle: handle.to_string(),
+                handle: handle.as_str().to_string(),
                 value,
             },
             AxAction::SetFloat(f) if !f.is_finite() => {
@@ -376,7 +240,7 @@ impl BackgroundAx for MockOs {
                 ));
             }
             other => RecordedAxAction::Other {
-                handle: handle.to_string(),
+                handle: handle.as_str().to_string(),
                 action: format!("{other:?}"),
             },
         };

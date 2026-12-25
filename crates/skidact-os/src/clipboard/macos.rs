@@ -2,8 +2,12 @@ use std::sync::Mutex;
 
 use cidre::{arc, ns, objc};
 
+use skidact_core::SharedBytes;
+
+use crate::clipboard::mime::{mime_to_uti, uti_to_mime};
 use crate::clipboard::{
-    Clipboard, ClipboardEntry, ClipboardSensitivity, ClipboardSnapshot, ClipboardWriteOptions,
+    Clipboard, ClipboardEntry, ClipboardRevision, ClipboardSensitivity, ClipboardSnapshot,
+    ClipboardWriteOptions,
 };
 use crate::error::OsError;
 
@@ -111,17 +115,24 @@ fn apply_sensitivity_markers(
     Ok(())
 }
 
+fn pb_rev(pb: &ns::Pasteboard) -> ClipboardRevision {
+    ClipboardRevision::from_raw(u64::try_from(pb.change_count()).unwrap_or(0))
+}
+
 fn read_stable_pb<T: Clone>(
     cb: &MacOsClipboard,
     mut f: impl FnMut(&mut ns::Pasteboard) -> Result<T, OsError>,
-) -> Result<(i64, T), OsError> {
+) -> Result<(ClipboardRevision, T), OsError> {
     cb.with_locked_pb(|pb| {
         for _ in 0..2 {
             let before = pb.change_count() as i64;
             let val = f(pb)?;
             let after = pb.change_count() as i64;
             if before == after {
-                return Ok((after, val));
+                return Ok((
+                    ClipboardRevision::from_raw(u64::try_from(after).unwrap_or(0)),
+                    val,
+                ));
             }
         }
         Err(OsError::ActionFailed(
@@ -131,20 +142,20 @@ fn read_stable_pb<T: Clone>(
 }
 
 impl Clipboard for MacOsClipboard {
-    fn change_count(&self) -> Result<i64, OsError> {
-        self.with_locked_pb(|pb| pb.change_count() as i64)
+    fn revision(&self) -> Result<ClipboardRevision, OsError> {
+        self.with_locked_pb(|pb| pb_rev(pb))
     }
 
-    fn available_utis(&self) -> Result<(i64, Vec<String>), OsError> {
+    fn available_formats(&self) -> Result<(ClipboardRevision, Vec<String>), OsError> {
         read_stable_pb(self, |pb| {
             Ok(pb
                 .types()
-                .map(|types| types.iter().map(|u| u.to_string()).collect())
+                .map(|types| types.iter().map(|u| uti_to_mime(&u.to_string())).collect())
                 .unwrap_or_default())
         })
     }
 
-    fn read_text_with_count(&self) -> Result<(i64, Option<String>), OsError> {
+    fn read_text_with_revision(&self) -> Result<(ClipboardRevision, Option<String>), OsError> {
         read_stable_pb(self, |pb| {
             let Some(s) = pb.string_for_type(ns::pasteboard_types::string()) else {
                 return Ok(None);
@@ -161,7 +172,11 @@ impl Clipboard for MacOsClipboard {
         })
     }
 
-    fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<i64, OsError> {
+    fn write_text(
+        &self,
+        text: &str,
+        options: ClipboardWriteOptions,
+    ) -> Result<ClipboardRevision, OsError> {
         if text.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
             return Err(OsError::InvalidInput(format!(
                 "clipboard text size {} exceeds max {}",
@@ -178,18 +193,21 @@ impl Clipboard for MacOsClipboard {
                 ));
             }
             apply_sensitivity_markers(pb, options.sensitivity)?;
-            Ok(pb.change_count() as i64)
+            Ok(pb_rev(pb))
         })?
     }
 
-    fn clear(&self) -> Result<i64, OsError> {
-        self.with_locked_pb(|pb| pb.clear_contents() as i64)
+    fn clear(&self) -> Result<ClipboardRevision, OsError> {
+        self.with_locked_pb(|pb| {
+            let _ = pb.clear_contents();
+            pb_rev(pb)
+        })
     }
 
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
         let cap = max_total_bytes.min(crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES);
         self.with_locked_pb(|pb| {
-            let change_count = pb.change_count() as i64;
+            let revision = pb_rev(pb);
             let mut entries = Vec::new();
             let multi_item = pb
                 .as_id_ref()
@@ -203,7 +221,7 @@ impl Clipboard for MacOsClipboard {
 
             let Some(types) = pb.types() else {
                 return ClipboardSnapshot {
-                    change_count,
+                    revision,
                     entries,
                     complete,
                 };
@@ -226,38 +244,42 @@ impl Clipboard for MacOsClipboard {
                 }
                 total_bytes = total_bytes.saturating_add(slice.len());
                 entries.push(ClipboardEntry {
-                    uti,
-                    data: slice.to_vec(),
+                    mime: uti_to_mime(&uti),
+                    data: SharedBytes::from(slice.to_vec()),
                 });
             }
 
             ClipboardSnapshot {
-                change_count,
+                revision,
                 entries,
                 complete,
             }
         })
     }
 
-    fn read_uti_with_count(&self, uti: &str) -> Result<(i64, Option<Vec<u8>>), OsError> {
-        if crate::clipboard::is_promise_uti(uti) {
-            let cc = self.change_count()?;
-            return Ok((cc, None));
+    fn read_format_with_revision(
+        &self,
+        mime: &str,
+    ) -> Result<(ClipboardRevision, Option<SharedBytes>), OsError> {
+        let uti = mime_to_uti(mime);
+        if crate::clipboard::is_promise_uti(&uti) {
+            let rev = self.revision()?;
+            return Ok((rev, None));
         }
         read_stable_pb(self, |pb| {
-            let ns_uti = ns::String::with_str(uti);
+            let ns_uti = ns::String::with_str(&uti);
             let Some(data) = pb.data_for_type(&ns_uti) else {
                 return Ok(None);
             };
             let slice = data.as_slice();
             if slice.len() > crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES {
                 return Err(OsError::InvalidInput(format!(
-                    "clipboard UTI {uti} size {} exceeds max {}",
+                    "clipboard format {mime} size {} exceeds max {}",
                     slice.len(),
                     crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES
                 )));
             }
-            Ok(Some(slice.to_vec()))
+            Ok(Some(SharedBytes::from(slice.to_vec())))
         })
     }
 
@@ -265,7 +287,7 @@ impl Clipboard for MacOsClipboard {
         &self,
         entries: &[ClipboardEntry],
         options: ClipboardWriteOptions,
-    ) -> Result<i64, OsError> {
+    ) -> Result<ClipboardRevision, OsError> {
         let total: usize = entries
             .iter()
             .try_fold(0usize, |acc, e| acc.checked_add(e.data.len()))
@@ -279,40 +301,42 @@ impl Clipboard for MacOsClipboard {
         self.with_locked_pb(|pb| {
             let _ = pb.clear_contents();
             for entry in entries {
-                let uti = ns::String::with_str(&entry.uti);
+                let uti_str = mime_to_uti(&entry.mime);
+                let uti = ns::String::with_str(&uti_str);
                 let data = ns::Data::with_bytes(&entry.data);
                 if !pb.set_data_for_type(Some(&data), &uti) {
                     return Err(OsError::ActionFailed(format!(
-                        "NSPasteboard write_entries failed for UTI {}",
-                        entry.uti
+                        "NSPasteboard write_entries failed for {}",
+                        entry.mime
                     )));
                 }
             }
             apply_sensitivity_markers(pb, options.sensitivity)?;
-            Ok(pb.change_count() as i64)
+            Ok(pb_rev(pb))
         })?
     }
 
-    fn restore_if_change_count(
+    fn restore_if_revision(
         &self,
         snapshot: &ClipboardSnapshot,
-        expected_change_count: i64,
+        expected_revision: ClipboardRevision,
     ) -> Result<bool, OsError> {
         if !snapshot.complete {
             return Ok(false);
         }
         self.with_locked_pb(|pb| {
-            if (pb.change_count() as i64) != expected_change_count {
+            if pb_rev(pb) != expected_revision {
                 return Ok(false);
             }
             let _ = pb.clear_contents();
             for entry in &snapshot.entries {
-                let uti = ns::String::with_str(&entry.uti);
+                let uti_str = mime_to_uti(&entry.mime);
+                let uti = ns::String::with_str(&uti_str);
                 let data = ns::Data::with_bytes(&entry.data);
                 if !pb.set_data_for_type(Some(&data), &uti) {
                     return Err(OsError::ActionFailed(format!(
-                        "NSPasteboard restore failed for UTI {}",
-                        entry.uti
+                        "NSPasteboard restore failed for {}",
+                        entry.mime
                     )));
                 }
             }

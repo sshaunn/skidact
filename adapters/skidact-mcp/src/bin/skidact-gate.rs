@@ -93,7 +93,7 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let rev = Arc::new(RevocationSet::with_wal(
         PathBuf::from(&wal_dir).join("revocations.wal"),
     )?);
-    let verifier = Arc::new(ApprovalVerifier::new(vec![approver.0], Arc::clone(&rev)));
+    let verifier = Arc::new(ApprovalVerifier::new(vec![approver], Arc::clone(&rev)));
     let on_pending: OnPendingCb = Arc::new(|approval_id, tool| {
         let line = json!({
             "event": "pending_approval",
@@ -120,7 +120,7 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     loop {
         match node.accept_peer().await {
-            Ok(mut sess) => {
+            Ok(sess) => {
                 let h = Arc::clone(&host);
                 tokio::spawn(async move {
                     serve_mcp_session(&sess, h);
@@ -128,7 +128,7 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     sess.shutdown().await;
                 });
             }
-            Err(skidact_net::NetError::Closed) => break Ok(()),
+            Err(ref e) if e.kind() == skidact_net::NetErrorKind::Closed => break Ok(()),
             Err(_) => {}
         }
     }
@@ -137,7 +137,7 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let inv_path = arg_val(args, "--invite-file").ok_or("missing --invite-file")?;
     let inv_raw = read_secret_file(Path::new(&inv_path))?;
-    let inv = Invite::decode(inv_raw.trim())?;
+    let inv = Invite::decode(inv_raw.expose_str().trim())?;
     let kp = load_or_create_key(&arg_val(args, "--key").ok_or("missing --key")?)?;
 
     let (_node, link) = dial_invite_link(&kp, &inv).await?;
@@ -187,7 +187,7 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
 async fn cmd_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let inv_path = arg_val(args, "--invite-file").ok_or("missing --invite-file")?;
     let inv_raw = read_secret_file(Path::new(&inv_path))?;
-    let inv = Invite::decode(inv_raw.trim())?;
+    let inv = Invite::decode(inv_raw.expose_str().trim())?;
     let kp = load_or_create_key(&arg_val(args, "--key").ok_or("missing --key")?)?;
 
     let (_node, link) = dial_invite_link(&kp, &inv).await?;

@@ -6,20 +6,23 @@ mod macos_actions;
 mod macos_walk;
 #[cfg(target_os = "macos")]
 mod macos_win;
+mod role;
 mod sanitize;
-
-use serde::{Deserialize, Serialize};
 
 use crate::error::OsError;
 
+#[cfg(not(target_os = "macos"))]
+pub use crate::stub::StubAx as NativeAx;
 #[cfg(target_os = "macos")]
 pub use macos::NativeAx;
+pub use role::{AxRole, ElementHandle};
 pub use sanitize::sanitize_text;
 
 pub const MAX_HANDLES: usize = 512;
 pub const MAX_HANDLES_PER_WINDOW: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AxConfig {
     pub max_handles: usize,
     pub max_handles_per_window: usize,
@@ -45,13 +48,32 @@ impl AxConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowId {
-    pub pid: i32,
-    pub os_window_id: u64,
+    pid: i32,
+    os_window_id: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+impl WindowId {
+    #[must_use]
+    pub const fn new(pid: i32, os_window_id: u64) -> Self {
+        Self { pid, os_window_id }
+    }
+
+    #[must_use]
+    pub const fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    #[must_use]
+    pub const fn os_window_id(&self) -> u64 {
+        self.os_window_id
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowBounds {
     pub x: i32,
     pub y: i32,
@@ -59,7 +81,8 @@ pub struct WindowBounds {
     pub height: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowInfo {
     pub id: WindowId,
     pub title: String,
@@ -67,7 +90,8 @@ pub struct WindowInfo {
     pub bounds: WindowBounds,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AxBounds {
     pub max_depth: usize,
     pub max_nodes: usize,
@@ -100,7 +124,8 @@ impl AxBounds {
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AxValue {
     Text(String),
     Bool(bool),
@@ -108,49 +133,90 @@ pub enum AxValue {
     Float(f64),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AxFilter {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub roles: Vec<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub interactive_only: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AxNode {
-    pub handle: String,
+    pub handle: ElementHandle,
     pub role: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub canonical_role: AxRole,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub value: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub typed_value: Option<AxValue>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub bounds: Option<WindowBounds>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub subrole: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub identifier: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub selected: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub placeholder: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub help: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub focused: Option<bool>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Vec::is_empty", default)
+    )]
     pub actions: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Vec::is_empty", default)
+    )]
     pub children: Vec<AxNode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AxSnapshot {
     pub window: WindowId,
     pub epoch: u64,
@@ -159,7 +225,8 @@ pub struct AxSnapshot {
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AxAction {
     Press,
     SetValue(String),
@@ -182,13 +249,17 @@ pub trait BackgroundAx: Send + Sync {
     fn is_trusted(&self) -> bool;
     fn list_windows(&self, pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError>;
     fn snapshot(&self, window: WindowId, bounds: AxBounds) -> Result<AxSnapshot, OsError>;
-    fn snapshot_subtree(&self, handle: &str, bounds: AxBounds) -> Result<AxSnapshot, OsError>;
+    fn snapshot_subtree(
+        &self,
+        handle: &ElementHandle,
+        bounds: AxBounds,
+    ) -> Result<AxSnapshot, OsError>;
     fn snapshot_filtered(
         &self,
         window: WindowId,
         bounds: AxBounds,
         filter: &AxFilter,
     ) -> Result<AxSnapshot, OsError>;
-    fn perform(&self, handle: &str, action: AxAction) -> Result<(), OsError>;
+    fn perform(&self, handle: &ElementHandle, action: AxAction) -> Result<(), OsError>;
     fn focused_app_pid(&self) -> Result<Option<i32>, OsError>;
 }

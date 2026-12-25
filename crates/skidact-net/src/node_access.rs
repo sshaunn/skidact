@@ -1,18 +1,46 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::Connection;
+use iroh::{EndpointAddr, TransportAddr};
 use skidact_core::auth::{NodeId, RevocationSet};
 use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::error_codes::{CAPACITY_EXCEEDED, EXPIRED, REPLACED, REVOKED};
 use crate::{NetConfig, NetError, PeerSession};
 
+fn is_poisoned_ip(ip: IpAddr) -> bool {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            (a == 198 && (b == 18 || b == 19)) || (a == 169 && b == 254)
+        }
+        IpAddr::V6(v6) => {
+            (v6.segments().first().copied().unwrap_or(0) & 0xffc0) == 0xfe80
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_poisoned_ip(IpAddr::V4(v4)))
+        }
+    }
+}
+
+/// Strips local VPN/TUN (`198.18.0.0/15`), link-local (`169.254.0.0/16`), unspecified, multicast, and port-0 addresses from `addr`.
+pub(crate) fn sanitize_addr(addr: EndpointAddr) -> EndpointAddr {
+    let clean = addr.addrs.into_iter().filter(
+        |ta| !matches!(ta, TransportAddr::Ip(sa) if sa.port() == 0 || is_poisoned_ip(sa.ip())),
+    );
+    EndpointAddr::new(addr.id).with_addrs(clean)
+}
+
 #[derive(Debug, Clone)]
 struct AccessState {
     allow_peers: Vec<NodeId>,
-    issuers: Vec<[u8; 32]>,
+    issuers: Vec<NodeId>,
     active_conns: HashMap<NodeId, Vec<(u64, Connection)>>,
 }
 
@@ -27,7 +55,7 @@ impl AccessPolicy {
     pub(crate) fn from_config(cfg: &NetConfig) -> Self {
         Self {
             inner: Arc::new(Mutex::new(AccessState {
-                allow_peers: cfg.allow_peers.clone(),
+                allow_peers: cfg.allow_peers().to_vec(),
                 issuers: cfg.effective_issuers(),
                 active_conns: HashMap::new(),
             })),
@@ -41,7 +69,7 @@ impl AccessPolicy {
             .is_ok_and(|g| g.allow_peers.contains(peer_id))
     }
 
-    pub(crate) fn issuers(&self) -> Vec<[u8; 32]> {
+    pub(crate) fn issuers(&self) -> Vec<NodeId> {
         self.inner
             .lock()
             .map_or_else(|_| Vec::new(), |g| g.issuers.clone())
@@ -118,7 +146,7 @@ impl AccessPolicy {
         }
     }
 
-    pub(crate) fn add_issuer(&self, issuer: [u8; 32]) {
+    pub(crate) fn add_issuer(&self, issuer: NodeId) {
         if let Ok(mut g) = self.inner.lock() {
             if !g.issuers.contains(&issuer) {
                 g.issuers.push(issuer);
@@ -126,7 +154,7 @@ impl AccessPolicy {
         }
     }
 
-    pub(crate) fn remove_issuer(&self, issuer: &[u8; 32]) {
+    pub(crate) fn remove_issuer(&self, issuer: &NodeId) {
         if let Ok(mut g) = self.inner.lock() {
             g.issuers.retain(|id| id != issuer);
         }
@@ -185,11 +213,13 @@ pub(crate) fn acquire_peer_guards(
     // Acquire semaphore permit first so any failure cannot leak or deadlock peer_counts.
     let permit = Arc::clone(peer_sem)
         .try_acquire_owned()
-        .map_err(|_| NetError::CapacityExceeded)?;
-    let mut g = peer_counts.lock().map_err(|_| NetError::CapacityExceeded)?;
+        .map_err(|_| NetError::capacity_exceeded())?;
+    let mut g = peer_counts
+        .lock()
+        .map_err(|_| NetError::capacity_exceeded())?;
     let cur = g.get(&peer_id).copied().unwrap_or(0);
     if cur >= max_per_peer.max(1) {
-        return Err(NetError::CapacityExceeded);
+        return Err(NetError::capacity_exceeded());
     }
     g.insert(peer_id, cur + 1);
     drop(g);
@@ -218,7 +248,7 @@ pub(crate) async fn accept_replacing_oldest(
     ctx: AcceptorCtx,
     peer_id: NodeId,
     conn: Connection,
-    issuers: &[[u8; 32]],
+    issuers: &[NodeId],
 ) {
     // SECURITY: authenticate incoming peer BEFORE evicting any existing session.
     let vt = match crate::handshake::host_handshake(
@@ -226,7 +256,7 @@ pub(crate) async fn accept_replacing_oldest(
         issuers,
         peer_id,
         &ctx.revocations,
-        ctx.cfg.io_timeout,
+        ctx.cfg.io_timeout(),
     )
     .await
     {
@@ -239,11 +269,11 @@ pub(crate) async fn accept_replacing_oldest(
     };
     if !ctx.access.is_peer_allowed(&peer_id) {
         conn.close(REVOKED.into(), b"revoked");
-        let _ = ctx.accept_tx.try_send(Err(NetError::UnauthorizedPeer));
+        let _ = ctx.accept_tx.try_send(Err(NetError::unauthorized_peer()));
         return;
     }
     let evicted = ctx.access.evict_oldest_conn(&peer_id);
-    let wait_cap = ctx.cfg.io_timeout.min(std::time::Duration::from_secs(2));
+    let wait_cap = ctx.cfg.io_timeout().min(std::time::Duration::from_secs(2));
     let deadline = tokio::time::Instant::now() + wait_cap;
     loop {
         let notified = ctx.slot_freed.notified();
@@ -253,12 +283,12 @@ pub(crate) async fn accept_replacing_oldest(
             &ctx.peer_sem,
             &ctx.peer_counts,
             Some(Arc::clone(&ctx.slot_freed)),
-            ctx.cfg.max_per_peer,
+            ctx.cfg.max_per_peer(),
             peer_id,
         ) {
             if !slot.try_attach_conn_if_allowed(&ctx.access, conn.clone()) {
                 conn.close(REVOKED.into(), b"revoked");
-                let _ = ctx.accept_tx.try_send(Err(NetError::UnauthorizedPeer));
+                let _ = ctx.accept_tx.try_send(Err(NetError::unauthorized_peer()));
                 return;
             }
             let sess = PeerSession::start_host_verified(
@@ -275,12 +305,12 @@ pub(crate) async fn accept_replacing_oldest(
         }
         if !evicted || tokio::time::Instant::now() >= deadline {
             conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            let _ = ctx.accept_tx.try_send(Err(NetError::CapacityExceeded));
+            let _ = ctx.accept_tx.try_send(Err(NetError::capacity_exceeded()));
             return;
         }
         if tokio::time::timeout_at(deadline, notified).await.is_err() {
             conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            let _ = ctx.accept_tx.try_send(Err(NetError::CapacityExceeded));
+            let _ = ctx.accept_tx.try_send(Err(NetError::capacity_exceeded()));
             return;
         }
     }

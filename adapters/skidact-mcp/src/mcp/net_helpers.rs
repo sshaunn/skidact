@@ -4,6 +4,7 @@ use std::time::Duration;
 use crate::mcp::host::McpHost;
 use crate::mcp::wire::{McpRpcReq, McpRpcRes};
 use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet};
+use skidact_core::SharedBytes;
 use skidact_net::{Invite, NetConfig, NetError, NetNode, PeerLink, PeerSession, TransportMode};
 
 /// Serves `"mcp"` and `"skidact.approval"` RPCs on an authenticated `PeerSession`.
@@ -11,11 +12,12 @@ pub fn serve_mcp_session(session: &PeerSession, host: Arc<McpHost>) {
     session.serve(move |origin, svc, body| {
         let h = Arc::clone(&host);
         async move {
-            match svc.as_str() {
+            let res = match svc.as_str() {
                 "mcp" => h.handle_mcp_rpc(origin, &body).await,
                 "skidact.approval" => h.handle_approval_rpc(origin, &body).await,
                 _ => Err("unknown service".into()),
-            }
+            };
+            res.map(SharedBytes::from)
         }
     });
 }
@@ -35,7 +37,7 @@ pub async fn bind_host_node(
             .with_relay_urls(relay_urls.clone())
             .with_transport_mode(TransportMode::DirectAndRelay)
             .with_allow_peers(allow_peers)
-            .with_ticket_issuer(kp.id().0)
+            .with_ticket_issuer(kp.id())
             .with_max_per_peer(max_per_peer),
     )
     .await?;
@@ -60,7 +62,7 @@ pub async fn dial_invite_link(
                 .with_relay_urls(relay_urls)
                 .with_transport_mode(TransportMode::DirectAndRelay)
                 .with_allow_peers(vec![peer_id])
-                .with_ticket_issuer(peer_id.0),
+                .with_ticket_issuer(peer_id),
         )
         .await?,
     );

@@ -1,5 +1,8 @@
 use iroh::endpoint::{RecvStream, SendStream, WriteError};
 use skidact_core::auth::{validate_topic_name, MAX_TOPIC_LEN};
+use skidact_core::SharedBytes;
+
+use crate::bytes_bridge::to_bytes;
 
 pub(crate) const UNI_WIRE_VERSION: u8 = 1;
 const READ_CHUNK_BYTES: usize = 32 * 1024;
@@ -39,7 +42,7 @@ pub(crate) async fn write_uni_frame(
     send: &mut SendStream,
     topic: &str,
     seq: u64,
-    payload: &[u8],
+    payload: SharedBytes,
 ) -> Result<(), UniWriteError> {
     let topic_b = topic.as_bytes();
     let topic_len =
@@ -56,7 +59,9 @@ pub(crate) async fn write_uni_frame(
 
     send.write_all(&hdr).await.map_err(map_write_err)?;
     if !payload.is_empty() {
-        send.write_all(payload).await.map_err(map_write_err)?;
+        send.write_chunk(to_bytes(payload))
+            .await
+            .map_err(map_write_err)?;
     }
     send.finish().map_err(|_| UniWriteError::Closed)?;
     Ok(())
@@ -111,11 +116,11 @@ pub(crate) async fn read_uni_header(
 pub(crate) async fn read_uni_payload(
     recv: &mut RecvStream,
     payload_len: usize,
-) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(payload_len.min(INITIAL_PAYLOAD_CAP));
+) -> Result<SharedBytes, String> {
     if payload_len == 0 {
-        return Ok(out);
+        return Ok(SharedBytes::from_static(b""));
     }
+    let mut out = Vec::with_capacity(payload_len.min(INITIAL_PAYLOAD_CAP));
     let mut chunk = vec![0u8; payload_len.min(READ_CHUNK_BYTES)];
     let mut remaining = payload_len;
     while remaining > 0 {
@@ -127,5 +132,5 @@ pub(crate) async fn read_uni_payload(
         out.extend_from_slice(slice);
         remaining -= want;
     }
-    Ok(out)
+    Ok(SharedBytes::from(out))
 }

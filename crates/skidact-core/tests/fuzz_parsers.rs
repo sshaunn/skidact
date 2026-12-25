@@ -38,7 +38,7 @@ fn fuzz_unverified_ticket_decode_and_verify() {
 
     let valid_raw = UnverifiedTicket::issue(
         &issuer,
-        peer.id().0,
+        peer.id(),
         random_ticket_id().unwrap(),
         1_700_000_000,
         1_700_000_600,
@@ -67,14 +67,7 @@ fn fuzz_unverified_ticket_decode_and_verify() {
         }
 
         if let Ok(unverified) = UnverifiedTicket::decode(&buf) {
-            let _ = unverified.verify(
-                &issuer.id().0,
-                &peer.id().0,
-                1_700_000_000,
-                true,
-                &rev,
-                false,
-            );
+            let _ = unverified.verify(&issuer.id(), &peer.id(), 1_700_000_000, true, &rev, false);
         }
     }
 

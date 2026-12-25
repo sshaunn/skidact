@@ -1,17 +1,17 @@
-use serde::{Deserialize, Serialize};
-
 /// Explicit opt-in token acknowledging that foreground input steals OS focus.
 #[derive(Debug)]
 pub struct ForegroundFocusConsent(());
 
 impl ForegroundFocusConsent {
+    #[must_use]
     pub fn acknowledge_focus_steal() -> Self {
         Self(())
     }
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum KeyCode {
     A,
     B,
@@ -99,7 +99,8 @@ pub enum KeyCode {
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MouseButton {
     Left,
     Right,
@@ -110,9 +111,44 @@ pub enum MouseButton {
 }
 
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ScrollUnit {
     #[default]
     Pixel,
     Line,
+}
+
+/// Cross-platform unified foreground input event.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum InputEvent {
+    KeyDown(KeyCode),
+    KeyUp(KeyCode),
+    MouseMove {
+        x: f64,
+        y: f64,
+    },
+    MouseMoveRelative {
+        dx: i32,
+        dy: i32,
+    },
+    MouseDown {
+        button: MouseButton,
+        x: f64,
+        y: f64,
+        click_count: u32,
+    },
+    MouseUp {
+        button: MouseButton,
+        x: f64,
+        y: f64,
+    },
+    Scroll {
+        dx: i32,
+        dy: i32,
+        unit: ScrollUnit,
+    },
+    TypeText(String),
 }

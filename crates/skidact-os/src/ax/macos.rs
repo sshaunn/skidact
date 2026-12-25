@@ -11,7 +11,8 @@ use crate::ax::macos_actions::handle_perform;
 use crate::ax::macos_walk::{handle_snapshot, handle_snapshot_subtree, WorkerState};
 use crate::ax::macos_win::cg_list_windows;
 use crate::ax::{
-    AxAction, AxBounds, AxConfig, AxFilter, AxSnapshot, BackgroundAx, WindowId, WindowInfo,
+    AxAction, AxBounds, AxConfig, AxFilter, AxSnapshot, BackgroundAx, ElementHandle, WindowId,
+    WindowInfo,
 };
 use crate::error::OsError;
 
@@ -151,8 +152,12 @@ impl BackgroundAx for NativeAx {
         })
     }
 
-    fn snapshot_subtree(&self, handle: &str, bounds: AxBounds) -> Result<AxSnapshot, OsError> {
-        let handle = handle.to_string();
+    fn snapshot_subtree(
+        &self,
+        handle: &ElementHandle,
+        bounds: AxBounds,
+    ) -> Result<AxSnapshot, OsError> {
+        let handle = handle.as_str().to_string();
         self.call(|reply| AxCmd::SnapshotSubtree {
             handle,
             bounds,
@@ -175,8 +180,8 @@ impl BackgroundAx for NativeAx {
         })
     }
 
-    fn perform(&self, handle: &str, action: AxAction) -> Result<(), OsError> {
-        let handle = handle.to_string();
+    fn perform(&self, handle: &ElementHandle, action: AxAction) -> Result<(), OsError> {
+        let handle = handle.as_str().to_string();
         self.call(|reply| AxCmd::Perform {
             handle,
             action,

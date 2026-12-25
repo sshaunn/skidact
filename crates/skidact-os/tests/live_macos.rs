@@ -255,7 +255,7 @@ app.run()
             .expect("list_windows(Some(fpid))");
         let target_win = windows
             .iter()
-            .find(|w| w.id.os_window_id == win_num)
+            .find(|w| w.id.os_window_id() == win_num)
             .expect("PassiveWindow in list_windows");
 
         let snap = ax
@@ -310,13 +310,7 @@ app.run()
             Err(OsError::StaleHandle)
         );
         assert_eq!(
-            ax.snapshot(
-                WindowId {
-                    pid: fpid,
-                    os_window_id: u64::MAX
-                },
-                AxBounds::default()
-            ),
+            ax.snapshot(WindowId::new(fpid, u64::MAX), AxBounds::default()),
             Err(OsError::WindowNotFound)
         );
 
@@ -865,7 +859,7 @@ mod clipboard_e2e {
         );
 
         let snap = cb.snapshot(64 * 1024).expect("snapshot");
-        assert_eq!(snap.change_count, c1);
+        assert_eq!(snap.revision, c1);
         assert!(snap.complete);
         assert!(!snap.entries.is_empty());
 
@@ -899,24 +893,24 @@ mod clipboard_e2e {
         assert!(snap_concealed
             .entries
             .iter()
-            .any(|e| e.uti == "org.nspasteboard.ConcealedType"));
+            .any(|e| e.mime == "application/x-apple-uti.org.nspasteboard.ConcealedType"));
         assert!(snap_concealed
             .entries
             .iter()
-            .any(|e| e.uti == "org.nspasteboard.TransientType"));
+            .any(|e| e.mime == "application/x-apple-uti.org.nspasteboard.TransientType"));
 
         let _ = cb.clear().expect("clear");
         assert_eq!(cb.read_text().expect("read after clear"), None);
 
         let _ = cb
             .write_entries(&[skidact_os::clipboard::ClipboardEntry {
-                uti: "public.utf8-plain-text".into(),
-                data: b"m4-uti-entry".to_vec(),
+                mime: "text/plain".into(),
+                data: b"m4-uti-entry".to_vec().into(),
             }])
             .expect("write_entries");
         assert_eq!(
-            cb.read_uti("public.utf8-plain-text").expect("read_uti"),
-            Some(b"m4-uti-entry".to_vec())
+            cb.read_format("text/plain").expect("read_uti"),
+            Some(skidact_core::SharedBytes::from_static(b"m4-uti-entry"))
         );
         let incomplete = cb.snapshot(2).expect("truncated snapshot");
         assert!(!incomplete.complete);
@@ -929,12 +923,12 @@ mod clipboard_e2e {
             .write_text("orig-live", ClipboardWriteOptions::default())
             .expect("write orig-live");
         let snap_orig = cb.snapshot(64 * 1024).expect("snap orig");
-        assert_eq!(snap_orig.change_count, c_orig);
+        assert_eq!(snap_orig.revision, c_orig);
         let c_temp = cb
             .write_text("temp-live", ClipboardWriteOptions::default())
             .expect("write temp-live");
         assert!(cb
-            .restore_if_change_count(&snap_orig, c_temp)
+            .restore_if_revision(&snap_orig, c_temp)
             .expect("restore_if_change_count succeeds"));
         assert_eq!(
             cb.read_text().expect("restored").as_deref(),
@@ -945,25 +939,30 @@ mod clipboard_e2e {
         let c_m5 = cb
             .write_entries_with_options(
                 &[skidact_os::clipboard::ClipboardEntry {
-                    uti: "public.utf8-plain-text".into(),
-                    data: b"m5-live-secret".to_vec(),
+                    mime: "text/plain".into(),
+                    data: b"m5-live-secret".to_vec().into(),
                 }],
                 ClipboardWriteOptions {
                     sensitivity: ClipboardSensitivity::Concealed,
                 },
             )
             .expect("write_entries_with_options");
-        let (cc_utis, utis) = cb.available_utis().expect("available_utis");
+        let (cc_utis, utis) = cb.available_formats().expect("available_utis");
         assert_eq!(cc_utis, c_m5);
-        assert!(utis.iter().any(|u| u == "org.nspasteboard.ConcealedType"));
-        let (cc_txt, txt) = cb.read_text_with_count().expect("read_text_with_count");
+        assert!(utis
+            .iter()
+            .any(|u| u == "application/x-apple-uti.org.nspasteboard.ConcealedType"));
+        let (cc_txt, txt) = cb.read_text_with_revision().expect("read_text_with_count");
         assert_eq!(cc_txt, c_m5);
         assert_eq!(txt.as_deref(), Some("m5-live-secret"));
         let (cc_uti, raw) = cb
-            .read_uti_with_count("public.utf8-plain-text")
+            .read_format_with_revision("text/plain")
             .expect("read_uti_with_count");
         assert_eq!(cc_uti, c_m5);
-        assert_eq!(raw, Some(b"m5-live-secret".to_vec()));
+        assert_eq!(
+            raw,
+            Some(skidact_core::SharedBytes::from_static(b"m5-live-secret"))
+        );
     }
 }
 

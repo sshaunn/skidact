@@ -98,10 +98,7 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
     })?;
 
     let mock = MockOs::new();
-    let wid = WindowId {
-        pid: 42,
-        os_window_id: 100,
-    };
+    let wid = WindowId::new(42, 100);
     mock.add_window(
         WindowInfo {
             id: wid,
@@ -115,13 +112,13 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
             },
         },
         AxNode {
-            handle: String::new(),
+            handle: String::new().into(),
             role: "AXWindow".to_string(),
             title: Some("BenchWin".to_string()),
             value: None,
             actions: Vec::new(),
             children: vec![AxNode {
-                handle: String::new(),
+                handle: String::new().into(),
                 role: "AXButton".to_string(),
                 title: Some("OK".to_string()),
                 value: None,
@@ -167,7 +164,7 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
     bench_loop(out, "mock_capture_1080p", 50, 500, |_| {
         let frame = cap
             .capture(
-                CaptureTarget::Display(DisplayId(1)),
+                CaptureTarget::Display(DisplayId::from_raw(1)),
                 CaptureOptions::default(),
             )
             .map_err(|e| format!("mock capture: {e}"))?;
@@ -292,7 +289,7 @@ app.delegate = delegate
 app.run()
 "#;
 
-    fn find_handle(node: &AxNode, role: &str) -> Option<String> {
+    fn find_handle(node: &AxNode, role: &str) -> Option<skidact_os::ax::ElementHandle> {
         if node.role == role {
             return Some(node.handle.clone());
         }
@@ -487,10 +484,7 @@ app.run()
                 .ok_or_else(|| "missing win".to_string())?
                 .parse()
                 .map_err(|e| format!("bad win: {e}"))?;
-            let wid = WindowId {
-                pid,
-                os_window_id: win_num,
-            };
+            let wid = WindowId::new(pid, win_num);
 
             let ax = NativeAx::new().map_err(|e| format!("NativeAx::new: {e}"))?;
             let pid_before = ax

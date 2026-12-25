@@ -81,7 +81,7 @@ impl McpHost {
         origin: NodeId,
         body: &[u8],
     ) -> Result<Vec<u8>, String> {
-        if !self.verifier.is_approver(&origin.0) {
+        if !self.verifier.is_approver(&origin) {
             let res = ApprovalRpcRes::Err {
                 message: "AuthDenied: origin is not a registered approver_pk".into(),
             };
@@ -161,7 +161,12 @@ impl McpHost {
                     .verifier
                     .dry_run_verify(&raw, &p.peer_id, &topic, now_s)
                 {
-                    Ok((pk, _)) => match self.pending.set_approved(approval_id, raw, pk, now_s) {
+                    Ok(approved) => match self.pending.set_approved(
+                        approval_id,
+                        raw,
+                        approved.approver_id(),
+                        now_s,
+                    ) {
                         Ok(()) => ApprovalRpcRes::DecisionAccepted,
                         Err(e) => ApprovalRpcRes::Err {
                             message: e.to_string(),
@@ -259,19 +264,21 @@ impl McpHost {
             Ok(s) => s,
             Err(message) => return McpRpcRes::Err { message },
         };
-        let (item, ticket_bytes, approver_pk) =
-            match self.pending.try_begin_execute(approval_id, &origin, now_s) {
-                Ok(v) => v,
-                Err(e) => {
-                    return McpRpcRes::Err {
-                        message: e.to_string(),
-                    }
+        let lease = match self.pending.try_begin_execute(approval_id, &origin, now_s) {
+            Ok(v) => v,
+            Err(e) => {
+                return McpRpcRes::Err {
+                    message: e.to_string(),
                 }
-            };
+            }
+        };
+        let item = lease.approval().clone();
+        let ticket_bytes = lease.ticket_bytes().to_vec();
+        let approver_id = lease.approver_id();
         let mut exec_guard = ExecutingGuard {
             pending: &self.pending,
             approval_id: approval_id.to_string(),
-            rollback: Some((ticket_bytes.clone(), approver_pk)),
+            rollback: Some((ticket_bytes.clone(), approver_id)),
             burned: false,
             disarmed: false,
         };
@@ -333,7 +340,7 @@ impl McpHost {
 struct ExecutingGuard<'a> {
     pending: &'a PendingApprovalStore<McpApprovalMeta>,
     approval_id: String,
-    rollback: Option<(Vec<u8>, [u8; 32])>,
+    rollback: Option<(Vec<u8>, NodeId)>,
     burned: bool,
     disarmed: bool,
 }

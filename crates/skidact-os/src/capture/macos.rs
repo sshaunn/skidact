@@ -75,10 +75,12 @@ fn build_filter(
     match target {
         CaptureTarget::Display(did) => {
             let displays = content.displays();
+            let raw_did = u32::try_from(did.as_raw())
+                .map_err(|_| OsError::InvalidInput(format!("display {did} not found")))?;
             let display = displays
                 .iter()
-                .find(|d| d.display_id().0 == did.0)
-                .ok_or_else(|| OsError::InvalidInput(format!("display {} not found", did.0)))?;
+                .find(|d| d.display_id().0 == raw_did)
+                .ok_or_else(|| OsError::InvalidInput(format!("display {did} not found")))?;
             let frame = display.frame();
             let filter =
                 sc::ContentFilter::with_display_excluding_windows(display, &ns::Array::new());
@@ -269,7 +271,7 @@ fn rasterize_cg_image(
         color_space: opts.color_space,
         content_rect_points: Some(content_rect),
         scale_factor_milli,
-        data,
+        data: skidact_core::SharedBytes::from(data),
     })
 }
 
@@ -294,7 +296,8 @@ impl ScreenCapture for NativeScreenCapture {
 
         let empty_windows = ns::Array::new();
         for d in displays.iter() {
-            let id = DisplayId(d.display_id().0);
+            let raw_id = d.display_id().0;
+            let id = DisplayId::from_raw(u64::from(raw_id));
             let frame = d.frame();
             let filter = sc::ContentFilter::with_display_excluding_windows(d, &empty_windows);
             let info = sc::ShareableContent::info_for_filter(&filter);
@@ -305,7 +308,7 @@ impl ScreenCapture for NativeScreenCapture {
             let width_px = (rect.size.width.max(0.0) * scale).round().max(0.0) as u32;
             let height_px = (rect.size.height.max(0.0) * scale).round().max(0.0) as u32;
             let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
-            let refresh_hz = core_graphics::display::CGDisplay::new(id.0)
+            let refresh_hz = core_graphics::display::CGDisplay::new(raw_id)
                 .display_mode()
                 .map(|m| m.refresh_rate().round() as u32)
                 .filter(|&hz| hz > 0);
@@ -321,7 +324,7 @@ impl ScreenCapture for NativeScreenCapture {
                 height_px,
                 scale_factor_milli,
                 refresh_hz,
-                is_primary: id.0 == main_id,
+                is_primary: raw_id == main_id,
             });
         }
         Ok(out)
