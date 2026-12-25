@@ -103,7 +103,13 @@ pub(crate) async fn host_handshake(
             send_ack_and_wait(s0, ACK_REJECTED).await;
             return Err(NetError::Transport(e.to_string()));
         }
-        let now_s = crate::codec::now_unix_s();
+        let now_s = match crate::codec::now_unix_s() {
+            Ok(s) => s,
+            Err(e) => {
+                send_ack_and_wait(s0, ACK_REJECTED).await;
+                return Err(NetError::Auth(e));
+            }
+        };
         let uv = match UnverifiedTicket::decode(&buf) {
             Ok(uv) => uv,
             Err(e) => {

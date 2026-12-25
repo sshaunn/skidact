@@ -347,12 +347,45 @@ fn invariant_5_clippy_disallowed_methods() {
         "std::io::Read::read_to_string",
         "std::io::Read::read_to_end",
         "std::io::stdin",
+        "iroh::endpoint::Builder::proxy_from_env",
+        "std::env::set_var",
+        "std::env::remove_var",
     ];
     for method in required {
         assert!(
             clippy_toml.contains(method),
             "clippy.toml missing disallowed method `{method}`"
         );
+    }
+}
+
+#[test]
+fn invariant_8_zero_env_var_reads_in_crate_src() {
+    let Ok(root) = workspace_root() else {
+        panic!("workspace_root failed");
+    };
+    let Ok(files) = all_crate_src_files(&root) else {
+        panic!("failed to list crate src files");
+    };
+    let forbidden = [
+        "std::env::var",
+        "std::env::vars",
+        "env::var(",
+        "env::var_os(",
+        "env::vars(",
+        ".proxy_from_env(",
+    ];
+    for path in files {
+        let Ok(content) = read_text(&path) else {
+            panic!("failed to read {}", path.display());
+        };
+        for needle in forbidden {
+            assert!(
+                !content.contains(needle),
+                "ambient authority `{needle}` found in {}",
+                path.display()
+            );
+        }
     }
 }
 

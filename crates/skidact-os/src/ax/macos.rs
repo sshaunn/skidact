@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{mpsc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -45,7 +46,8 @@ enum AxCmd {
 
 pub struct NativeAx {
     tx: Mutex<Option<mpsc::SyncSender<AxCmd>>>,
-    worker: Option<JoinHandle<()>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for NativeAx {
@@ -62,14 +64,30 @@ impl NativeAx {
     pub fn with_config(cfg: AxConfig) -> Result<Self, OsError> {
         let cfg = cfg.clamp();
         let (tx, rx) = mpsc::sync_channel::<AxCmd>(WORKER_QUEUE_CAP);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let worker = std::thread::Builder::new()
             .name("skidact-ax-worker".to_string())
-            .spawn(move || worker_loop(rx, cfg))
+            .spawn(move || worker_loop(rx, cfg, worker_cancel))
             .map_err(|e| OsError::ActionFailed(format!("spawn ax worker: {e}")))?;
         Ok(Self {
             tx: Mutex::new(Some(tx)),
-            worker: Some(worker),
+            worker: Mutex::new(Some(worker)),
+            cancel,
         })
+    }
+
+    /// Signals any in-flight AX walk to abort and joins the worker thread.
+    pub fn shutdown(&self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Ok(mut guard) = self.tx.lock() {
+            guard.take();
+        }
+        if let Ok(mut w) = self.worker.lock() {
+            if let Some(handle) = w.take() {
+                let _ = handle.join();
+            }
+        }
     }
 
     fn call<T>(
@@ -108,11 +126,9 @@ impl NativeAx {
 
 impl Drop for NativeAx {
     fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
         if let Ok(mut guard) = self.tx.lock() {
             guard.take();
-        }
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
         }
     }
 }
@@ -173,10 +189,11 @@ impl BackgroundAx for NativeAx {
     }
 }
 
-fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig) {
+fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig, cancel: Arc<AtomicBool>) {
     let mut state = WorkerState {
         epoch: 0,
         config,
+        cancel,
         windows: VecDeque::new(),
     };
     while let Ok(cmd) = rx.recv() {

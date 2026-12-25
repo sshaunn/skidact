@@ -2,7 +2,7 @@ use core::fmt;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use iroh::endpoint::{presets, ConnectOptions, Connection, Incoming};
 use iroh::{Endpoint, EndpointAddr, RelayProtocolVersion, SecretKey, TransportAddr};
@@ -179,8 +179,7 @@ impl NetNode {
             .secret_key(SecretKey::from_bytes(&seed))
             .alpns(vec![SKIDACT_ALPN.to_vec()])
             .relay_mode(relay_mode)
-            .min_relay_protocol_version(RelayProtocolVersion::V3)
-            .proxy_from_env();
+            .min_relay_protocol_version(RelayProtocolVersion::V3);
         if cfg.transport_mode == TransportMode::RelayOnly {
             builder = builder.clear_ip_transports();
         }
@@ -287,9 +286,7 @@ impl NetNode {
         ttl_s: u64,
         pubs: Vec<String>,
     ) -> Result<String, NetError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = crate::codec::now_unix_s()?;
         let ticket = UnverifiedTicket::issue(
             kp,
             target.0,

@@ -1,4 +1,6 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
@@ -30,6 +32,7 @@ pub(crate) struct WindowHandles {
 pub(crate) struct WorkerState {
     pub(crate) epoch: u64,
     pub(crate) config: AxConfig,
+    pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) windows: VecDeque<WindowHandles>,
 }
 
@@ -100,6 +103,7 @@ struct WalkCtx<'a> {
     filter: Option<&'a AxFilter>,
     epoch: u64,
     deadline: Instant,
+    cancel: &'a AtomicBool,
     next_id: usize,
     visited: usize,
     max_visited: usize,
@@ -214,12 +218,14 @@ fn snapshot_from_elem(
     } else {
         bounds.max_nodes
     };
+    let cancel = Arc::clone(&state.cancel);
     let mut ctx = WalkCtx {
         window,
         bounds,
         filter: active_filter,
         epoch,
         deadline: Instant::now() + WALK_DEADLINE,
+        cancel: &cancel,
         next_id: 0,
         visited: 0,
         max_visited,
@@ -252,6 +258,10 @@ fn matches_filter(role: &str, actions: &[String], filter: &AxFilter) -> bool {
 }
 
 fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<AxNode> {
+    if ctx.cancel.load(Ordering::Relaxed) {
+        ctx.truncated = true;
+        return None;
+    }
     ctx.visited = ctx.visited.saturating_add(1);
     let _ = elem.set_messaging_timeout_secs(0.5);
     let (role, subrole) = read_role_and_subrole(elem);
@@ -301,6 +311,7 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
                 if ctx.next_id >= ctx.bounds.max_nodes
                     || ctx.visited >= ctx.max_visited
                     || ctx.table.len() >= ctx.max_handles_per_window
+                    || ctx.cancel.load(Ordering::Relaxed)
                     || Instant::now() >= ctx.deadline
                 {
                     ctx.truncated = true;

@@ -11,4 +11,7 @@ disallowed-methods = [
   { path = "std::io::Read::read_to_string", reason = "use bounded chunked reading or streaming BufReader" },
   { path = "std::io::Read::read_to_end", reason = "use bounded chunked reading or streaming BufReader" },
   { path = "std::io::stdin", reason = "use tokio::io::stdin or spawn_blocking inside async runtimes" },
+  { path = "iroh::endpoint::Builder::proxy_from_env", reason = "zero ambient authority: configure relay/proxy explicitly via NetConfig" },
+  { path = "std::env::set_var", reason = "zero ambient authority: never mutate process environment" },
+  { path = "std::env::remove_var", reason = "zero ambient authority: never mutate process environment" },
 ]

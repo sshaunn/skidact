@@ -44,10 +44,11 @@ impl McpHost {
         }
     }
 
-    fn now_s() -> u64 {
+    fn now_s() -> Result<u64, String> {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
+            .map(|d| d.as_secs())
+            .map_err(|_| "system clock before unix epoch".to_string())
     }
 
     pub async fn handle_mcp_rpc(&self, origin: NodeId, body: &[u8]) -> Result<Vec<u8>, String> {
@@ -90,7 +91,13 @@ impl McpHost {
         let val = parse_strict_json(body_str).map_err(|e| format!("strict json: {e}"))?;
         let req: ApprovalRpcReq =
             serde_json::from_value(val).map_err(|e| format!("bad approval req: {e}"))?;
-        let now_s = Self::now_s();
+        let now_s = match Self::now_s() {
+            Ok(s) => s,
+            Err(message) => {
+                return serde_json::to_vec(&ApprovalRpcRes::Err { message })
+                    .map_err(|e| e.to_string())
+            }
+        };
         let res = match req {
             ApprovalRpcReq::ListPending => ApprovalRpcRes::PendingList {
                 items: self
@@ -195,7 +202,10 @@ impl McpHost {
             };
         }
 
-        let now_s = Self::now_s();
+        let now_s = match Self::now_s() {
+            Ok(s) => s,
+            Err(message) => return McpRpcRes::Err { message },
+        };
         let approval_id = PendingApprovalStore::<McpApprovalMeta>::new_approval_id();
         let expires_at = now_s.saturating_add(MAX_APPROVAL_TTL_S);
         let digest = action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id);
@@ -230,7 +240,10 @@ impl McpHost {
     }
 
     async fn handle_execute_approved(&self, origin: NodeId, approval_id: &str) -> McpRpcRes {
-        let now_s = Self::now_s();
+        let now_s = match Self::now_s() {
+            Ok(s) => s,
+            Err(message) => return McpRpcRes::Err { message },
+        };
         let (item, ticket_bytes, approver_pk) =
             match self.pending.try_begin_execute(approval_id, &origin, now_s) {
                 Ok(v) => v,
@@ -278,7 +291,10 @@ impl McpHost {
                 message: format!("PreconditionFailed: {e}"),
             };
         }
-        let burn_now = Self::now_s();
+        let burn_now = match Self::now_s() {
+            Ok(s) => s,
+            Err(message) => return McpRpcRes::Err { message },
+        };
         if let Err(e) =
             self.verifier
                 .verify_and_burn(&ticket_bytes, &item.peer_id, &expected_topic, burn_now)

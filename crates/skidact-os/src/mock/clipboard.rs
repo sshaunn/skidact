@@ -195,6 +195,7 @@ impl Clipboard for MockClipboard {
     }
 
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
+        let cap = max_total_bytes.min(crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES);
         let g = self
             .state
             .lock()
@@ -204,7 +205,7 @@ impl Clipboard for MockClipboard {
         let mut total_bytes: usize = 0;
 
         for entry in &g.entries {
-            if total_bytes.saturating_add(entry.data.len()) > max_total_bytes {
+            if total_bytes.saturating_add(entry.data.len()) > cap {
                 complete = false;
                 break;
             }

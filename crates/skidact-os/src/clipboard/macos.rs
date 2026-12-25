@@ -187,6 +187,7 @@ impl Clipboard for MacOsClipboard {
     }
 
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
+        let cap = max_total_bytes.min(crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES);
         self.with_locked_pb(|pb| {
             let change_count = pb.change_count() as i64;
             let mut entries = Vec::new();
@@ -219,7 +220,7 @@ impl Clipboard for MacOsClipboard {
                     continue;
                 };
                 let slice = data_ns.as_slice();
-                if total_bytes.saturating_add(slice.len()) > max_total_bytes {
+                if total_bytes.saturating_add(slice.len()) > cap {
                     complete = false;
                     break;
                 }

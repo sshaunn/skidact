@@ -39,6 +39,7 @@ pub enum AuthError {
     RevocationFull,
     PolicyDenied,
     InsecurePermissions,
+    ClockAnomaly,
     Io(String),
 }
 

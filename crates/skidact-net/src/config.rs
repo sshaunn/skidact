@@ -38,6 +38,7 @@ pub enum DisconnectReason {
     Closed,
     Expired,
     Revoked,
+    Replaced,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,6 @@
 use cidre::{arc, ax, cf, cg};
 
+use crate::ax::sanitize::sanitize_text;
 use crate::ax::{WindowBounds, WindowId, WindowInfo};
 use crate::error::OsError;
 
@@ -63,7 +64,7 @@ fn dict_bounds(dict: &cf::DictionaryOf<cf::String, cf::Type>) -> WindowBounds {
     }
 }
 
-pub(crate) fn cg_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
+fn cg_list_windows_raw(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
     let opts = cg::WindowListOpt::ON_SCREEN_ONLY | cg::WindowListOpt::EXCLUDE_DESKTOP_ELEMENTS;
     let Some(list) = cg::WindowList::info(opts, 0) else {
         return Ok(Vec::new());
@@ -149,8 +150,17 @@ pub(crate) fn select_matching_index(
     Err(OsError::WindowNotFound)
 }
 
+pub(crate) fn cg_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
+    let mut list = cg_list_windows_raw(pid_filter)?;
+    for w in &mut list {
+        w.title = sanitize_text("AXWindow", &w.title, 512);
+        w.app_name = sanitize_text("AXApplication", &w.app_name, 512);
+    }
+    Ok(list)
+}
+
 pub(crate) fn resolve_ax_window(window: WindowId) -> Result<arc::R<ax::UiElement>, OsError> {
-    let candidates = cg_list_windows(Some(window.pid))?;
+    let candidates = cg_list_windows_raw(Some(window.pid))?;
     let target = candidates
         .into_iter()
         .find(|w| w.id.os_window_id == window.os_window_id)

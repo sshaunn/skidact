@@ -246,6 +246,8 @@ pub(crate) async fn accept_replacing_oldest(
     let deadline = tokio::time::Instant::now() + wait_cap;
     loop {
         let notified = ctx.slot_freed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if let Ok((mut slot, permit)) = acquire_peer_guards(
             &ctx.peer_sem,
             &ctx.peer_counts,

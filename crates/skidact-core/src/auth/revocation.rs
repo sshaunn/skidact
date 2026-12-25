@@ -14,6 +14,7 @@ use crate::auth::AuthError;
 
 /// Maximum entries retained in the in-memory one-time replay cache.
 pub const MAX_REVOCATIONS: usize = 4096;
+const MAX_ALLOWED_REVOCATIONS: usize = 65_536;
 #[cfg(target_os = "macos")]
 const MAX_WAL_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -47,10 +48,11 @@ impl Default for RevocationState {
 }
 
 #[cfg(target_os = "macos")]
-fn wall_now_s() -> u64 {
+fn wall_now_s() -> Result<u64, AuthError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+        .map(|d| d.as_secs())
+        .map_err(|_| AuthError::ClockAnomaly)
 }
 
 #[cfg(target_os = "macos")]
@@ -90,6 +92,7 @@ impl RevocationSet {
 
     /// Creates an in-memory replay/revocation cache with an explicit entry capacity.
     pub fn with_capacity(capacity: usize) -> Self {
+        let capacity = capacity.clamp(1, MAX_ALLOWED_REVOCATIONS);
         Self {
             high_water: AtomicU64::new(0),
             state: Mutex::new(RevocationState {
@@ -103,14 +106,14 @@ impl RevocationSet {
     /// atomically compacting expired burns on reload.
     #[cfg(target_os = "macos")]
     pub fn with_wal(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
-        Self::with_wal_at(path, wall_now_s())
+        Self::with_wal_at(path, wall_now_s()?)
     }
 
     /// Creates or reloads a `0600` persistent WAL-backed replay cache with an explicit entry
     /// capacity, atomically compacting expired burns on reload.
     #[cfg(target_os = "macos")]
     pub fn with_wal_capacity(path: impl Into<PathBuf>, capacity: usize) -> Result<Self, AuthError> {
-        Self::with_wal_at_capacity(path, wall_now_s(), capacity)
+        Self::with_wal_at_capacity(path, wall_now_s()?, capacity)
     }
 
     /// Creates or reloads a `0600` persistent WAL-backed replay cache at an explicit wall-clock
@@ -128,6 +131,7 @@ impl RevocationSet {
         now_unix_s: u64,
         capacity: usize,
     ) -> Result<Self, AuthError> {
+        let capacity = capacity.clamp(1, MAX_ALLOWED_REVOCATIONS);
         let path = path.into();
         let mut file = open_wal_rw(&path)?;
         let (entries, saw_expired, records_read) = stream_wal_records(&file, now_unix_s, capacity)?;
