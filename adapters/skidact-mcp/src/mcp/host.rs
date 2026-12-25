@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::mcp::registry::{ToolRegistry, ToolRisk};
-use crate::mcp::strict_json::{action_digest, action_topic, canonicalize_json, parse_strict_json};
+use crate::mcp::strict_json::{action_digest, action_topic, canonicalize_json_str};
 use crate::mcp::wire::{
     ApprovalChallenge, ApprovalDecision, ApprovalInspect, ApprovalRpcReq, ApprovalRpcRes,
     McpRpcReq, McpRpcRes, ToolDefWire,
@@ -53,9 +53,9 @@ impl McpHost {
 
     pub async fn handle_mcp_rpc(&self, origin: NodeId, body: &[u8]) -> Result<Vec<u8>, String> {
         let body_str = core::str::from_utf8(body).map_err(|_| "non-utf8 rpc body".to_string())?;
-        let val = parse_strict_json(body_str).map_err(|e| format!("strict json: {e}"))?;
+        let canon = canonicalize_json_str(body_str).map_err(|e| format!("strict json: {e}"))?;
         let req: McpRpcReq =
-            serde_json::from_value(val).map_err(|e| format!("bad mcp rpc request: {e}"))?;
+            serde_json::from_str(&canon).map_err(|e| format!("bad mcp rpc request: {e}"))?;
         let res = match req {
             McpRpcReq::ListTools => McpRpcRes::Tools {
                 tools: self
@@ -88,9 +88,9 @@ impl McpHost {
             return serde_json::to_vec(&res).map_err(|e| e.to_string());
         }
         let body_str = core::str::from_utf8(body).map_err(|_| "non-utf8 rpc body".to_string())?;
-        let val = parse_strict_json(body_str).map_err(|e| format!("strict json: {e}"))?;
+        let canon = canonicalize_json_str(body_str).map_err(|e| format!("strict json: {e}"))?;
         let req: ApprovalRpcReq =
-            serde_json::from_value(val).map_err(|e| format!("bad approval req: {e}"))?;
+            serde_json::from_str(&canon).map_err(|e| format!("bad approval req: {e}"))?;
         let now_s = match Self::now_s() {
             Ok(s) => s,
             Err(message) => {
@@ -181,7 +181,15 @@ impl McpHost {
                 message: format!("UnknownTool: {name}"),
             };
         };
-        let canon_args = match canonicalize_json(&arguments) {
+        let raw_args = match serde_json::to_string(&arguments) {
+            Ok(s) => s,
+            Err(e) => {
+                return McpRpcRes::Err {
+                    message: format!("StrictJsonError: {e}"),
+                }
+            }
+        };
+        let canon_args = match canonicalize_json_str(&raw_args) {
             Ok(s) => s,
             Err(e) => {
                 return McpRpcRes::Err {
@@ -206,7 +214,14 @@ impl McpHost {
             Ok(s) => s,
             Err(message) => return McpRpcRes::Err { message },
         };
-        let approval_id = PendingApprovalStore::<McpApprovalMeta>::new_approval_id();
+        let approval_id = match PendingApprovalStore::<McpApprovalMeta>::new_approval_id() {
+            Ok(id) => id,
+            Err(e) => {
+                return McpRpcRes::Err {
+                    message: e.to_string(),
+                }
+            }
+        };
         let expires_at = now_s.saturating_add(MAX_APPROVAL_TTL_S);
         let digest = action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id);
         let challenge = ApprovalChallenge {

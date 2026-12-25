@@ -15,8 +15,8 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
     };
     let token = std::env::var("SKIDACT_RELAY_TOKEN").ok();
 
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
 
     let host = Arc::new(
         NetNode::bind(

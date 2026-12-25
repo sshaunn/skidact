@@ -320,7 +320,7 @@ impl NetConfig {
                 return Err(NetError::InvalidRelayUrl);
             }
             if !self.allow_private_relays {
-                crate::invite::validate_relay_url_safe(&url)?;
+                crate::ssrf::validate_relay_url_safe(&url)?;
             }
             let mut relay_cfg = RelayConfig::from(url);
             relay_cfg.auth_token = auth_token.clone();

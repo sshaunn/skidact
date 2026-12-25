@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::mcp::strict_json::{
-    action_digest, action_topic, canonicalize_json, parse_strict_json, schema_hash,
-};
+use crate::mcp::strict_json::{action_digest, action_topic, canonicalize_json_str, schema_hash};
 use crate::mcp::wire::{ApprovalDecision, ApprovalInspect, ApprovalRpcReq, ApprovalRpcRes};
 use skidact_core::auth::{
     decode_hex, encode_hex, random_ticket_id, NodeId, NodeKeypair, UnverifiedTicket, FLAG_ONE_TIME,
@@ -72,17 +70,16 @@ impl ApprovalClient {
 /// Strictly validates raw `ApprovalInspect` fields locally (zero blind signing),
 /// renders a BiDi/ANSI-sanitized summary, and recomputes the exact 256-bit action topic.
 pub fn validate_and_render_inspect(item: &ApprovalInspect) -> Result<(String, String), String> {
-    let schema_val = parse_strict_json(&item.input_schema_canon)
-        .map_err(|e| format!("invalid schema json: {e}"))?;
-    let computed_sh = schema_hash(&schema_val).map_err(|e| e.to_string())?;
+    let computed_sh = schema_hash(&item.input_schema_canon).map_err(|e| e.to_string())?;
     let expected_sh = encode_hex(&computed_sh);
     if expected_sh != item.schema_hash_hex {
         return Err("schema_hash mismatch between host digest and input_schema_canon".into());
     }
 
-    let args_val =
-        parse_strict_json(&item.canon_args).map_err(|e| format!("invalid args json: {e}"))?;
-    let args_canon = canonicalize_json(&args_val).map_err(|e| e.to_string())?;
+    let args_canon =
+        canonicalize_json_str(&item.canon_args).map_err(|e| format!("invalid args json: {e}"))?;
+    let args_val: serde_json::Value =
+        serde_json::from_str(&args_canon).map_err(|e| format!("invalid args json: {e}"))?;
     let peer = NodeId::from_hex(&item.peer_id_hex).map_err(|e| format!("bad peer_id: {e}"))?;
     let sh_bytes: [u8; 32] = decode_hex(&item.schema_hash_hex)
         .map_err(|e| format!("bad schema_hash_hex: {e}"))?
@@ -166,10 +163,11 @@ pub fn sign_approval_decision(
         return Err("approval request already expired".to_string());
     }
     let exp = now_s.saturating_add(120).min(item.expires_at_unix_s);
+    let tid = random_ticket_id().map_err(|e| format!("rng: {e}"))?;
     let raw = UnverifiedTicket::issue(
         approver_kp,
         subject.0,
-        random_ticket_id(),
+        tid,
         now_s,
         exp,
         FLAG_ONE_TIME,

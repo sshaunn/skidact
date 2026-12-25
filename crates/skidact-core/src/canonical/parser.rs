@@ -1,6 +1,6 @@
-use serde_json::{Map, Number, Value};
+use std::borrow::Cow;
 
-use super::{StrictJsonError, MAX_JSON_DEPTH, MAX_SAFE_INT};
+use super::{JsonVal, StrictJsonError, MAX_JSON_DEPTH, MAX_SAFE_INT};
 
 fn err(msg: &str) -> StrictJsonError {
     StrictJsonError::InvalidJson(msg.into())
@@ -51,25 +51,25 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn parse_value(&mut self, depth: usize) -> Result<Value, StrictJsonError> {
+    pub(super) fn parse_value(&mut self, depth: usize) -> Result<JsonVal<'a>, StrictJsonError> {
         self.skip_ws();
         match self.peek() {
             Some(b'n') => {
                 self.expect_bytes(b"null")?;
-                Ok(Value::Null)
+                Ok(JsonVal::Null)
             }
             Some(b't') => {
                 self.expect_bytes(b"true")?;
-                Ok(Value::Bool(true))
+                Ok(JsonVal::Bool(true))
             }
             Some(b'f') => {
                 self.expect_bytes(b"false")?;
-                Ok(Value::Bool(false))
+                Ok(JsonVal::Bool(false))
             }
-            Some(b'"') => self.parse_string().map(Value::String),
+            Some(b'"') => self.parse_string().map(JsonVal::Str),
             Some(b'[') => self.parse_array(depth),
             Some(b'{') => self.parse_object(depth),
-            Some(b'-' | b'0'..=b'9') => self.parse_number().map(Value::Number),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
             _ => Err(err("unexpected character")),
         }
     }
@@ -91,15 +91,34 @@ impl<'a> Parser<'a> {
         Ok(val)
     }
 
-    fn parse_string(&mut self) -> Result<String, StrictJsonError> {
+    fn parse_string(&mut self) -> Result<Cow<'a, str>, StrictJsonError> {
         if self.next_byte() != Some(b'"') {
             return Err(err("expected '\"'"));
         }
-        let mut out = String::new();
+        let start = self.pos;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b == b'"' {
+                let s = self
+                    .raw
+                    .get(start..self.pos)
+                    .ok_or_else(|| err("invalid utf8"))?;
+                self.pos += 1;
+                return Ok(Cow::Borrowed(s));
+            }
+            if b == b'\\' || !(0x20..0x80).contains(&b) {
+                break;
+            }
+            self.pos += 1;
+        }
+        let mut out = self
+            .raw
+            .get(start..self.pos)
+            .ok_or_else(|| err("invalid utf8"))?
+            .to_owned();
         loop {
             let b = self.next_byte().ok_or_else(|| err("unterminated string"))?;
             match b {
-                b'"' => return Ok(out),
+                b'"' => return Ok(Cow::Owned(out)),
                 b'\\' => {
                     let esc = self.next_byte().ok_or_else(|| err("unterminated escape"))?;
                     match esc {
@@ -147,7 +166,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_number(&mut self) -> Result<Number, StrictJsonError> {
+    fn parse_number(&mut self) -> Result<JsonVal<'a>, StrictJsonError> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
@@ -199,20 +218,23 @@ impl<'a> Parser<'a> {
             if !f.is_finite() || f.abs() > MAX_SAFE_INT as f64 {
                 return Err(StrictJsonError::UnsafeNumber);
             }
-            if f == 0.0 && f.is_sign_negative() {
-                return Ok(Number::from(0));
+            if f == 0.0 {
+                return Ok(JsonVal::Int(0));
             }
-            Number::from_f64(f).ok_or(StrictJsonError::UnsafeNumber)
+            if f.fract() == 0.0 {
+                return Ok(JsonVal::Int(f as i64));
+            }
+            Ok(JsonVal::Float(f))
         } else {
             let i: i64 = text.parse().map_err(|_| StrictJsonError::UnsafeNumber)?;
             if !(-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&i) {
                 return Err(StrictJsonError::UnsafeNumber);
             }
-            Ok(Number::from(i))
+            Ok(JsonVal::Int(i))
         }
     }
 
-    fn parse_array(&mut self, depth: usize) -> Result<Value, StrictJsonError> {
+    fn parse_array(&mut self, depth: usize) -> Result<JsonVal<'a>, StrictJsonError> {
         if depth >= MAX_JSON_DEPTH {
             return Err(StrictJsonError::DepthExceeded);
         }
@@ -221,46 +243,53 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         if self.peek() == Some(b']') {
             self.pos += 1;
-            return Ok(Value::Array(out));
+            return Ok(JsonVal::Arr(out));
         }
         loop {
             out.push(self.parse_value(depth + 1)?);
             self.skip_ws();
             match self.next_byte() {
                 Some(b',') => continue,
-                Some(b']') => return Ok(Value::Array(out)),
+                Some(b']') => return Ok(JsonVal::Arr(out)),
                 _ => return Err(err("expected ',' or ']'")),
             }
         }
     }
 
-    fn parse_object(&mut self, depth: usize) -> Result<Value, StrictJsonError> {
+    fn parse_object(&mut self, depth: usize) -> Result<JsonVal<'a>, StrictJsonError> {
         if depth >= MAX_JSON_DEPTH {
             return Err(StrictJsonError::DepthExceeded);
         }
         self.pos += 1;
         self.skip_ws();
-        let mut out = Map::new();
+        let mut out = Vec::new();
         if self.peek() == Some(b'}') {
             self.pos += 1;
-            return Ok(Value::Object(out));
+            return Ok(JsonVal::Obj(out));
         }
         loop {
             self.skip_ws();
             let k = self.parse_string()?;
-            if out.contains_key(&k) {
-                return Err(StrictJsonError::DuplicateKey(k));
-            }
             self.skip_ws();
             if self.next_byte() != Some(b':') {
                 return Err(err("expected ':'"));
             }
             let v = self.parse_value(depth + 1)?;
-            out.insert(k, v);
+            out.push((k, v));
             self.skip_ws();
             match self.next_byte() {
                 Some(b',') => continue,
-                Some(b'}') => return Ok(Value::Object(out)),
+                Some(b'}') => {
+                    out.sort_by(|a, b| a.0.cmp(&b.0));
+                    for pair in out.windows(2) {
+                        if let [a, b] = pair {
+                            if a.0 == b.0 {
+                                return Err(StrictJsonError::DuplicateKey(a.0.to_string()));
+                            }
+                        }
+                    }
+                    return Ok(JsonVal::Obj(out));
+                }
                 _ => return Err(err("expected ',' or '}'")),
             }
         }

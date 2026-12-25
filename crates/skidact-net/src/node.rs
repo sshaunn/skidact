@@ -11,10 +11,11 @@ use tokio::sync::{mpsc, watch, Mutex as AsyncMutex, Notify, OwnedSemaphorePermit
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::config::MAX_PEERS;
+use crate::error_codes::{CAPACITY_EXCEEDED, REVOKED};
 use crate::node_access::{acquire_peer_guards, AcceptorCtx, AccessPolicy};
 use crate::{Invite, NetConfig, NetError, PeerAddr, PeerSession, TransportMode};
 
-const SKIDACT_ALPN: &[u8] = b"skidact/net/2";
+const SKIDACT_ALPN: &[u8] = b"skidact/net/3";
 const MAX_PENDING_HANDSHAKES: usize = 32;
 
 fn is_poisoned_ip(ip: IpAddr) -> bool {
@@ -59,7 +60,7 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
     };
     let peer_id = NodeId(*conn.remote_id().as_bytes());
     if !ctx.access.is_peer_allowed(&peer_id) {
-        conn.close(403u32.into(), b"unauthorized");
+        conn.close(REVOKED.into(), b"unauthorized");
         let _ = ctx.accept_tx.try_send(Err(NetError::UnauthorizedPeer));
         return;
     }
@@ -73,7 +74,7 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
     ) {
         Ok((mut slot, permit)) => {
             if !slot.try_attach_conn_if_allowed(&ctx.access, conn.clone()) {
-                conn.close(403u32.into(), b"revoked");
+                conn.close(REVOKED.into(), b"revoked");
                 let _ = ctx.accept_tx.try_send(Err(NetError::UnauthorizedPeer));
                 return;
             }
@@ -102,7 +103,7 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
             crate::node_access::accept_replacing_oldest(ctx, peer_id, conn, &issuers).await;
         }
         Err(e) => {
-            conn.close(503u32.into(), b"capacity");
+            conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
             let _ = ctx.accept_tx.try_send(Err(e));
         }
     }
@@ -290,7 +291,7 @@ impl NetNode {
         let ticket = UnverifiedTicket::issue(
             kp,
             target.0,
-            random_ticket_id(),
+            random_ticket_id()?,
             now,
             now.saturating_add(ttl_s),
             0,
@@ -340,7 +341,7 @@ impl NetNode {
         .await
         .map_err(|_| NetError::Timeout)??;
         if !slot.try_attach_conn_if_allowed(&self.access, conn.clone()) {
-            conn.close(403u32.into(), b"revoked");
+            conn.close(REVOKED.into(), b"revoked");
             return Err(NetError::UnauthorizedPeer);
         }
         PeerSession::start_client(

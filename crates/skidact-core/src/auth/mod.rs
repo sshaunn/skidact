@@ -1,16 +1,19 @@
 //! Ed25519 identity, 0-unsafe POSIX key storage, and Typestate binary tickets.
 
-#[cfg(target_os = "macos")]
+mod crc32c;
+#[cfg(unix)]
 mod fs_unix;
 mod keypair;
 mod revocation;
 mod ticket;
+#[cfg(unix)]
+mod wal;
 
 use core::fmt;
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub use fs_unix::{load_or_create_keypair, read_secret_file, write_secret_file};
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub(crate) use fs_unix::{open_wal_file, sync_parent_dir};
 pub use keypair::{random_ticket_id, NodeId, NodeKeypair};
 pub use revocation::{RevocationSet, MAX_REVOCATIONS};
@@ -40,6 +43,7 @@ pub enum AuthError {
     PolicyDenied,
     InsecurePermissions,
     ClockAnomaly,
+    RngFailed,
     Io(String),
 }
 

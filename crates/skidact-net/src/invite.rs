@@ -1,11 +1,12 @@
 use core::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use data_encoding::BASE64URL_NOPAD;
 use iroh::{EndpointAddr, PublicKey, RelayUrl, TransportAddr};
 use serde::{Deserialize, Serialize};
 
 use crate::node::sanitize_addr;
+use crate::ssrf::validate_relay_url_safe;
 use crate::NetError;
 use skidact_core::auth::{NodeId, UnverifiedTicket, MAX_TICKET_BYTES};
 
@@ -17,7 +18,6 @@ const MAX_IPS: usize = 16;
 const MAX_RELAY_URL_LEN: usize = 256;
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct InviteWire {
     v: u8,
     node_id: String,
@@ -31,7 +31,6 @@ struct InviteWire {
 pub struct PeerAddr(pub(crate) EndpointAddr);
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PeerAddrWire {
     v: u8,
     node_id: String,
@@ -254,65 +253,11 @@ impl Invite {
     }
 }
 
-pub(crate) fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
-    if url.scheme() != "https" {
-        return Err(NetError::InvalidRelayUrl);
-    }
-    let host = url.host_str().ok_or(NetError::InvalidRelayUrl)?;
-    let unbracketed = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
-        let forbidden = match ip {
-            IpAddr::V4(v4) => is_forbidden_v4(v4),
-            IpAddr::V6(v6) => is_forbidden_v6(v6),
-        };
-        if forbidden {
-            return Err(NetError::InvalidRelayUrl);
-        }
-        return Ok(());
-    }
-    let lower = unbracketed.trim_end_matches('.').to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".localhost") {
-        return Err(NetError::InvalidRelayUrl);
-    }
-    Ok(())
-}
-
-fn is_forbidden_v4(v4: Ipv4Addr) -> bool {
-    let [a, b, ..] = v4.octets();
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_unspecified()
-        || v4.is_multicast()
-        || a == 0
-        || a >= 240
-        || (a == 198 && (b == 18 || b == 19))
-        || (a == 100 && (64..=127).contains(&b))
-}
-
-fn is_forbidden_v6(v6: Ipv6Addr) -> bool {
-    let [s0, s1, s2, s3, s4, s5, ..] = v6.segments();
-    v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_unique_local()
-        || v6.is_unicast_link_local()
-        || v6.is_multicast()
-        || (s0 & 0xffc0) == 0xfec0
-        || s0 == 0x2002
-        || (s0 == 0x0100 && s1 == 0 && s2 == 0 && s3 == 0)
-        || (s0 == 0x2001 && s1 == 0x0db8)
-        || (s0 == 0x0064 && s1 == 0xff9b && ((s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0) || s2 == 1))
-        || v6.to_ipv4().is_some_and(is_forbidden_v4)
-        || v6.to_ipv4_mapped().is_some_and(is_forbidden_v4)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use skidact_core::auth::{random_ticket_id, NodeKeypair};
+    use std::net::{IpAddr, Ipv4Addr};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn now_s() -> u64 {
@@ -323,12 +268,12 @@ mod tests {
 
     #[test]
     fn sanitize_and_encode_ssrf_guards() {
-        let kp = NodeKeypair::generate();
+        let kp = NodeKeypair::generate().unwrap();
         let pk = PublicKey::from_bytes(&kp.id().0).unwrap();
         let ticket = UnverifiedTicket::issue(
             &kp,
             kp.id().0,
-            random_ticket_id(),
+            random_ticket_id().unwrap(),
             now_s(),
             now_s() + 60,
             0,

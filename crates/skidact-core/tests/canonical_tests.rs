@@ -1,55 +1,49 @@
 #![cfg(feature = "canonical")]
 
-use serde_json::json;
 use skidact_core::auth::NodeKeypair;
 use skidact_core::canonical::{
-    action_digest, action_topic, canonicalize_json, parse_strict_json, schema_hash,
-    StrictJsonError, MAX_JSON_DEPTH, MAX_SAFE_INT,
+    action_digest, action_topic, canonicalize_json_str, schema_hash, StrictJsonError,
+    MAX_JSON_BYTES, MAX_JSON_DEPTH, MAX_SAFE_INT,
 };
 
 #[test]
-fn parse_strict_json_covers_all_types_escapes_and_errors() {
-    let v = parse_strict_json(
+fn canonicalize_json_str_covers_all_types_escapes_and_errors() {
+    let canon = canonicalize_json_str(
         r#" { "b": true, "f": false, "n": null, "i": -42, "fp": 1.5e2, "arr": [1, "x\n\t\r\b\f\"\\\/", "\u0041\uD83D\uDE00", "héllo🚀"] } "#,
     )
     .unwrap();
-    let canon = canonicalize_json(&v).unwrap();
     assert!(canon.contains("\"arr\":[1,"));
+    assert!(canon.contains("\"fp\":150"));
 
-    // Duplicate keys
     assert_eq!(
-        parse_strict_json(r#"{"a":1,"a":2}"#),
+        canonicalize_json_str(r#"{"a":1,"a":2}"#),
         Err(StrictJsonError::DuplicateKey("a".into()))
     );
 
-    // Unsafe integers and floats
     assert_eq!(
-        parse_strict_json(&format!("{}", MAX_SAFE_INT + 1)),
+        canonicalize_json_str(&format!("{}", MAX_SAFE_INT + 1)),
         Err(StrictJsonError::UnsafeNumber)
     );
     assert_eq!(
-        parse_strict_json(&format!("{}", -MAX_SAFE_INT - 1)),
+        canonicalize_json_str(&format!("{}", -MAX_SAFE_INT - 1)),
         Err(StrictJsonError::UnsafeNumber)
     );
     assert_eq!(
-        parse_strict_json("1e30"),
-        Err(StrictJsonError::UnsafeNumber)
-    );
-    assert_eq!(
-        canonicalize_json(&json!(MAX_SAFE_INT + 1)),
-        Err(StrictJsonError::UnsafeNumber)
-    );
-    assert_eq!(
-        canonicalize_json(&json!(-MAX_SAFE_INT - 1)),
+        canonicalize_json_str("1e30"),
         Err(StrictJsonError::UnsafeNumber)
     );
 
-    // Depth exceeded
+    let oversized = format!("\"{}\"", "a".repeat(MAX_JSON_BYTES));
+    assert_eq!(
+        canonicalize_json_str(&oversized),
+        Err(StrictJsonError::InputTooLarge)
+    );
+
     let mut deep = "[".repeat(MAX_JSON_DEPTH + 1);
     deep.push('1');
     deep.push_str(&"]".repeat(MAX_JSON_DEPTH + 1));
     assert_eq!(
-        parse_strict_json(&deep),
+        canonicalize_json_str(&deep),
         Err(StrictJsonError::DepthExceeded)
     );
 
@@ -57,17 +51,10 @@ fn parse_strict_json_covers_all_types_escapes_and_errors() {
     deep_obj.push('1');
     deep_obj.push_str(&"}".repeat(MAX_JSON_DEPTH + 1));
     assert_eq!(
-        parse_strict_json(&deep_obj),
+        canonicalize_json_str(&deep_obj),
         Err(StrictJsonError::DepthExceeded)
     );
 
-    let mut val = json!(1);
-    for _ in 0..=MAX_JSON_DEPTH {
-        val = json!([val]);
-    }
-    assert_eq!(canonicalize_json(&val), Err(StrictJsonError::DepthExceeded));
-
-    // Invalid syntax / trailing bytes / bad escapes / control chars / leading zero
     for bad in [
         "",
         "nul",
@@ -89,7 +76,7 @@ fn parse_strict_json_covers_all_types_escapes_and_errors() {
         "{\"a\" 1}",
         "{\"a\":1 \"b\":2}",
     ] {
-        let err = parse_strict_json(bad).unwrap_err();
+        let err = canonicalize_json_str(bad).unwrap_err();
         assert!(!err.to_string().is_empty());
     }
 }
@@ -97,14 +84,14 @@ fn parse_strict_json_covers_all_types_escapes_and_errors() {
 #[test]
 fn schema_hash_and_action_digest_are_deterministic() {
     let s1 =
-        json!({"type": "object", "properties": {"b": {"type": "string"}, "a": {"type": "number"}}});
+        r#"{"type": "object", "properties": {"b": {"type": "string"}, "a": {"type": "number"}}}"#;
     let s2 =
-        json!({"properties": {"a": {"type": "number"}, "b": {"type": "string"}}, "type": "object"});
-    let h1 = schema_hash(&s1).unwrap();
-    let h2 = schema_hash(&s2).unwrap();
+        r#"{"properties": {"a": {"type": "number"}, "b": {"type": "string"}}, "type": "object"}"#;
+    let h1 = schema_hash(s1).unwrap();
+    let h2 = schema_hash(s2).unwrap();
     assert_eq!(h1, h2);
 
-    let peer = NodeKeypair::generate().id();
+    let peer = NodeKeypair::generate().unwrap().id();
     let d1 = action_digest(&peer, "tool", &h1, "{\"x\":1}", "appr_1");
     let d2 = action_digest(&peer, "tool", &h1, "{\"x\":2}", "appr_1");
     assert_ne!(d1, d2);
@@ -112,7 +99,6 @@ fn schema_hash_and_action_digest_are_deterministic() {
     assert!(topic.starts_with("a."));
     assert_eq!(topic.len(), 2 + 64);
 
-    // P1 #13: length-prefixing prevents concatenation collisions ("ab","c") vs ("a","bc")
     assert_ne!(
         action_digest(&peer, "tool", &h1, "ab", "c"),
         action_digest(&peer, "tool", &h1, "a", "bc")
@@ -125,27 +111,22 @@ fn schema_hash_and_action_digest_are_deterministic() {
 
 #[test]
 fn large_cjk_neg_zero_and_empty_depth_alignment() {
-    // P0 #1: 256 KiB CJK string parses cleanly in O(n) without scanning to EOF per char
     let cjk = "汉字".repeat(43_691); // ~262 KiB UTF-8
     assert!(cjk.len() >= 256 * 1024);
     let raw = format!(r#"{{"text":"{cjk}"}}"#);
-    let parsed = parse_strict_json(&raw).unwrap();
-    let canon = canonicalize_json(&parsed).unwrap();
+    let canon = canonicalize_json_str(&raw).unwrap();
     assert_eq!(canon, format!(r#"{{"text":"{cjk}"}}"#));
 
-    // P1 #17: -0.0 normalizes to 0 ("0")
-    let neg_zero = parse_strict_json("-0.0").unwrap();
-    assert_eq!(canonicalize_json(&neg_zero).unwrap(), "0");
-    assert_eq!(canonicalize_json(&json!(-0.0)).unwrap(), "0");
+    assert_eq!(canonicalize_json_str("-0.0").unwrap(), "0");
+    assert_eq!(canonicalize_json_str("1.0").unwrap(), "1");
+    assert_eq!(canonicalize_json_str("1e2").unwrap(), "100");
 
-    // P1 #17: empty array depth alignment at MAX_JSON_DEPTH vs MAX_JSON_DEPTH + 1
     let exact_empty = format!(
         "{}{}",
         "[".repeat(MAX_JSON_DEPTH),
         "]".repeat(MAX_JSON_DEPTH)
     );
-    let parsed_exact = parse_strict_json(&exact_empty).unwrap();
-    assert!(canonicalize_json(&parsed_exact).is_ok());
+    assert!(canonicalize_json_str(&exact_empty).is_ok());
 
     let too_deep_empty = format!(
         "{}{}",
@@ -153,15 +134,7 @@ fn large_cjk_neg_zero_and_empty_depth_alignment() {
         "]".repeat(MAX_JSON_DEPTH + 1)
     );
     assert_eq!(
-        parse_strict_json(&too_deep_empty),
-        Err(StrictJsonError::DepthExceeded)
-    );
-    let mut val_deep_empty = json!([]);
-    for _ in 0..MAX_JSON_DEPTH {
-        val_deep_empty = json!([val_deep_empty]);
-    }
-    assert_eq!(
-        canonicalize_json(&val_deep_empty),
+        canonicalize_json_str(&too_deep_empty),
         Err(StrictJsonError::DepthExceeded)
     );
 }

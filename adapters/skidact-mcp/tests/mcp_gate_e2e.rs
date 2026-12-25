@@ -20,7 +20,7 @@ use skidact_mcp::mcp::net_helpers::{
 };
 use skidact_mcp::mcp::protocol::{serve_mcp_stdio, RpcCallFn};
 use skidact_mcp::mcp::registry::{ToolDef, ToolHandler, ToolRegistry, ToolRisk};
-use skidact_mcp::mcp::strict_json::{canonicalize_json, parse_strict_json, StrictJsonError};
+use skidact_mcp::mcp::strict_json::{canonicalize_json_str, StrictJsonError};
 use skidact_mcp::mcp::wire::{McpRpcReq, McpRpcRes};
 use skidact_mcp::BoxFuture;
 use skidact_net::Invite;
@@ -50,28 +50,30 @@ impl Drop for TempDir {
 #[test]
 fn strict_json_rejects_dup_keys_depth_and_unsafe_numbers() {
     assert!(matches!(
-        parse_strict_json(r#"{"a":1,"a":2}"#),
+        canonicalize_json_str(r#"{"a":1,"a":2}"#),
         Err(StrictJsonError::DuplicateKey(_))
     ));
     assert_eq!(
-        parse_strict_json("1e20"),
+        canonicalize_json_str("1e20"),
         Err(StrictJsonError::UnsafeNumber)
     );
     assert_eq!(
-        parse_strict_json("9007199254740992"),
+        canonicalize_json_str("9007199254740992"),
         Err(StrictJsonError::UnsafeNumber)
     );
     let deep = format!("{}1{}", "[".repeat(33), "]".repeat(33));
     assert_eq!(
-        parse_strict_json(&deep),
+        canonicalize_json_str(&deep),
         Err(StrictJsonError::DepthExceeded)
     );
     assert!(matches!(
-        parse_strict_json(r#"{"a":1} trailing"#),
+        canonicalize_json_str(r#"{"a":1} trailing"#),
         Err(StrictJsonError::InvalidJson(_))
     ));
-    let v = parse_strict_json(r#"{"b":2,"a":1}"#).unwrap();
-    assert_eq!(canonicalize_json(&v).unwrap(), r#"{"a":1,"b":2}"#);
+    assert_eq!(
+        canonicalize_json_str(r#"{"b":2,"a":1}"#).unwrap(),
+        r#"{"a":1,"b":2}"#
+    );
 }
 
 #[tokio::test]
@@ -98,8 +100,8 @@ async fn bounded_line_resyncs_and_caps_drain() {
 #[test]
 fn pending_store_atomic_execute_and_display_sanitizer() {
     let store = PendingApprovalStore::<()>::new(8);
-    let peer = NodeKeypair::generate().id();
-    let other = NodeKeypair::generate().id();
+    let peer = NodeKeypair::generate().unwrap().id();
+    let other = NodeKeypair::generate().unwrap().id();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -212,9 +214,9 @@ for line in sys.stdin:
         }))
         .unwrap();
     let rev = Arc::new(RevocationSet::with_wal(tmp.path().join("wal/rev.wal")).unwrap());
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
-    let approver_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let approver_kp = NodeKeypair::generate().unwrap();
 
     let pre_host = McpHost::new(
         pre_reg,
@@ -427,12 +429,12 @@ for line in sys.stdin:
 
 #[tokio::test]
 async fn protocol_and_strict_json_edge_cases() {
-    // canonicalize_json validation branches
+    // canonicalize_json_str validation branches
     assert_eq!(
-        canonicalize_json(&json!([1, 9_007_199_254_740_992i64])).unwrap_err(),
+        canonicalize_json_str("[1, 9007199254740992]").unwrap_err(),
         StrictJsonError::UnsafeNumber
     );
-    assert!(canonicalize_json(&json!({"a": [true, null, "x", 1.5]})).is_ok());
+    assert!(canonicalize_json_str(r#"{"a": [true, null, "x", 1.5]}"#).is_ok());
 
     // Chunked oversized line without newline (>256 KiB)
     let big_chunk = vec![b'x'; MAX_JSONRPC_LINE_BYTES + 128];
@@ -667,8 +669,8 @@ async fn mcp_host_error_and_auth_paths() {
     }))
     .unwrap();
     let rev = Arc::new(RevocationSet::new());
-    let approver = NodeKeypair::generate();
-    let client = NodeKeypair::generate();
+    let approver = NodeKeypair::generate().unwrap();
+    let client = NodeKeypair::generate().unwrap();
     let host = McpHost::new(
         reg,
         Arc::new(ApprovalVerifier::new(vec![approver.id().0], rev)),
@@ -763,7 +765,7 @@ async fn mcp_host_error_and_auth_paths() {
 #[test]
 fn v011_1_approve_single_line_header_expiry_and_cli_help() {
     use skidact_core::auth::{encode_hex, NodeKeypair, UnverifiedTicket};
-    use skidact_core::canonical::{canonicalize_json, parse_strict_json, schema_hash};
+    use skidact_core::canonical::{canonicalize_json_str, schema_hash};
     use skidact_mcp::cli::approve::{
         sanitize_display, sign_approval_decision, validate_and_render_inspect,
     };
@@ -771,11 +773,10 @@ fn v011_1_approve_single_line_header_expiry_and_cli_help() {
 
     // M22: sanitize_display strips U+061C, and validate_and_render_inspect flattens \n/\t in headers.
     assert_eq!(sanitize_display("ab\u{061C}cd"), "abcd");
-    let schema = parse_strict_json(r#"{"type":"object"}"#).unwrap();
-    let schema_canon = canonicalize_json(&schema).unwrap();
-    let sh = schema_hash(&schema).unwrap();
-    let peer = NodeKeypair::generate();
-    let approver = NodeKeypair::generate();
+    let schema_canon = canonicalize_json_str(r#"{"type":"object"}"#).unwrap();
+    let sh = schema_hash(&schema_canon).unwrap();
+    let peer = NodeKeypair::generate().unwrap();
+    let approver = NodeKeypair::generate().unwrap();
     let now_s = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -899,8 +900,8 @@ async fn v011_1_io_bounds_expose_poison_and_host_guard() {
         .contains("poisoned"));
 
     // 3. mcp/host.rs: McpHost unknown approval_id + list_tools + ExecutingGuard rollback.
-    let approver = NodeKeypair::generate();
-    let client = NodeKeypair::generate();
+    let approver = NodeKeypair::generate().unwrap();
+    let client = NodeKeypair::generate().unwrap();
     let verifier = ApprovalVerifier::new(vec![approver.id().0], Arc::new(RevocationSet::new()));
     let host = McpHost::new(reg, Arc::new(verifier), None);
     let list_raw = serde_json::to_vec(&McpRpcReq::ListTools).unwrap();
@@ -958,11 +959,11 @@ async fn v011_1_io_bounds_expose_poison_and_host_guard() {
 #[test]
 fn wave1_approve_decision_and_header_edges() {
     use skidact_core::auth::{encode_hex, NodeKeypair};
-    use skidact_core::canonical::{parse_strict_json, schema_hash};
+    use skidact_core::canonical::schema_hash;
     use skidact_mcp::cli::approve::{sign_approval_decision, validate_and_render_inspect};
     use skidact_mcp::mcp::wire::ApprovalInspect;
 
-    let kp = NodeKeypair::generate();
+    let kp = NodeKeypair::generate().unwrap();
     let bad_schema = ApprovalInspect {
         approval_id: "id1".into(),
         peer_id_hex: "not-hex".into(),
@@ -975,7 +976,7 @@ fn wave1_approve_decision_and_header_edges() {
     assert!(validate_and_render_inspect(&bad_schema).is_err());
     assert!(sign_approval_decision(&kp, &bad_schema, "a.1").is_err());
 
-    let sh = schema_hash(&parse_strict_json("{}").unwrap()).unwrap();
+    let sh = schema_hash("{}").unwrap();
     let valid_schema = ApprovalInspect {
         peer_id_hex: kp.id().to_hex(),
         schema_hash_hex: encode_hex(&sh),
@@ -1026,5 +1027,110 @@ fn wave1_approve_decision_and_header_edges() {
         ));
         assert!(host.handle_mcp_rpc(kp.id(), b"\xff").await.is_err());
         assert!(host.handle_mcp_rpc(kp.id(), b"{bad").await.is_err());
+    });
+}
+
+#[test]
+fn wave2_mcp_host_registry_and_inspect_edges() {
+    use skidact_core::auth::{encode_hex, NodeKeypair, RevocationSet};
+    use skidact_core::canonical::schema_hash;
+    use skidact_core::gate::ApprovalVerifier;
+    use skidact_mcp::cli::approve::{sign_approval_decision, validate_and_render_inspect};
+    use skidact_mcp::mcp::host::McpHost;
+    use skidact_mcp::mcp::registry::{ToolDef, ToolHandler, ToolRegistry, ToolRisk};
+    use skidact_mcp::mcp::wire::{ApprovalInspect, McpRpcReq, McpRpcRes};
+    use skidact_mcp::{BoxFuture, RESERVED_EXECUTE_TOOL};
+
+    struct DummyTool(ToolDef);
+    impl ToolHandler for DummyTool {
+        fn def(&self) -> &ToolDef {
+            &self.0
+        }
+        fn execute<'a>(
+            &'a self,
+            args: serde_json::Value,
+        ) -> BoxFuture<'a, Result<serde_json::Value, String>> {
+            Box::pin(async move { Ok(args) })
+        }
+    }
+
+    let kp = NodeKeypair::generate().unwrap();
+    let sh = schema_hash("{}").unwrap();
+    let base = ApprovalInspect {
+        approval_id: "id1".into(),
+        peer_id_hex: kp.id().to_hex(),
+        tool_name: "act".into(),
+        schema_hash_hex: encode_hex(&sh),
+        input_schema_canon: "{}".into(),
+        canon_args: "{}".into(),
+        expires_at_unix_s: u64::MAX,
+    };
+    assert!(validate_and_render_inspect(&ApprovalInspect {
+        input_schema_canon: "{bad".into(),
+        ..base.clone()
+    })
+    .is_err());
+    assert!(validate_and_render_inspect(&ApprovalInspect {
+        schema_hash_hex: "00".repeat(32),
+        ..base.clone()
+    })
+    .is_err());
+    assert!(validate_and_render_inspect(&ApprovalInspect {
+        canon_args: "{bad".into(),
+        ..base.clone()
+    })
+    .is_err());
+    assert!(sign_approval_decision(
+        &kp,
+        &ApprovalInspect {
+            expires_at_unix_s: 1,
+            ..base
+        },
+        "a.1",
+    )
+    .is_err());
+
+    let mut reg = ToolRegistry::new();
+    let empty_def = ToolDef::new("", "empty", json!({}), ToolRisk::ReadOnly).unwrap();
+    assert!(reg.register(Arc::new(DummyTool(empty_def))).is_err());
+    let resv_def =
+        ToolDef::new(RESERVED_EXECUTE_TOOL, "resv", json!({}), ToolRisk::ReadOnly).unwrap();
+    assert!(reg.register(Arc::new(DummyTool(resv_def))).is_err());
+    let ok_def = ToolDef::new("ping", "ping", json!({}), ToolRisk::ReadOnly).unwrap();
+    reg.register(Arc::new(DummyTool(ok_def.clone()))).unwrap();
+    assert!(reg.register(Arc::new(DummyTool(ok_def))).is_err());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async move {
+        let verifier = Arc::new(ApprovalVerifier::new(
+            vec![kp.id().0],
+            Arc::new(RevocationSet::new()),
+        ));
+        let host = McpHost::new(reg, verifier, None);
+        let call_req = serde_json::to_vec(&McpRpcReq::Call {
+            name: "ping".into(),
+            arguments: json!({"bad": 1e20}),
+        })
+        .unwrap();
+        assert!(host.handle_mcp_rpc(kp.id(), &call_req).await.is_err());
+        let exec_req = serde_json::to_vec(&McpRpcReq::ExecuteApproved {
+            approval_id: "missing_appr".into(),
+        })
+        .unwrap();
+        let exec_res: McpRpcRes =
+            serde_json::from_slice(&host.handle_mcp_rpc(kp.id(), &exec_req).await.unwrap())
+                .unwrap();
+        assert!(matches!(exec_res, McpRpcRes::Err { .. }));
+        let ro_req = serde_json::to_vec(&McpRpcReq::Call {
+            name: "ping".into(),
+            arguments: json!({"ok": true}),
+        })
+        .unwrap();
+        let ro_res: McpRpcRes =
+            serde_json::from_slice(&host.handle_mcp_rpc(kp.id(), &ro_req).await.unwrap()).unwrap();
+        assert!(matches!(ro_res, McpRpcRes::Ok { .. }));
     });
 }

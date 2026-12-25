@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), forbid(clippy::expect_used))]
 
 pub mod error;
 

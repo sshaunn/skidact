@@ -22,13 +22,15 @@ fn mk_pending(id: &str, peer: NodeId, exp: u64) -> PendingApproval<()> {
 
 #[test]
 fn pending_store_error_variants_and_lifecycle() {
-    let approver = NodeKeypair::generate();
-    let other_approver = NodeKeypair::generate();
-    let peer = NodeKeypair::generate().id();
-    let other_peer = NodeKeypair::generate().id();
+    let approver = NodeKeypair::generate().unwrap();
+    let other_approver = NodeKeypair::generate().unwrap();
+    let peer = NodeKeypair::generate().unwrap().id();
+    let other_peer = NodeKeypair::generate().unwrap().id();
     let store = PendingApprovalStore::new(2);
 
-    assert!(PendingApprovalStore::<()>::new_approval_id().starts_with("appr_"));
+    assert!(PendingApprovalStore::<()>::new_approval_id()
+        .unwrap()
+        .starts_with("appr_"));
     assert_eq!(store.get("missing", 10).map(|_| ()), None);
     assert_eq!(store.set_denied("missing", 10), Err(GateError::NotFound));
     assert_eq!(
@@ -74,7 +76,7 @@ fn pending_store_error_variants_and_lifecycle() {
     let tik = UnverifiedTicket::issue(
         &approver,
         peer.0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         10,
         200,
         FLAG_ONE_TIME,
@@ -109,7 +111,7 @@ fn pending_store_error_variants_and_lifecycle() {
     let wrong_tik = UnverifiedTicket::issue(
         &other_approver,
         peer.0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         10,
         200,
         FLAG_ONE_TIME,
@@ -131,8 +133,8 @@ fn pending_store_error_variants_and_lifecycle() {
 
 #[test]
 fn gate_expiry_double_redeem_and_dry_run_vs_burn() {
-    let approver = NodeKeypair::generate();
-    let peer = NodeKeypair::generate().id();
+    let approver = NodeKeypair::generate().unwrap();
+    let peer = NodeKeypair::generate().unwrap().id();
     let store = PendingApprovalStore::new(4);
 
     store.insert(mk_pending("a1", peer, 100), 50).unwrap();
@@ -146,7 +148,7 @@ fn gate_expiry_double_redeem_and_dry_run_vs_burn() {
     let tik = UnverifiedTicket::issue(
         &approver,
         peer.0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         90,
         200,
         FLAG_ONE_TIME,
@@ -180,14 +182,14 @@ fn gate_expiry_double_redeem_and_dry_run_vs_burn() {
 
 #[test]
 fn topic_mismatch_does_not_burn_one_time_ticket() {
-    let approver = NodeKeypair::generate();
-    let peer = NodeKeypair::generate().id();
+    let approver = NodeKeypair::generate().unwrap();
+    let peer = NodeKeypair::generate().unwrap().id();
     let rev = Arc::new(RevocationSet::new());
     let verifier = ApprovalVerifier::new(vec![approver.id().0], Arc::clone(&rev));
     let tik = UnverifiedTicket::issue(
         &approver,
         peer.0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         90,
         200,
         FLAG_ONE_TIME,
@@ -208,8 +210,8 @@ fn topic_mismatch_does_not_burn_one_time_ticket() {
 
 #[test]
 fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
-    let approver = NodeKeypair::generate();
-    let peer = NodeKeypair::generate().id();
+    let approver = NodeKeypair::generate().unwrap();
+    let peer = NodeKeypair::generate().unwrap().id();
     let store = PendingApprovalStore::new(2);
 
     // P1 #10: TTL enforcement
@@ -236,7 +238,7 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
     let tik = UnverifiedTicket::issue(
         &approver,
         peer.0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         90,
         300,
         FLAG_ONE_TIME,

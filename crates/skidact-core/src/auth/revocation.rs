@@ -1,37 +1,27 @@
 use std::collections::HashMap;
-#[cfg(target_os = "macos")]
-use std::fs::File;
-#[cfg(target_os = "macos")]
-use std::io::{BufReader, Read, Write};
-#[cfg(target_os = "macos")]
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(unix)]
+use crate::auth::wal::{
+    encode_wal_snapshot, open_wal_rw, stream_wal_records, write_wal_rec, WalFile,
+};
 use crate::auth::AuthError;
 
 /// Maximum entries retained in the in-memory one-time replay cache.
 pub const MAX_REVOCATIONS: usize = 4096;
 const MAX_ALLOWED_REVOCATIONS: usize = 65_536;
-#[cfg(target_os = "macos")]
-const MAX_WAL_FILE_BYTES: u64 = 16 * 1024 * 1024;
-
-#[cfg(target_os = "macos")]
-#[derive(Debug)]
-struct WalFile {
-    path: PathBuf,
-    file: File,
-    wal_records: usize,
-}
 
 #[derive(Debug)]
 struct RevocationState {
     capacity: usize,
     high_water_unix_s: u64,
     entries: HashMap<[u8; 16], u64>,
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     wal: Option<WalFile>,
 }
 
@@ -41,41 +31,18 @@ impl Default for RevocationState {
             capacity: MAX_REVOCATIONS,
             high_water_unix_s: 0,
             entries: HashMap::new(),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             wal: None,
         }
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn wall_now_s() -> Result<u64, AuthError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .map_err(|_| AuthError::ClockAnomaly)
-}
-
-#[cfg(target_os = "macos")]
-fn encode_wal_entries(entries: &HashMap<[u8; 16], u64>) -> Vec<u8> {
-    let mut compacted = Vec::with_capacity(entries.len() * 24);
-    for (id, exp) in entries {
-        compacted.extend_from_slice(id);
-        compacted.extend_from_slice(&exp.to_le_bytes());
-    }
-    compacted
-}
-
-#[cfg(target_os = "macos")]
-fn write_wal_rec(wal: &mut WalFile, id: &[u8; 16], exp: u64) -> Result<(), AuthError> {
-    let mut rec = [0u8; 24];
-    if let Some((a, b)) = rec.split_at_mut_checked(16) {
-        a.copy_from_slice(id);
-        b.copy_from_slice(&exp.to_le_bytes());
-    }
-    wal.file.write_all(&rec)?;
-    wal.file.sync_all()?;
-    crate::auth::sync_parent_dir(&wal.path)?;
-    Ok(())
 }
 
 /// Bounded fail-closed replay cache with monotonic high-water mark and atomic WAL compaction.
@@ -104,28 +71,28 @@ impl RevocationSet {
 
     /// Creates or reloads a `0600` persistent WAL-backed replay cache (fsync-before-burn),
     /// atomically compacting expired burns on reload.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn with_wal(path: impl Into<PathBuf>) -> Result<Self, AuthError> {
         Self::with_wal_at(path, wall_now_s()?)
     }
 
     /// Creates or reloads a `0600` persistent WAL-backed replay cache with an explicit entry
     /// capacity, atomically compacting expired burns on reload.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn with_wal_capacity(path: impl Into<PathBuf>, capacity: usize) -> Result<Self, AuthError> {
         Self::with_wal_at_capacity(path, wall_now_s()?, capacity)
     }
 
     /// Creates or reloads a `0600` persistent WAL-backed replay cache at an explicit wall-clock
     /// timestamp `now_unix_s`, atomically compacting expired burns on reload.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn with_wal_at(path: impl Into<PathBuf>, now_unix_s: u64) -> Result<Self, AuthError> {
         Self::with_wal_at_capacity(path, now_unix_s, MAX_REVOCATIONS)
     }
 
     /// Creates or reloads a `0600` persistent WAL-backed replay cache at `now_unix_s` with an
     /// explicit entry capacity, atomically compacting expired burns on reload.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn with_wal_at_capacity(
         path: impl Into<PathBuf>,
         now_unix_s: u64,
@@ -134,14 +101,13 @@ impl RevocationSet {
         let capacity = capacity.clamp(1, MAX_ALLOWED_REVOCATIONS);
         let path = path.into();
         let mut file = open_wal_rw(&path)?;
-        let (entries, saw_expired, records_read) = stream_wal_records(&file, now_unix_s, capacity)?;
-        if entries.len() > capacity {
-            return Err(AuthError::RevocationFull);
-        }
-        let mut wal_records = records_read;
+        let load = stream_wal_records(&file, now_unix_s, capacity)?;
+        let eff_now = load.persisted_high_water;
+        let entries = load.entries;
+        let mut wal_records = load.records_read;
 
-        if saw_expired {
-            let compacted = encode_wal_entries(&entries);
+        if load.needs_rewrite {
+            let compacted = encode_wal_snapshot(eff_now, &entries);
             drop(file);
             crate::auth::write_secret_file(&path, &compacted)?;
             file = open_wal_rw(&path)?;
@@ -149,10 +115,10 @@ impl RevocationSet {
         }
 
         Ok(Self {
-            high_water: AtomicU64::new(now_unix_s),
+            high_water: AtomicU64::new(eff_now),
             state: Mutex::new(RevocationState {
                 capacity,
-                high_water_unix_s: now_unix_s,
+                high_water_unix_s: eff_now,
                 entries,
                 wal: Some(WalFile {
                     path,
@@ -218,104 +184,64 @@ impl RevocationSet {
         let Ok(mut guard) = self.state.lock() else {
             return Err(AuthError::RevocationFull);
         };
-        guard.high_water_unix_s = guard.high_water_unix_s.max(now_unix_s);
-        let eff_now = guard.high_water_unix_s;
-        self.high_water.store(eff_now, Ordering::Release);
+        let eff_now = guard.high_water_unix_s.max(now_unix_s);
         if enforce_unexpired && eff_now >= exp_unix_s {
             return Err(AuthError::Expired);
         }
-        guard
-            .entries
-            .retain(|_, &mut exp| exp.saturating_add(skew_s) > eff_now);
-        if guard.entries.contains_key(&ticket_id) {
-            return Err(AuthError::RevokedOrReplayed);
+        let mut live_count = 0usize;
+        for (&id, &exp) in &guard.entries {
+            if exp.saturating_add(skew_s) > eff_now {
+                if id == ticket_id {
+                    return Err(AuthError::RevokedOrReplayed);
+                }
+                live_count += 1;
+            }
         }
-        if guard.entries.len() >= guard.capacity {
+        if live_count >= guard.capacity {
             return Err(AuthError::RevocationFull);
         }
-        #[cfg(target_os = "macos")]
+
+        // Persist WAL record + fsync BEFORE mutating in-memory high-water or entries.
+        #[cfg(unix)]
         {
             let needs_compact = guard
                 .wal
                 .as_ref()
                 .is_some_and(|w| w.wal_records >= guard.capacity.saturating_mul(2));
             let compacted = if needs_compact {
-                Some(encode_wal_entries(&guard.entries))
+                let live_entries: HashMap<[u8; 16], u64> = guard
+                    .entries
+                    .iter()
+                    .filter(|(_, exp)| exp.saturating_add(skew_s) > eff_now)
+                    .map(|(&id, &exp)| (id, exp))
+                    .collect();
+                Some((
+                    live_entries.len(),
+                    encode_wal_snapshot(eff_now, &live_entries),
+                ))
             } else {
                 None
             };
-            let entries_len = guard.entries.len();
             if let Some(ref mut wal) = guard.wal {
-                if let Some(bytes) = compacted {
+                if let Some((live_len, bytes)) = compacted {
                     let path = wal.path.clone();
                     crate::auth::write_secret_file(&path, &bytes)?;
                     wal.file = open_wal_rw(&path)?;
-                    wal.wal_records = entries_len;
+                    wal.wal_records = live_len;
                 }
-                write_wal_rec(wal, &ticket_id, exp_unix_s)?;
+                write_wal_rec(wal, &ticket_id, exp_unix_s, eff_now)?;
                 wal.wal_records += 1;
             }
         }
+
+        guard.high_water_unix_s = eff_now;
+        self.high_water.store(eff_now, Ordering::Release);
+        guard
+            .entries
+            .retain(|_, &mut exp| exp.saturating_add(skew_s) > eff_now);
         guard.entries.insert(ticket_id, exp_unix_s);
         Ok(())
     }
-}
-
-#[cfg(target_os = "macos")]
-fn open_wal_rw(path: &Path) -> Result<File, AuthError> {
-    crate::auth::open_wal_file(path)
-}
-
-#[cfg(target_os = "macos")]
-type WalEntries = HashMap<[u8; 16], u64>;
-
-#[cfg(target_os = "macos")]
-fn stream_wal_records(
-    file: &File,
-    now_s: u64,
-    capacity: usize,
-) -> Result<(WalEntries, bool, usize), AuthError> {
-    if file.metadata()?.len() > MAX_WAL_FILE_BYTES {
-        return Err(AuthError::RevocationFull);
-    }
-    let mut reader = BufReader::new(file);
-    let mut needs_rewrite = false;
-    let mut entries = HashMap::new();
-    let mut rec = [0u8; 24];
-    let max_records = (MAX_WAL_FILE_BYTES / 24) as usize;
-    for records_read in 0..=max_records {
-        let mut read = 0usize;
-        while read < 24 {
-            let buf = rec.get_mut(read..24).ok_or(AuthError::BadFormat)?;
-            let n = reader.read(buf)?;
-            if n == 0 {
-                if read == 0 {
-                    return Ok((entries, needs_rewrite, records_read));
-                }
-                // Crash-truncated trailing partial record: rewrite clean WAL instead of bricking startup.
-                return Ok((entries, true, records_read));
-            }
-            read += n;
-        }
-        let id: [u8; 16] = rec
-            .get(..16)
-            .and_then(|s| s.try_into().ok())
-            .ok_or(AuthError::BadFormat)?;
-        let exp = u64::from_le_bytes(
-            rec.get(16..24)
-                .and_then(|s| s.try_into().ok())
-                .ok_or(AuthError::BadFormat)?,
-        );
-        if exp.saturating_add(crate::auth::ticket::MAX_CLOCK_SKEW_S) <= now_s {
-            needs_rewrite = true;
-            continue;
-        }
-        if !entries.contains_key(&id) && entries.len() >= capacity {
-            return Err(AuthError::RevocationFull);
-        }
-        entries.insert(id, exp);
-    }
-    Err(AuthError::RevocationFull)
 }
 
 #[cfg(test)]

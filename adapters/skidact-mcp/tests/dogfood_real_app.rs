@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use skidact_core::auth::{
     random_ticket_id, NodeKeypair, RevocationSet, UnverifiedTicket, FLAG_ONE_TIME,
 };
-use skidact_core::canonical::{action_digest, action_topic, parse_strict_json, schema_hash};
+use skidact_core::canonical::{action_digest, action_topic, schema_hash};
 use skidact_core::gate::{ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore};
 use skidact_net::{Invite, NetConfig, NetNode, UniBackpressure};
 use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
@@ -166,9 +166,9 @@ async fn dogfood_20_rounds_real_macos_app() {
     );
 
     // Wire skidact-net Host + Client + UniReceiver
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
-    let approver_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let approver_kp = NodeKeypair::generate().unwrap();
     let rev = Arc::new(RevocationSet::new());
 
     let host = Arc::new(
@@ -221,8 +221,7 @@ async fn dogfood_20_rounds_real_macos_app() {
     let store = PendingApprovalStore::new(32);
     let verifier = ApprovalVerifier::new(vec![approver_kp.id().0], Arc::clone(&rev));
     let ephemeral_cb = MacOsClipboard::unique_ephemeral();
-    let act_schema_val = parse_strict_json(r#"{"type":"object"}"#).expect("schema json");
-    let act_schema = schema_hash(&act_schema_val).expect("schema_hash");
+    let act_schema = schema_hash(r#"{"type":"object"}"#).expect("schema_hash");
 
     let mut latencies_ms: Vec<u128> = Vec::with_capacity(20);
     let mut successes = 0usize;
@@ -294,7 +293,7 @@ async fn dogfood_20_rounds_real_macos_app() {
 
         // 4. One-time SKTK verify_and_burn -> ax.perform(Press)
         let now = now_s();
-        let appr_id = PendingApprovalStore::<()>::new_approval_id();
+        let appr_id = PendingApprovalStore::<()>::new_approval_id().unwrap();
         let digest = action_digest(
             &client_kp.id(),
             "ax.press",
@@ -306,7 +305,7 @@ async fn dogfood_20_rounds_real_macos_app() {
         let ticket = UnverifiedTicket::issue(
             &approver_kp,
             client_kp.id().0,
-            random_ticket_id(),
+            random_ticket_id().unwrap(),
             now.saturating_sub(1),
             now + 60,
             FLAG_ONE_TIME,

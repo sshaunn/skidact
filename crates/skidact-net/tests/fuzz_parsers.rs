@@ -35,14 +35,14 @@ impl XorShift64 {
 fn fuzz_invite_decode_never_panics_and_guards_ssrf() {
     let t0 = Instant::now();
     let mut rng = XorShift64(0x5EED_CAFE_0001_0001);
-    let kp = NodeKeypair::generate();
+    let kp = NodeKeypair::generate().unwrap();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let ticket = UnverifiedTicket::issue(
         &kp,
         kp.id().0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         now,
         now + 60,
         0,
@@ -113,7 +113,7 @@ fn fuzz_invite_decode_never_panics_and_guards_ssrf() {
 async fn fuzz_net_config_with_relay_urls_rejects_ssrf() {
     let t0 = Instant::now();
     let mut rng = XorShift64(0x5EED_CAFE_0002_0002);
-    let kp = NodeKeypair::generate();
+    let kp = NodeKeypair::generate().unwrap();
     let rev = Arc::new(RevocationSet::new());
 
     let bad_templates = [
@@ -156,4 +156,34 @@ async fn fuzz_net_config_with_relay_urls_rejects_ssrf() {
     }
 
     assert!(t0.elapsed().as_secs() < 5, "relay url fuzz exceeded budget");
+}
+
+#[test]
+fn fuzz_skaddr2_and_skinv2_unknown_fields_and_edge_cases() {
+    use skidact_net::PeerAddr;
+
+    let t0 = Instant::now();
+    let mut rng = XorShift64(0x5EED_CAFE_0003_0003);
+    let kp = NodeKeypair::generate().unwrap();
+    let nid = kp.id().to_hex();
+    let mut buf = Vec::with_capacity(128);
+
+    for i in 0..12_000usize {
+        if i % 3 == 0 {
+            let extra_num = rng.next_u64();
+            let json = format!(
+                r#"{{"v":2,"node_id":"{nid}","relays":[],"addrs":["8.8.8.8:4433"],"opt_{i}":{extra_num}}}"#
+            );
+            let candidate = format!("skaddr2_{}", BASE64URL_NOPAD.encode(json.as_bytes()));
+            assert!(PeerAddr::decode(&candidate).is_ok());
+        } else {
+            let len = rng.next_usize(120);
+            buf.resize(len, 0);
+            rng.fill_bytes(&mut buf);
+            let candidate = format!("skaddr2_{}", BASE64URL_NOPAD.encode(&buf));
+            let _ = PeerAddr::decode(&candidate);
+        }
+    }
+
+    assert!(t0.elapsed().as_secs() < 5, "skaddr2 fuzz exceeded budget");
 }
