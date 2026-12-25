@@ -76,8 +76,8 @@ async fn run_async() -> Result<(), String> {
     )
     .map_err(|e| format!("stdout write failed: {e}"))?;
 
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().map_err(|e| format!("keygen: {e}"))?;
+    let client_kp = NodeKeypair::generate().map_err(|e| format!("keygen: {e}"))?;
     let host_rev = Arc::new(RevocationSet::new());
     let client_rev = Arc::new(RevocationSet::new());
 

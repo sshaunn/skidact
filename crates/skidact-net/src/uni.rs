@@ -12,6 +12,9 @@ use tokio::time::timeout;
 
 use crate::codec::now_unix_s;
 use crate::config::{MAX_ALLOWED_UNI_BYTES, MAX_CONCURRENT_STREAMS};
+use crate::error_codes::{
+    BAD_REQUEST, EXPIRED, PAYLOAD_TOO_LARGE, RATE_LIMITED, REVOKED, TIMEOUT_OR_CANCEL,
+};
 use crate::rpc::{PeerSession, SessionState, UNI_PRIORITY};
 use crate::uni_codec::{
     read_uni_header, read_uni_payload, write_uni_frame, UniHeaderError, UniWriteError,
@@ -61,7 +64,7 @@ struct ResetOnDrop(Option<SendStream>);
 impl Drop for ResetOnDrop {
     fn drop(&mut self) {
         if let Some(mut s) = self.0.take() {
-            let _ = s.reset(408u32.into());
+            let _ = s.reset(TIMEOUT_OR_CANCEL.into());
         }
     }
 }
@@ -313,7 +316,7 @@ async fn accept_uni_loop(st: Arc<SessionState>) {
             res = st.conn.accept_uni() => {
                 let Ok(mut recv) = res else { break; };
                 let Ok(permit) = Arc::clone(&stream_sem).try_acquire_owned() else {
-                    let _ = recv.stop(429u32.into());
+                    let _ = recv.stop(RATE_LIMITED.into());
                     continue;
                 };
                 handlers.spawn(handle_uni_stream(Arc::clone(&st), recv, permit));
@@ -334,37 +337,37 @@ async fn handle_uni_stream(
     let res = timeout(st.cfg.stream_timeout, async {
         let hdr = match read_uni_header(&mut recv, max_bytes).await {
             Ok(h) => h,
-            Err(UniHeaderError::TooLarge) => return drop(recv.stop(413u32.into())),
-            Err(_) => return drop(recv.stop(400u32.into())),
+            Err(UniHeaderError::TooLarge) => return drop(recv.stop(PAYLOAD_TOO_LARGE.into())),
+            Err(_) => return drop(recv.stop(BAD_REQUEST.into())),
         };
         if let Some(ref vt) = st.peer_vt {
             let Ok(now_s) = now_unix_s() else {
-                st.conn.close(401u32.into(), b"expired");
+                st.conn.close(EXPIRED.into(), b"expired");
                 return;
             };
             if now_s.max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
-                st.conn.close(401u32.into(), b"expired");
+                st.conn.close(EXPIRED.into(), b"expired");
                 return;
             }
             if st.revocations.is_revoked(&vt.ticket_id()) {
-                st.conn.close(403u32.into(), b"revoked");
+                st.conn.close(REVOKED.into(), b"revoked");
                 return;
             }
             if !vt.can_pub(&hdr.topic) {
-                let _ = recv.stop(403u32.into());
+                let _ = recv.stop(REVOKED.into());
                 return;
             }
         }
         if !st.uni_demux.has_interest(&hdr.topic) {
-            let _ = recv.stop(403u32.into());
+            let _ = recv.stop(REVOKED.into());
             return;
         }
         if st.uni_demux.try_reject_if_all_drop_newest_full(&hdr.topic) {
-            let _ = recv.stop(429u32.into());
+            let _ = recv.stop(RATE_LIMITED.into());
             return;
         }
         let Ok(payload) = read_uni_payload(&mut recv, hdr.payload_len).await else {
-            let _ = recv.stop(408u32.into());
+            let _ = recv.stop(TIMEOUT_OR_CANCEL.into());
             return;
         };
         let frame = UniFrame {
@@ -374,11 +377,11 @@ async fn handle_uni_stream(
             payload,
         };
         if !st.uni_demux.dispatch(frame) {
-            let _ = recv.stop(429u32.into());
+            let _ = recv.stop(RATE_LIMITED.into());
         }
     })
     .await;
     if res.is_err() {
-        let _ = recv.stop(408u32.into());
+        let _ = recv.stop(TIMEOUT_OR_CANCEL.into());
     }
 }

@@ -6,12 +6,10 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use crate::auth::{decode_hex, encode_hex, AuthError};
 
 /// Generates a 128-bit cryptographically random ticket ID from OS CSPRNG.
-pub fn random_ticket_id() -> [u8; 16] {
+pub fn random_ticket_id() -> Result<[u8; 16], AuthError> {
     let mut id = [0u8; 16];
-    if getrandom::fill(&mut id).is_err() {
-        std::process::abort();
-    }
-    id
+    getrandom::fill(&mut id).map_err(|_| AuthError::RngFailed)?;
+    Ok(id)
 }
 
 /// 32-byte Ed25519 public node identifier.
@@ -64,12 +62,10 @@ impl fmt::Debug for NodeKeypair {
 
 impl NodeKeypair {
     /// Generates a fresh random Ed25519 keypair from OS CSPRNG.
-    pub fn generate() -> Self {
+    pub fn generate() -> Result<Self, AuthError> {
         let mut seed = Zeroizing::new([0u8; 32]);
-        if getrandom::fill(&mut *seed).is_err() {
-            std::process::abort();
-        }
-        Self(SigningKey::from_bytes(&seed))
+        getrandom::fill(&mut *seed).map_err(|_| AuthError::RngFailed)?;
+        Ok(Self(SigningKey::from_bytes(&seed)))
     }
 
     /// Constructs a keypair from a 32-byte secret seed.

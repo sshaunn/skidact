@@ -34,11 +34,11 @@ fn make_raw_invite_json(node_id: NodeId, relays: &[&str], ticket: &[u8]) -> Stri
 
 #[test]
 fn invite_ssrf_and_decode_guards() {
-    let kp = NodeKeypair::generate();
+    let kp = NodeKeypair::generate().unwrap();
     let ticket = UnverifiedTicket::issue(
         &kp,
         kp.id().0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         now_s(),
         now_s() + 60,
         0,
@@ -75,9 +75,9 @@ fn invite_ssrf_and_decode_guards() {
 
 #[tokio::test]
 async fn quic_one_way_handshake_rpc_and_peer_link() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
-    let rogue_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let rogue_kp = NodeKeypair::generate().unwrap();
 
     let host = Arc::new(
         NetNode::bind(
@@ -142,7 +142,10 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
 
     // Unauthorized service rejected by ticket.can_pub
     let rej = link.call("skidact.approval", b"x".to_vec()).await;
-    assert!(matches!(rej, Err(RpcCallError::Rejected(_))));
+    assert!(matches!(
+        rej,
+        Err(RpcCallError::AuthRejected(AuthError::PolicyDenied))
+    ));
 
     // Invalid service rejected before send
     let bad = link.call("bad service!", b"x".to_vec()).await;
@@ -171,7 +174,7 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
 
 #[tokio::test]
 async fn net_config_invite_errors_and_short_ttl_expiry() {
-    let kp = NodeKeypair::generate();
+    let kp = NodeKeypair::generate().unwrap();
     for bad_url in [
         "http://insecure.example.com",
         "https://localhost./",
@@ -197,8 +200,8 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
     ));
 
     // Short TTL session expires cleanly with DisconnectReason::Expired
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -237,9 +240,9 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
 
 #[tokio::test]
 async fn max_peers_one_capacity_without_deadlock() {
-    let host_kp = NodeKeypair::generate();
-    let c1_kp = NodeKeypair::generate();
-    let c2_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let c1_kp = NodeKeypair::generate().unwrap();
+    let c2_kp = NodeKeypair::generate().unwrap();
 
     let host = Arc::new(
         NetNode::bind(
@@ -318,8 +321,8 @@ async fn max_peers_one_capacity_without_deadlock() {
 
 #[tokio::test]
 async fn expired_invite_hits_terminal_without_reconnect_storm() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -342,7 +345,7 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
     let expired_ticket = UnverifiedTicket::issue(
         &host_kp,
         client_kp.id().0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         now_s().saturating_sub(120),
         now_s().saturating_sub(60),
         0,
@@ -381,9 +384,9 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     assert!(!NetError::Timeout.to_string().is_empty());
     assert!(!RpcCallError::NotSent("x".into()).to_string().is_empty());
 
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
-    let wrong_issuer = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let wrong_issuer = NodeKeypair::generate().unwrap();
 
     // RelayOnly with valid HTTPS relay URL binds cleanly without IP transports
     let relay_node = NetNode::bind(
@@ -419,7 +422,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     let bad_ticket = UnverifiedTicket::issue(
         &wrong_issuer,
         client_kp.id().0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         now_s().saturating_sub(10),
         now_s() + 60,
         0,
@@ -512,7 +515,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     ));
 
     // host accept_peer unauthorized peer (403)
-    let rogue_kp = NodeKeypair::generate();
+    let rogue_kp = NodeKeypair::generate().unwrap();
     let rogue_node = NetNode::bind(
         &rogue_kp,
         Arc::new(RevocationSet::new()),
@@ -534,11 +537,11 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
 
 #[test]
 fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
-    let kp = NodeKeypair::generate();
+    let kp = NodeKeypair::generate().unwrap();
     let ticket = UnverifiedTicket::issue(
         &kp,
         kp.id().0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         now_s(),
         now_s() + 60,
         0,
@@ -572,8 +575,8 @@ fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
 
 #[tokio::test]
 async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -670,9 +673,9 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
 
 #[tokio::test]
 async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
-    let host_kp = NodeKeypair::generate();
-    let stalled_kp = NodeKeypair::generate();
-    let legit_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let stalled_kp = NodeKeypair::generate().unwrap();
+    let legit_kp = NodeKeypair::generate().unwrap();
 
     let host = Arc::new(
         NetNode::bind(
@@ -703,7 +706,7 @@ async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
     let raw_addr = EndpointAddr::new(host_pk)
         .with_addrs(inv.direct_addrs().into_iter().map(TransportAddr::Ip));
     let _stalled_conn = stalled_ep
-        .connect(raw_addr, b"skidact/net/2")
+        .connect(raw_addr, b"skidact/net/3")
         .await
         .unwrap();
 
@@ -749,8 +752,8 @@ async fn setup_uni_pair(
     ),
     String,
 > {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().map_err(|e| format!("keygen: {e}"))?;
+    let client_kp = NodeKeypair::generate().map_err(|e| format!("keygen: {e}"))?;
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -841,8 +844,8 @@ async fn uni_stream_default_disabled_rejects_local_and_remote() {
 
 #[tokio::test]
 async fn uni_stream_sktk_403_and_401_expiry() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -1011,8 +1014,8 @@ async fn uni_stream_drop_oldest_and_drop_newest_429() {
 
 #[tokio::test]
 async fn uni_stream_try_send_saturation_stats_and_peer_link() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -1223,8 +1226,8 @@ async fn drop_oldest_concurrent_topics_do_not_drop_each_other() {
 
 #[tokio::test]
 async fn datagram_send_recv_filtered_and_peer_link() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -1297,9 +1300,9 @@ async fn datagram_send_recv_filtered_and_peer_link() {
 
 #[tokio::test]
 async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
-    let host_kp = NodeKeypair::generate();
-    let issuer2 = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let issuer2 = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let revocations = Arc::new(RevocationSet::new());
 
     let host = Arc::new(
@@ -1331,7 +1334,7 @@ async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let tid = skidact_core::auth::random_ticket_id();
+    let tid = skidact_core::auth::random_ticket_id().unwrap();
     let tik = skidact_core::auth::UnverifiedTicket::issue(
         &issuer2,
         client_kp.id().0,
@@ -1388,8 +1391,8 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
     use skidact_net::LinkState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -1444,7 +1447,7 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
             let tik = skidact_core::auth::UnverifiedTicket::issue(
                 &kp,
                 client_id,
-                skidact_core::auth::random_ticket_id(),
+                skidact_core::auth::random_ticket_id().unwrap(),
                 now - 5,
                 now + 60 + count as u64,
                 0,
@@ -1506,8 +1509,8 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
 
 #[tokio::test]
 async fn private_relay_config_window_overrides_and_network_change() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     // Private relay URL fails without allow_private_relays, succeeds with it.
     let private_cfg = NetConfig::default()
         .with_relay_urls(vec!["https://127.0.0.1:8443".into()])
@@ -1540,8 +1543,8 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
     use skidact_net::LinkState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let revocations = Arc::new(RevocationSet::new());
     let host = Arc::new(
         NetNode::bind(
@@ -1604,7 +1607,7 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
-            let tid = skidact_core::auth::random_ticket_id();
+            let tid = skidact_core::auth::random_ticket_id().unwrap();
             if let Ok(mut g) = tid_slot.lock() {
                 *g = tid;
             }
@@ -1677,8 +1680,8 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
 
 #[tokio::test]
 async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -1756,8 +1759,8 @@ async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
 async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
     use skidact_net::{CongestionControl, PeerAddr};
 
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -1896,8 +1899,8 @@ async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
 
 #[tokio::test]
 async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -1939,7 +1942,7 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
     let hsess1 = acc1.await.unwrap();
 
     // Unauthenticated reconnect with bad issuer must NOT evict live hsess1.
-    let bad_kp = NodeKeypair::generate();
+    let bad_kp = NodeKeypair::generate().unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1947,7 +1950,7 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
     let bad_tik = skidact_core::auth::UnverifiedTicket::issue(
         &bad_kp,
         client_kp.id().0,
-        skidact_core::auth::random_ticket_id(),
+        skidact_core::auth::random_ticket_id().unwrap(),
         now.saturating_sub(1),
         now + 60,
         0,
@@ -1990,10 +1993,10 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
 ) {
     use skidact_core::auth::FLAG_ONE_TIME;
 
-    let issuer = NodeKeypair::generate();
-    let host_kp = NodeKeypair::generate();
+    let issuer = NodeKeypair::generate().unwrap();
+    let host_kp = NodeKeypair::generate().unwrap();
     let host_id = host_kp.id();
-    let client_kp = NodeKeypair::generate();
+    let client_kp = NodeKeypair::generate().unwrap();
     let client_id = client_kp.id();
     let host = Arc::new(
         NetNode::bind(
@@ -2026,7 +2029,7 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
     let one_time_tik = UnverifiedTicket::issue(
         &issuer,
         client_id.0,
-        skidact_core::auth::random_ticket_id(),
+        skidact_core::auth::random_ticket_id().unwrap(),
         now.saturating_sub(1),
         now + 60,
         FLAG_ONE_TIME,
@@ -2046,7 +2049,7 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
     let valid_tik = UnverifiedTicket::issue(
         &issuer,
         client_id.0,
-        skidact_core::auth::random_ticket_id(),
+        skidact_core::auth::random_ticket_id().unwrap(),
         now.saturating_sub(1),
         now + 60,
         0,
@@ -2119,7 +2122,7 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
 
 #[tokio::test]
 async fn v011_1_accept_peer_returns_closed_and_invite_6to4_unknown_fields_rejected() {
-    let kp = NodeKeypair::generate();
+    let kp = NodeKeypair::generate().unwrap();
     let kp_id = kp.id();
     let node = NetNode::bind(&kp, Arc::new(RevocationSet::new()), NetConfig::default())
         .await
@@ -2151,8 +2154,8 @@ async fn v011_1_accept_peer_returns_closed_and_invite_6to4_unknown_fields_reject
 
 #[tokio::test]
 async fn wave1_peer_link_replaced_409_terminates_without_reconnect_loop() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host_rev = Arc::new(RevocationSet::new());
     let client_rev = Arc::new(RevocationSet::new());
 
@@ -2245,8 +2248,8 @@ async fn wave1_peer_link_replaced_409_terminates_without_reconnect_loop() {
 
 #[tokio::test]
 async fn wave1_sync_methods_work_from_non_tokio_os_thread() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,
@@ -2304,8 +2307,8 @@ async fn wave1_sync_methods_work_from_non_tokio_os_thread() {
 
 #[tokio::test]
 async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
-    let host_kp = NodeKeypair::generate();
-    let client_kp = NodeKeypair::generate();
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
     let host = Arc::new(
         NetNode::bind(
             &host_kp,

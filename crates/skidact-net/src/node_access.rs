@@ -6,6 +6,7 @@ use iroh::endpoint::Connection;
 use skidact_core::auth::{NodeId, RevocationSet};
 use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
 
+use crate::error_codes::{CAPACITY_EXCEEDED, EXPIRED, REPLACED, REVOKED};
 use crate::{NetConfig, NetError, PeerSession};
 
 #[derive(Debug, Clone)]
@@ -61,7 +62,7 @@ impl AccessPolicy {
         });
         if let Some(list) = conns {
             for (_, conn) in list {
-                conn.close(403u32.into(), b"revoked");
+                conn.close(REVOKED.into(), b"revoked");
             }
         }
     }
@@ -110,7 +111,7 @@ impl AccessPolicy {
             }
         });
         if let Some(conn) = evicted {
-            conn.close(409u32.into(), b"replaced");
+            conn.close(REPLACED.into(), b"replaced");
             true
         } else {
             false
@@ -231,13 +232,13 @@ pub(crate) async fn accept_replacing_oldest(
     {
         Ok(v) => v,
         Err(e) => {
-            conn.close(401u32.into(), b"unauthorized");
+            conn.close(EXPIRED.into(), b"unauthorized");
             let _ = ctx.accept_tx.try_send(Err(e));
             return;
         }
     };
     if !ctx.access.is_peer_allowed(&peer_id) {
-        conn.close(403u32.into(), b"revoked");
+        conn.close(REVOKED.into(), b"revoked");
         let _ = ctx.accept_tx.try_send(Err(NetError::UnauthorizedPeer));
         return;
     }
@@ -256,7 +257,7 @@ pub(crate) async fn accept_replacing_oldest(
             peer_id,
         ) {
             if !slot.try_attach_conn_if_allowed(&ctx.access, conn.clone()) {
-                conn.close(403u32.into(), b"revoked");
+                conn.close(REVOKED.into(), b"revoked");
                 let _ = ctx.accept_tx.try_send(Err(NetError::UnauthorizedPeer));
                 return;
             }
@@ -273,12 +274,12 @@ pub(crate) async fn accept_replacing_oldest(
             return;
         }
         if !evicted || tokio::time::Instant::now() >= deadline {
-            conn.close(503u32.into(), b"capacity");
+            conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
             let _ = ctx.accept_tx.try_send(Err(NetError::CapacityExceeded));
             return;
         }
         if tokio::time::timeout_at(deadline, notified).await.is_err() {
-            conn.close(503u32.into(), b"capacity");
+            conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
             let _ = ctx.accept_tx.try_send(Err(NetError::CapacityExceeded));
             return;
         }

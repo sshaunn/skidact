@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
-use skidact_core::canonical::{action_digest, canonicalize_json, parse_strict_json, schema_hash};
+use skidact_core::canonical::{action_digest, canonicalize_json_str, schema_hash};
 use skidact_core::gate::{
     ApprovalVerifier, PendingApproval, PendingApprovalStore, MAX_APPROVAL_TTL_S,
 };
@@ -116,8 +116,10 @@ fn run() -> Result<(), String> {
     )
     .map_err(|e| format!("stdout write failed: {e}"))?;
 
-    let issuer = NodeKeypair::generate();
-    let subject = NodeKeypair::generate().id();
+    let issuer = NodeKeypair::generate().map_err(|e| format!("keygen: {e}"))?;
+    let subject = NodeKeypair::generate()
+        .map_err(|e| format!("keygen: {e}"))?
+        .id();
     let issuer_pk = issuer.id().0;
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -270,9 +272,8 @@ fn run() -> Result<(), String> {
     let sample_json = r#"{"tool":"ax_set_value","args":{"handle":"e1:n42","value":"hello","nested":{"a":1,"b":[true,false,"ok"]}},"nonce":987654}"#;
     let peer = NodeId([3u8; 32]);
     bench_loop(&mut out, "canonical_json_blake3", 500, 20_000, |_| {
-        let parsed = parse_strict_json(sample_json).map_err(|e| format!("parse: {e}"))?;
-        let canon = canonicalize_json(&parsed).map_err(|e| format!("canon: {e}"))?;
-        let sh = schema_hash(&parsed).map_err(|e| format!("schema_hash: {e}"))?;
+        let canon = canonicalize_json_str(sample_json).map_err(|e| format!("canon: {e}"))?;
+        let sh = schema_hash(sample_json).map_err(|e| format!("schema_hash: {e}"))?;
         let digest = action_digest(&peer, "ax_set_value", &sh, &canon, "appr_1");
         black_box(digest);
         Ok(())

@@ -25,6 +25,7 @@ pub enum GateError {
     Denied,
     InvalidTicket(String),
     AuthDenied(String),
+    RngFailed,
 }
 
 impl fmt::Display for GateError {
@@ -104,8 +105,9 @@ impl<M: Clone> PendingApprovalStore<M> {
         }
     }
 
-    pub fn new_approval_id() -> String {
-        format!("appr_{}", encode_hex(&random_ticket_id()))
+    pub fn new_approval_id() -> Result<String, GateError> {
+        let tid = random_ticket_id().map_err(|_| GateError::RngFailed)?;
+        Ok(format!("appr_{}", encode_hex(&tid)))
     }
 
     pub fn insert(&self, item: PendingApproval<M>, now_unix_s: u64) -> Result<(), GateError> {

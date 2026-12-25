@@ -13,13 +13,14 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 dead_code = "deny"
 unused_imports = "deny"
 unused_must_use = "deny"
 unreachable_code = "deny"
 unreachable_patterns = "deny"
 rust_2018_idioms = { level = "deny", priority = -1 }
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(skidact_unstable)'] }
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }

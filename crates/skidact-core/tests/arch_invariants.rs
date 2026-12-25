@@ -140,7 +140,14 @@ fn invariant_1_strict_crate_dag() {
     let Ok(core_toml) = read_text(&root.join("crates/skidact-core/Cargo.toml")) else {
         panic!("failed to read crates/skidact-core/Cargo.toml");
     };
-    for forbidden in ["tokio", "iroh", "cidre", "skidact-net", "skidact-os"] {
+    for forbidden in [
+        "tokio",
+        "iroh",
+        "cidre",
+        "serde_json",
+        "skidact-net",
+        "skidact-os",
+    ] {
         assert!(
             !has_dependency_key(&core_toml, forbidden),
             "crates/skidact-core/Cargo.toml must forbid dependency `{forbidden}`"
@@ -350,6 +357,8 @@ fn invariant_5_clippy_disallowed_methods() {
         "iroh::endpoint::Builder::proxy_from_env",
         "std::env::set_var",
         "std::env::remove_var",
+        "std::process::exit",
+        "std::process::abort",
     ];
     for method in required {
         assert!(
@@ -435,5 +444,43 @@ fn invariant_7_zero_bin_targets_in_crates() {
         assert!(!main_rs.exists(), "{} must not exist", main_rs.display());
         let bin_dir = crate_dir.join("src/bin");
         assert!(!bin_dir.exists(), "{} must not exist", bin_dir.display());
+    }
+}
+
+#[test]
+fn invariant_9_zero_allow_attributes_in_crate_src() {
+    let Ok(root) = workspace_root() else {
+        panic!("workspace_root failed");
+    };
+    let Ok(files) = all_crate_src_files(&root) else {
+        panic!("failed to list crate src files");
+    };
+    for path in files {
+        let Ok(content) = read_text(&path) else {
+            panic!("failed to read {}", path.display());
+        };
+        assert!(
+            !content.contains("#[allow(") && !content.contains("#![allow("),
+            "forbidden allow attribute found in {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn invariant_10_forbid_expect_used_in_crate_libs() {
+    let Ok(root) = workspace_root() else {
+        panic!("workspace_root failed");
+    };
+    for crate_name in ["skidact-core", "skidact-net", "skidact-os"] {
+        let lib_path = root.join("crates").join(crate_name).join("src/lib.rs");
+        let Ok(content) = read_text(&lib_path) else {
+            panic!("failed to read {}", lib_path.display());
+        };
+        assert!(
+            content.contains("#![cfg_attr(not(test), forbid(clippy::expect_used))]"),
+            "{} must contain `#![cfg_attr(not(test), forbid(clippy::expect_used))]`",
+            lib_path.display()
+        );
     }
 }

@@ -7,6 +7,7 @@ use skidact_core::auth::{validate_topic_name, NodeId, MAX_TOPIC_LEN};
 use tokio::sync::Notify;
 
 use crate::codec::now_unix_s;
+use crate::error_codes::{EXPIRED, REVOKED};
 use crate::rpc::{PeerSession, SessionState};
 use crate::UniSendError;
 
@@ -364,15 +365,15 @@ async fn accept_datagrams(st: Arc<SessionState>) {
                 };
                 if let Some(ref vt) = st.peer_vt {
                     let Ok(now_s) = now_unix_s() else {
-                        st.conn.close(401u32.into(), b"expired");
+                        st.conn.close(EXPIRED.into(), b"expired");
                         break;
                     };
                     if now_s.max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
-                        st.conn.close(401u32.into(), b"expired");
+                        st.conn.close(EXPIRED.into(), b"expired");
                         break;
                     }
                     if st.revocations.is_revoked(&vt.ticket_id()) {
-                        st.conn.close(403u32.into(), b"revoked");
+                        st.conn.close(REVOKED.into(), b"revoked");
                         break;
                     }
                     if !vt.can_pub(&topic) {

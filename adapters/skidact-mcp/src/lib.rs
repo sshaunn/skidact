@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), forbid(clippy::expect_used))]
 //! MCP gateway adapter and CLI built on `skidact-core` and `skidact-net`.
 
 pub mod cli;

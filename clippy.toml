@@ -14,4 +14,6 @@ disallowed-methods = [
   { path = "iroh::endpoint::Builder::proxy_from_env", reason = "zero ambient authority: configure relay/proxy explicitly via NetConfig" },
   { path = "std::env::set_var", reason = "zero ambient authority: never mutate process environment" },
   { path = "std::env::remove_var", reason = "zero ambient authority: never mutate process environment" },
+  { path = "std::process::exit", reason = "FFI-friendly: never terminate host process" },
+  { path = "std::process::abort", reason = "FFI-friendly: never abort host process" },
 ]

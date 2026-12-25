@@ -32,14 +32,14 @@ impl XorShift64 {
 fn fuzz_unverified_ticket_decode_and_verify() {
     let t0 = Instant::now();
     let mut rng = XorShift64(0x5EED_C0DE_0001_0001);
-    let issuer = NodeKeypair::generate();
-    let peer = NodeKeypair::generate();
+    let issuer = NodeKeypair::generate().unwrap();
+    let peer = NodeKeypair::generate().unwrap();
     let rev = RevocationSet::new();
 
     let valid_raw = UnverifiedTicket::issue(
         &issuer,
         peer.id().0,
-        random_ticket_id(),
+        random_ticket_id().unwrap(),
         1_700_000_000,
         1_700_000_600,
         0,
@@ -84,7 +84,7 @@ fn fuzz_unverified_ticket_decode_and_verify() {
 #[cfg(feature = "canonical")]
 #[test]
 fn fuzz_strict_json_and_canonicalize() {
-    use skidact_core::canonical::{canonicalize_json, parse_strict_json};
+    use skidact_core::canonical::canonicalize_json_str;
 
     let t0 = Instant::now();
     let mut rng = XorShift64(0x5EED_C0DE_0002_0002);
@@ -105,7 +105,7 @@ fn fuzz_strict_json_and_canonicalize() {
     ];
 
     let deep_open = "[".repeat(80) + "1" + &"]".repeat(80);
-    assert!(parse_strict_json(&deep_open).is_err());
+    assert!(canonicalize_json_str(&deep_open).is_err());
 
     let mut mutated = String::with_capacity(256);
     for i in 0..12_000usize {
@@ -143,17 +143,67 @@ fn fuzz_strict_json_and_canonicalize() {
             }
         }
 
-        if let Ok(val) = parse_strict_json(&mutated) {
-            let canon = canonicalize_json(&val);
-            if let Ok(canon_str) = canon {
-                let reparsed = parse_strict_json(&canon_str);
-                assert!(reparsed.is_ok(), "canonical JSON must re-parse");
-            }
+        if let Ok(canon_str) = canonicalize_json_str(&mutated) {
+            let reparsed = canonicalize_json_str(&canon_str);
+            assert!(reparsed.is_ok(), "canonical JSON must re-parse");
         }
     }
 
     assert!(
         t0.elapsed().as_secs() < 5,
         "strict json fuzz exceeded budget"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fuzz_node_key_v1_and_wal_v1_disk_formats() {
+    use skidact_core::auth::load_or_create_keypair;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let t0 = Instant::now();
+    let mut rng = XorShift64(0x5EED_C0DE_0003_0003);
+    let tmp = std::env::temp_dir().join(format!("skidact_fuzz_disk_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let key_dir = tmp.join("kdir");
+    fs::create_dir(&key_dir).unwrap();
+    fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let key_path = key_dir.join("node.key");
+
+    let wal_path = tmp.join("fuzz.wal");
+    let mut buf = Vec::with_capacity(256);
+
+    for i in 0..500usize {
+        let len = match i % 4 {
+            0 => 42,
+            1 => 32,
+            2 => 20,
+            _ => rng.next_usize(160),
+        };
+        buf.resize(len, 0);
+        rng.fill_bytes(&mut buf);
+        if i % 4 == 0 && len >= 6 {
+            buf[0..4].copy_from_slice(b"SKKY");
+        }
+        fs::write(&key_path, &buf).unwrap();
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let _ = load_or_create_keypair(&key_dir);
+
+        if i % 4 == 2 && len >= 20 {
+            buf[0..4].copy_from_slice(b"SKWL");
+        }
+        fs::write(&wal_path, &buf).unwrap();
+        fs::set_permissions(&wal_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let _ = RevocationSet::with_wal_at_capacity(&wal_path, 1_700_000_000, 4);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+    assert!(
+        t0.elapsed().as_secs() < 5,
+        "disk format fuzz exceeded budget"
     );
 }

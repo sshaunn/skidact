@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Semaphore};
 
 use crate::mcp::io::{read_bounded_line, LineRead};
-use crate::mcp::strict_json::{action_topic, parse_strict_json};
+use crate::mcp::strict_json::{action_topic, canonicalize_json_str};
 use crate::mcp::wire::{McpRpcReq, McpRpcRes};
 use crate::{BoxFuture, RESERVED_EXECUTE_TOOL};
 
@@ -40,11 +40,11 @@ impl McpServer {
     }
 
     async fn handle_line(&self, line: &str, out_tx: &mpsc::Sender<String>) {
-        let Ok(val) = parse_strict_json(line) else {
+        let Ok(canon) = canonicalize_json_str(line) else {
             let _ = send_err(out_tx, Value::Null, -32700, "parse error").await;
             return;
         };
-        let Ok(req) = serde_json::from_value::<JsonRpcReq>(val) else {
+        let Ok(req) = serde_json::from_str::<JsonRpcReq>(&canon) else {
             let _ = send_err(out_tx, Value::Null, -32600, "invalid request").await;
             return;
         };
