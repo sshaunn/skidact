@@ -1,0 +1,79 @@
+# Skidact 架构与 LTS 1.x 宪章
+
+> **唯一事实源 (Single Source of Truth)** · 状态：`active` · 基线：`v0.11.1`（约束 `v0.12+` 与 Rolling `1.x` LTS）。
+> 任何对本宪章原则的修改或临时例外，必须经由 ADR 记录理由、边界与回收期限；`#[allow(...)]` 必须附带 `reason`，生产代码严禁绕过 `forbid` 红线。
+
+---
+
+## 第 I 章：结构、安全与行为硬边界
+
+1. **3-Crate 对外纯净底座 + 物理隔离**：
+   - 对外仅发布 `skidact-core` (L0) / `skidact-net` (L1) / `skidact-os` (L1) 单向 DAG：`core` 零网络/异步、`net` 禁止依赖 `os`、`os` 禁止依赖 `tokio`/`iroh`/`net`。
+   - `skidact-core` 为唯一允许公开透出的内部工作区依赖。
+   - 易变产品/编排/CLI/MCP/FFI 胶水隔离至 `adapters/*`（如 `adapters/skidact-mcp`、`adapters/skidact-ffi`）或 `--cfg skidact_unstable`；L3 应用（`AnyApp`/`FuckUU`）物理分仓隔离。
+2. **零 `unsafe` 与未来多平台铁笼边界（ADR-06 / B1）**：
+   - 对外 3 个公共 crate 永久 `#![forbid(unsafe_code)]`。
+   - 未来接入 Windows/Linux 优先使用成熟安全封装；确需自写 raw FFI 时物理隔离至独立内部笼子 crate（如 `skidact-os-sys`）单独审计。
+3. **结构红线**：
+   - **AX 零抢焦点**：`skidact-os` 默认特性禁止包含 `foreground-input`/`capture`/`clipboard`；`src/ax/` 严禁前台激活、抓屏或剪贴板调用。
+   - **零名词污染、零 bin、文件有界**：`crates/*/src/**` 严禁出现 `jsonrpc`、`skidact-mcp`、`obsidian`、`lark-cli`、`anyapp`、`fuckuu`、`h264`、`hevc`、`ffmpeg`；严禁 `[[bin]]` 或 `src/main.rs`；生产源码单文件严格 `<= 400` 行。
+4. **零 Panic、禁强退与 FFI 友好**：
+   - 外部输入永不 panic（`unwrap_used`、`expect_used`、`panic`、`indexing_slicing`、`todo`、`unimplemented`、`dbg_macro`、`disallowed_methods` 均为 `forbid`）。
+   - `clippy.toml` 禁用 `std::process::{exit,abort}`、`std::env::{set_var,remove_var}`、`iroh::endpoint::Builder::proxy_from_env` 及 `sleep`/`File::set_len`/`Read::read_to_{string,end}`/`stdin`（RNG 失败返回 `Err`）。
+   - **FFI 友好三条硬标准**：① 禁 `exit/abort`；② 跨线程回调统一 `'static + Send + Sync`；③ 核心状态机与传输句柄提供非泛型具体类型或 `dyn`-compatible 入口。
+5. **零环境隐式权威（Ambient Authority）**：
+   - `crates/*/src/**` 严禁隐式读取环境变量（`std::env::var*`，由 `arch_invariants.rs` 静态扫描锁死，不影响测试/基准）或修改进程全局状态（CWD/信号处理器/全局 logger）；代理、路径、策略一律通过 Config 显式注入。
+6. **密码学卫生与双端资源封顶**：
+   - Ed25519 强制 `verify_strict`；秘密值采用常量时间比较（公钥正常比较）；墙钟异常一律 Fail-Closed 返回 `Err`（`1.0` 不新增 `WallClock` trait）。
+   - 所有秘密类型 Drop 自动清零，`sanitize` 脱敏覆盖 `skinv*`；所有公开容量/预算/超时旋钮必须同时具备文档化的**下界与上界**并通过 getter 反映生效值；所有解析器入口强制显式输入字节上限（如 `MAX_JSON_BYTES = 1 MiB`）。
+
+---
+
+## 第 II 章：LTS 1.x API 与协议演进六大铁律
+
+1. **铁律 1 [不透明布局与双缓冲物理隔离]**：
+   - 可扩展配置/请求/输出/句柄一律字段私有 + Builder/Getter + `#[non_exhaustive]` + 禁 `Copy` + 禁元组返回；不造无类型 `AVFrameSideData` 杂物袋。
+   - 固定不可变数学/密码学值类型（`NodeId`、`TicketId`、`Rect`）豁免保留 `Copy`；公开身份/票据 ID 统一强类型 `NodeId` / `TicketId`，禁止裸 `[u8; 32]` / `[u8; 16]`；线格式硬常量允许 `pub const`，可调默认值走 `Default` + getter；内部模块私有，顶层精选 `pub use`。
+   - **普通载荷 vs 秘密载荷物理隔离**：普通大载荷收发双向统一使用 `skidact-core::SharedBytes`（零三方依赖，内部三态 `Static` / `Slice(Arc<[u8]>)` / `Owner(Arc<dyn AsRef<[u8]> + Send + Sync>)` + `Range<usize>`，`From<Vec<u8>>` 走 `Owner` 零拷贝，`len() == as_slice().len()`，`try_slice -> Option` 零 panic，`Debug` 仅印长度摘要；`skidact-net` 内部直连 `bytes = "1"` 零拷贝桥接 `write_chunk`/`read_datagram`）；秘密载荷一律使用独占、非 `Copy`、Drop 自动清零、常量时间 `PartialEq`、脱敏 `Debug`、无 `Display`/无 `serde` 的 `SecretBytes`/`SecretString`。
+2. **铁律 2 [最小正交 Trait、分层错误与全链路脱敏]**：
+   - 公开 Trait 严格二选一：**Sealed** 或 **最小正交 Open SPI**（`dyn`-compatible、`Arc`/`Box`/`&T` blanket impl、用可扩展 Request/Event 替代堆方法、禁止静默丢参默认实现与破坏 `dyn` 的裸 `async fn`、`1.x` 新增方法必带默认实现）。
+   - **分层错误**：宽错误（`AuthError`/`GateError`/`StrictJsonError`/`NetError`/`OsError`）采用不透明 `struct + #[non_exhaustive] ErrorKind (Copy + Eq + Hash) + Error::source() + 谓词`，不承诺 `Clone`/`PartialEq`/`serde`（跨状态通道广播如 `LinkState::Terminal` 包 `Arc<NetError>`）；强语义小分支错误（`RpcCallError`/`UniSendError`）保留轻量 `#[non_exhaustive] pub enum`。
+   - `Debug`/`Display` 均严禁输出密钥/票据/Token/隐私剪贴板/敏感窗口标题，且声明 `Display` 文案不属于 SemVer 契约；安全谓词与纯构造/clamp 必标 `#[must_use]`。
+3. **铁律 3 [零三方依赖泄漏、特性可加与可观测性]**：
+   - 公共签名与公共 Trait 实现零 `tokio`/`iroh`/`zeroize`/`serde_json`/`cidre` 泄漏；核心密码学与规范化免疫 Cargo feature unification（`skidact-core::canonical` 零 `serde_json` 依赖，纯 `&str` 接口）。
+   - Cargo feature 严格可加（`serde` 可选）；全目标默认构造入口在所有 target 均可编译（未支持 OS 返回 `Err(UnsupportedPlatform)`），OS 专属钩子收敛至 `platform::<os>`；严禁手写 OS/架构 POSIX 数值魔数；测试替身（`FakeClock`、`Mock*`）统一收口至 `feature = "test-util"`。
+   - **可观测性**：`skidact-core` 永久 0 日志；`skidact-net`/`skidact-os` 允许提供默认关闭的纯内部 `feature = "tracing"`（不暴露类型、不初始化全局 subscriber、严禁记录任何秘密；`net` 优先按需提供，`os` 暂保持 0 日志）。
+4. **铁律 4 [跨平台通用词表与 `skidact-os 1.0` 五大抽象面]**：
+   - 通用层只说跨平台语言：`DisplayId`/`WindowId` 完全不透明、`AxRole` 语义枚举 + 可选原始角色、`Clipboard` 以 MIME + 不透明 revision 为通用模型（非 Apple UTI/`i64`）、统一 `InputEvent` + HID/W3C `KeyCode`、小数 HiDPI 逻辑/物理坐标契约；平台专属逃生舱统一归口 `platform::<os>`。
+5. **铁律 5 [并发契约、防死锁与确定性生命周期]**：
+   - 编译期静态断言锁死公开句柄 `Send + Sync`；同步方法捕获 `rt_handle` 绝不因缺隐式运行时 panic。
+   - **后台任务分层**：Tokio 异步任务严格 0 detached `tokio::spawn`（全部受 `JoinHandle`/`JoinSet` 托管并修剪已完成句柄），且必须通过 Tokio `current_thread` 运行时集成测试（禁 `block_in_place`）；OS 工作线程（如 `NativeAx`）通过 `Arc<AtomicBool>` 取消位 + `Drop` 非阻塞关通道 + 显式 `&self` `shutdown()` 有界 `join` 管理。
+   - **`Drop` 与关停**：`Drop` 严格有界非阻塞（允许微秒级安全释放如卡键复位，严禁 `thread::join()`/网络或磁盘 `fsync`）；显式关停统一为并发幂等 `&self` `shutdown()`（使用 `OnceCell`/完成 `watch` 确保所有并发调用者均等到排空完成）。
+   - **防失唤醒与 Cancel-Safety**：禁跨 `.await` 持 `std::sync::MutexGuard`，安全路径锁中毒 Fail-Closed；条件变量式 `Notify` 必须在查状态前 `pin!(notified).enable()`（或用单锁/`watch`）并配关闭/取消回归测试；出站写/RPC cancel 发流级 reset 且语义恒为 `OutcomeUnknown`。
+6. **铁律 6 [全协议面与盘格式前向兼容]**：
+   - 覆盖全部 10+ 面：`SKTK`、`action_digest` + `schema_hash`（域分离）、`node.key`（magic+ver+CRC32C，兼容旧 32B 裸种子只读导入/升级）、`RevocationSet` WAL（magic+ver+CRC32C+持久化 `high_water_unix_s`）、`skinv*`/`skaddr*`（忽略未知可选字段）、QUIC ALPN（`1.0` 线升级切 `skidact/net/3`）+ Stream #0 握手 TLV（Critical/Optional 位）、Bidi RPC 帧（version/flags + 传输拒签码与业务错分离）、Uni/Datagram 帧、集中式 QUIC 应用错误码注册表（含 `409 -> DisconnectReason::Replaced`）、**`Skidact Canonical JSON v1`**（诚实规范 + 黄金向量，整数值浮点归一化，`MAX_JSON_BYTES = 1 MiB`）。
+
+---
+
+## 第 III 章：LTS 版本治理、机械门禁与元治理
+
+1. **版本与冻结策略**：
+   - Rolling `1.x` 主线即 LTS（`1.x` 只 `#[deprecated]` 不删，安全补丁仅发最新 minor 不回溯旧分支）。
+   - 实验性 API 仅走 `--cfg skidact_unstable`（根 `Cargo.toml` 注册 `unexpected_cfgs = { level = "deny", check-cfg = ['cfg(skidact_unstable)'] }`）。
+   - 解除 `version.workspace = true` 采用 per-crate 版本与 tag；**拆分冻结**：`skidact-core` 冻结 `1.x` 后全工作区共享 `core 1.x`，`skidact-net` 随后进 `1.0`，`skidact-os` 留 `0.x`（依赖 `core 1.x`）直至经至少 2 个真实 OS 后端实测后再进 `1.0`；`1.0.0` 正式发布前须经 `1.0.0-rc.1` 冷静期实测；`1.0` 前全工作区切至 `edition = "2024"`。
+2. **MSRV 铁律**：
+   - 按 crate 声明 `rust-version`（当前地板：`core`/`os` `1.88`，`net` `1.91`），仅 minor 可升且受限于 `<= max(6 个月前 stable, 上游依赖地板)`；CI 显式传 `RUSTUP_TOOLCHAIN` 并打印 `rustc --version` 防被 `rust-toolchain.toml` 静默覆盖。
+3. **机械化门禁矩阵**：
+
+| 门禁检查 | 工具 / 载体 | 守护目标 |
+|---|---|---|
+| 结构与防泄漏不变量 | `arch_invariants.rs` | DAG、`forbid(unsafe_code)`、零抢焦点、零污染、`<= 400` LOC、零 bin、`crates/*/src` 禁 `std::env::var*` |
+| 编译器与行为红线 | `cargo clippy` + `clippy.toml` | `forbid` 组 + `exit/abort`/`set_var`/`proxy_from_env` |
+| SemVer 破坏性拦截 | `cargo-semver-checks --all-features` | 纯 `stable` 拦截进入 `1.x` 的 crate 破坏性变更 |
+| 特性组合可加性 | `cargo-hack --feature-powerset --depth 2 --no-dev-deps` | 含全开/全关两端点编译验证 |
+| 跨平台编译与运行时 | `ubuntu-latest` CI + `current_thread` 测试 | `core` 原生 Unix、`net` Linux QUIC、`os` 跨平台存根与 `test-util` |
+| 线/盘/并发契约 | `wire_compat_v1` + 静态断言 + 回归测试 | 黄金向量、`Send + Sync`、`Debug` 脱敏、`Notify`/Cancel-Safety |
+| 供应链与测试覆盖 | `cargo deny check` + `cargo llvm-cov` | 覆盖根工作区与 `adapters/skidact-mcp`，行覆盖率 `>= 80%` |
+| API 膨胀审计（按需） | 固定日期 `nightly-YYYY-MM-DD` `cargo-public-api` | 不追浮动 `+nightly`，发版前审计公开 API 全景快照 |
+
+4. **明确不做（YAGNI）**：不做 `#![no_std]`、不做多分支 LTS 回溯、不做多 async runtime 抽象、不在 `core` 引入日志。
