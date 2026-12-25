@@ -1,11 +1,11 @@
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{Semaphore, mpsc};
 
-use crate::mcp::io::{read_bounded_line, LineRead};
+use crate::mcp::io::{LineRead, read_bounded_line};
 use crate::mcp::strict_json::{action_topic, canonicalize_json_str};
 use crate::mcp::wire::{McpRpcReq, McpRpcRes};
 use crate::{BoxFuture, RESERVED_EXECUTE_TOOL};

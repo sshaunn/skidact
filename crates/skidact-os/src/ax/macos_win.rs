@@ -142,10 +142,10 @@ pub(crate) fn select_matching_index(
     if let Some(idx) = exact {
         return Ok(idx);
     }
-    if bounds_count == 1 {
-        if let Some(idx) = by_bounds {
-            return Ok(idx);
-        }
+    if bounds_count == 1
+        && let Some(idx) = by_bounds
+    {
+        return Ok(idx);
     }
     Err(OsError::WindowNotFound)
 }

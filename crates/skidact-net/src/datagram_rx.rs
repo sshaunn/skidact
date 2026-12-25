@@ -3,8 +3,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use skidact_core::auth::NodeId;
 use skidact_core::SharedBytes;
+use skidact_core::auth::NodeId;
 use tokio::sync::Notify;
 
 const MAX_DGRAM_QUEUE_CAPACITY: usize = 4096;

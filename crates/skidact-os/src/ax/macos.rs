@@ -1,14 +1,14 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cidre::ax;
 
 use crate::ax::macos_actions::handle_perform;
-use crate::ax::macos_walk::{handle_snapshot, handle_snapshot_subtree, WorkerState};
+use crate::ax::macos_walk::{WorkerState, handle_snapshot, handle_snapshot_subtree};
 use crate::ax::macos_win::cg_list_windows;
 use crate::ax::{
     AxAction, AxBounds, AxConfig, AxFilter, AxSnapshot, BackgroundAx, ElementHandle, WindowId,
@@ -84,10 +84,10 @@ impl NativeAx {
         if let Ok(mut guard) = self.tx.lock() {
             guard.take();
         }
-        if let Ok(mut w) = self.worker.lock() {
-            if let Some(handle) = w.take() {
-                let _ = handle.join();
-            }
+        if let Ok(mut w) = self.worker.lock()
+            && let Some(handle) = w.take()
+        {
+            let _ = handle.join();
         }
     }
 

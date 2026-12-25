@@ -1,11 +1,11 @@
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use iroh::endpoint::{ConnectionError, RecvStream, SendStream};
-use skidact_core::auth::validate_topic_name;
 use skidact_core::SharedBytes;
+use skidact_core::auth::validate_topic_name;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -19,7 +19,7 @@ use crate::error_codes::{
 use crate::rpc::{PeerSession, SessionState, UNI_PRIORITY};
 use crate::stats::TransportStats;
 use crate::uni_codec::{
-    read_uni_header, read_uni_payload, write_uni_frame, UniHeaderError, UniWriteError,
+    UniHeaderError, UniWriteError, read_uni_header, read_uni_payload, write_uni_frame,
 };
 use crate::uni_demux::UniDemux;
 

@@ -1,6 +1,6 @@
 use iroh::endpoint::{RecvStream, SendStream, WriteError};
-use skidact_core::auth::{validate_topic_name, MAX_TOPIC_LEN};
 use skidact_core::SharedBytes;
+use skidact_core::auth::{MAX_TOPIC_LEN, validate_topic_name};
 
 use crate::bytes_bridge::to_bytes;
 

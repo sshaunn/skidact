@@ -2,27 +2,27 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use skidact_core::auth::{NodeKeypair, RevocationSet};
 use skidact_core::gate::{ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore};
+use skidact_mcp::BoxFuture;
 use skidact_mcp::cli::approve::{
-    sanitize_display, sign_approval_decision, validate_and_render_inspect, ApprovalClient,
+    ApprovalClient, sanitize_display, sign_approval_decision, validate_and_render_inspect,
 };
 use skidact_mcp::cli::expose::{ChildSandboxConfig, SandboxedChildMcp};
 use skidact_mcp::mcp::host::McpHost;
-use skidact_mcp::mcp::io::{read_bounded_line, LineRead, MAX_JSONRPC_LINE_BYTES};
+use skidact_mcp::mcp::io::{LineRead, MAX_JSONRPC_LINE_BYTES, read_bounded_line};
 use skidact_mcp::mcp::net_helpers::{
     bind_host_node, call_mcp, dial_invite_link, serve_mcp_session,
 };
-use skidact_mcp::mcp::protocol::{serve_mcp_stdio, RpcCallFn};
+use skidact_mcp::mcp::protocol::{RpcCallFn, serve_mcp_stdio};
 use skidact_mcp::mcp::registry::{ToolDef, ToolHandler, ToolRegistry, ToolRisk};
 use skidact_mcp::mcp::strict_json::canonicalize_json_str;
 use skidact_mcp::mcp::wire::{McpRpcReq, McpRpcRes};
-use skidact_mcp::BoxFuture;
 use skidact_net::Invite;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -778,7 +778,7 @@ async fn mcp_host_error_and_auth_paths() {
 
 #[test]
 fn v011_1_approve_single_line_header_expiry_and_cli_help() {
-    use skidact_core::auth::{encode_hex, NodeKeypair, UnverifiedTicket};
+    use skidact_core::auth::{NodeKeypair, UnverifiedTicket, encode_hex};
     use skidact_core::canonical::{canonicalize_json_str, schema_hash};
     use skidact_mcp::cli::approve::{
         sanitize_display, sign_approval_decision, validate_and_render_inspect,
@@ -817,9 +817,10 @@ fn v011_1_approve_single_line_header_expiry_and_cli_help() {
     let tik_bytes = skidact_core::auth::decode_hex(&ticket_hex).unwrap();
     let uv = UnverifiedTicket::decode(&tik_bytes).unwrap();
     let rev = skidact_core::auth::RevocationSet::new();
-    assert!(uv
-        .verify(&approver.id(), &peer.id(), now_s + 31, true, &rev, false)
-        .is_err());
+    assert!(
+        uv.verify(&approver.id(), &peer.id(), now_s + 31, true, &rev, false)
+            .is_err()
+    );
 
     let expired_item = ApprovalInspect {
         expires_at_unix_s: now_s.saturating_sub(1),
@@ -852,7 +853,7 @@ async fn v011_1_io_bounds_expose_poison_and_host_guard() {
     use skidact_core::gate::ApprovalVerifier;
     use skidact_mcp::cli::expose::{ChildSandboxConfig, SandboxedChildMcp};
     use skidact_mcp::mcp::host::McpHost;
-    use skidact_mcp::mcp::io::{read_bounded_line, LineRead};
+    use skidact_mcp::mcp::io::{LineRead, read_bounded_line};
     use skidact_mcp::mcp::registry::ToolRegistry;
     use skidact_mcp::mcp::wire::{McpRpcReq, McpRpcRes};
     use std::collections::BTreeSet;
@@ -900,11 +901,13 @@ async fn v011_1_io_bounds_expose_poison_and_host_guard() {
     Arc::new(bad_child).register_into(&mut reg).unwrap();
     let echo_handler = reg.get("echo").unwrap().clone();
     assert!(echo_handler.execute(serde_json::json!({})).await.is_err());
-    assert!(echo_handler
-        .execute(serde_json::json!({}))
-        .await
-        .unwrap_err()
-        .contains("poisoned"));
+    assert!(
+        echo_handler
+            .execute(serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .contains("poisoned")
+    );
 
     // 3. mcp/host.rs: McpHost unknown approval_id + list_tools + ExecutingGuard rollback.
     let approver = NodeKeypair::generate().unwrap();
@@ -965,7 +968,7 @@ async fn v011_1_io_bounds_expose_poison_and_host_guard() {
 
 #[test]
 fn wave1_approve_decision_and_header_edges() {
-    use skidact_core::auth::{encode_hex, NodeKeypair};
+    use skidact_core::auth::{NodeKeypair, encode_hex};
     use skidact_core::canonical::schema_hash;
     use skidact_mcp::cli::approve::{sign_approval_decision, validate_and_render_inspect};
     use skidact_mcp::mcp::wire::ApprovalInspect;
@@ -1039,7 +1042,7 @@ fn wave1_approve_decision_and_header_edges() {
 
 #[test]
 fn wave2_mcp_host_registry_and_inspect_edges() {
-    use skidact_core::auth::{encode_hex, NodeKeypair, RevocationSet};
+    use skidact_core::auth::{NodeKeypair, RevocationSet, encode_hex};
     use skidact_core::canonical::schema_hash;
     use skidact_core::gate::ApprovalVerifier;
     use skidact_mcp::cli::approve::{sign_approval_decision, validate_and_render_inspect};
@@ -1072,30 +1075,38 @@ fn wave2_mcp_host_registry_and_inspect_edges() {
         canon_args: "{}".into(),
         expires_at_unix_s: u64::MAX,
     };
-    assert!(validate_and_render_inspect(&ApprovalInspect {
-        input_schema_canon: "{bad".into(),
-        ..base.clone()
-    })
-    .is_err());
-    assert!(validate_and_render_inspect(&ApprovalInspect {
-        schema_hash_hex: "00".repeat(32),
-        ..base.clone()
-    })
-    .is_err());
-    assert!(validate_and_render_inspect(&ApprovalInspect {
-        canon_args: "{bad".into(),
-        ..base.clone()
-    })
-    .is_err());
-    assert!(sign_approval_decision(
-        &kp,
-        &ApprovalInspect {
-            expires_at_unix_s: 1,
-            ..base
-        },
-        "a.1",
-    )
-    .is_err());
+    assert!(
+        validate_and_render_inspect(&ApprovalInspect {
+            input_schema_canon: "{bad".into(),
+            ..base.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        validate_and_render_inspect(&ApprovalInspect {
+            schema_hash_hex: "00".repeat(32),
+            ..base.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        validate_and_render_inspect(&ApprovalInspect {
+            canon_args: "{bad".into(),
+            ..base.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        sign_approval_decision(
+            &kp,
+            &ApprovalInspect {
+                expires_at_unix_s: 1,
+                ..base
+            },
+            "a.1",
+        )
+        .is_err()
+    );
 
     let mut reg = ToolRegistry::new();
     let empty_def = ToolDef::new("", "empty", json!({}), ToolRisk::ReadOnly).unwrap();

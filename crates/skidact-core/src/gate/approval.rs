@@ -2,7 +2,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use crate::auth::{encode_hex, random_ticket_id, NodeId};
+use crate::auth::{NodeId, encode_hex, random_ticket_id};
 use crate::gate::{GateError, GateErrorKind};
 
 pub const MAX_PENDING_APPROVALS: usize = 128;
@@ -315,15 +315,14 @@ impl<M: Clone> PendingApprovalStore<M> {
         ticket_bytes: Vec<u8>,
         approver_id: NodeId,
     ) {
-        if let Ok(mut g) = self.state.lock() {
-            if let Some(item) = g.items.get_mut(approval_id) {
-                if matches!(item.status, ApprovalStatus::Executing) {
-                    item.status = ApprovalStatus::Approved {
-                        ticket_bytes,
-                        approver_id,
-                    };
-                }
-            }
+        if let Ok(mut g) = self.state.lock()
+            && let Some(item) = g.items.get_mut(approval_id)
+            && matches!(item.status, ApprovalStatus::Executing)
+        {
+            item.status = ApprovalStatus::Approved {
+                ticket_bytes,
+                approver_id,
+            };
         }
     }
 

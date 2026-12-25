@@ -4,14 +4,14 @@ use iroh::endpoint::{
     ApplicationClose, Connection, ConnectionError, RecvStream, SendStream, VarInt,
 };
 use skidact_core::auth::{
-    AuthErrorKind, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket, FLAG_ONE_TIME,
-    MAX_TICKET_BYTES,
+    AuthErrorKind, FLAG_ONE_TIME, MAX_TICKET_BYTES, NodeId, RevocationSet, UnverifiedTicket,
+    VerifiedTicket,
 };
 use tokio::time::timeout;
 
+use crate::NetError;
 use crate::error_codes::{CAPACITY_EXCEEDED, EXPIRED, REVOKED};
 use crate::rpc::RPC_PRIORITY;
-use crate::NetError;
 
 const HANDSHAKE_VER: u8 = 1;
 const TAG_TICKET: u16 = 0x8001;

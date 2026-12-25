@@ -5,10 +5,10 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::{EndpointAddr, PublicKey, RelayUrl, TransportAddr};
 use serde::{Deserialize, Serialize};
 
+use crate::NetError;
 use crate::node_access::sanitize_addr;
 use crate::ssrf::validate_relay_url_safe;
-use crate::NetError;
-use skidact_core::auth::{NodeId, UnverifiedTicket, MAX_TICKET_BYTES};
+use skidact_core::auth::{MAX_TICKET_BYTES, NodeId, UnverifiedTicket};
 
 const INVITE_PREFIX: &str = "skinv2_";
 const INVITE_VER: u8 = 2;
@@ -260,7 +260,7 @@ impl Invite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skidact_core::auth::{random_ticket_id, NodeKeypair};
+    use skidact_core::auth::{NodeKeypair, random_ticket_id};
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::{SystemTime, UNIX_EPOCH};
 

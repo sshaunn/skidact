@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use skidact_core::auth::{random_ticket_id, NodeKeypair, RevocationSet, UnverifiedTicket};
 use skidact_core::SharedBytes;
+use skidact_core::auth::{NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id};
 use skidact_net::{NetConfig, NetNode, PeerLink, UniBackpressure};
 
 fn now_s() -> u64 {

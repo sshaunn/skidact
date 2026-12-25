@@ -5,7 +5,7 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
 use skidact_core::auth::{
-    random_ticket_id, AuthErrorKind, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket,
+    AuthErrorKind, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id,
 };
 use skidact_net::{
     DisconnectReason, Invite, NetConfig, NetErrorKind, NetNode, PeerAddr, PeerLink,
@@ -449,9 +449,11 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
         .await
         .unwrap(),
     );
-    assert!(PeerLink::dial_invite(Arc::clone(&client), &bad_inv)
-        .await
-        .is_err());
+    assert!(
+        PeerLink::dial_invite(Arc::clone(&client), &bad_inv)
+            .await
+            .is_err()
+    );
     assert!(matches!(
         acc.await.unwrap(),
         Err(ref e) if e.kind() == NetErrorKind::Auth && e.auth_category() == Some(AuthErrorKind::WrongIssuer)
@@ -1007,10 +1009,9 @@ async fn uni_stream_drop_oldest_and_drop_newest_429() {
         csess.send_uni("video.frame", vec![99; 64]).await.unwrap();
         if let Ok(Some(frame)) =
             tokio::time::timeout(Duration::from_millis(100), rx_newest.recv()).await
+            && frame.payload().as_slice() == vec![99; 64].as_slice()
         {
-            if frame.payload().as_slice() == vec![99; 64].as_slice() {
-                break;
-            }
+            break;
         }
     }
 
@@ -1651,12 +1652,11 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
     // Wait past 2s expiry; dial_with_refresh must invoke refresh() and keep working.
     tokio::time::timeout(Duration::from_secs(6), async {
         loop {
-            if refreshes.load(Ordering::Relaxed) >= 2 {
-                if let Ok(resp) = link.call("mcp", b"after-exp".to_vec()).await {
-                    if resp.as_slice() == b"after-exp" {
-                        break;
-                    }
-                }
+            if refreshes.load(Ordering::Relaxed) >= 2
+                && let Ok(resp) = link.call("mcp", b"after-exp".to_vec()).await
+                && resp.as_slice() == b"after-exp"
+            {
+                break;
             }
             tokio::task::yield_now().await;
         }
@@ -2020,8 +2020,8 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
 }
 
 #[tokio::test]
-async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_and_revoke_outbound(
-) {
+async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_and_revoke_outbound()
+ {
     use skidact_core::auth::FLAG_ONE_TIME;
 
     let issuer = NodeKeypair::generate().unwrap();
@@ -2120,14 +2120,18 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
 
     // M5: link.shutdown() immediately unblocks and closes both uni and datagram receivers.
     link.shutdown().await;
-    assert!(tokio::time::timeout(Duration::from_secs(1), l_uni.recv())
-        .await
-        .unwrap()
-        .is_none());
-    assert!(tokio::time::timeout(Duration::from_secs(1), l_dgram.recv())
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), l_uni.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), l_dgram.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // M7 + M21: revoke_peer closes outbound connect_peer session.
     let acc2 = tokio::spawn({
@@ -2385,14 +2389,18 @@ async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
     let mut u2 = host_sess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
     let mut d2 = host_sess.open_datagram_receiver(4, None);
     host_sess.shutdown().await;
-    assert!(tokio::time::timeout(Duration::from_secs(2), u2.recv())
-        .await
-        .unwrap()
-        .is_none());
-    assert!(tokio::time::timeout(Duration::from_secs(2), d2.recv())
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), u2.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), d2.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     link.shutdown().await;
     Arc::try_unwrap(client).unwrap().close().await;

@@ -4,7 +4,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::auth::crc32c::crc32c;
-use crate::auth::{AuthError, AuthErrorKind, TicketId, MAX_CLOCK_SKEW_S};
+use crate::auth::{AuthError, AuthErrorKind, MAX_CLOCK_SKEW_S, TicketId};
 
 const MAX_WAL_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const WAL_MAGIC: &[u8; 4] = b"SKWL";

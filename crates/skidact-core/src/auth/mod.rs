@@ -15,10 +15,10 @@ pub use error::{AuthError, AuthErrorKind};
 pub use fs_unix::{load_or_create_keypair, read_secret_file, write_secret_file};
 #[cfg(unix)]
 pub(crate) use fs_unix::{open_wal_file, sync_parent_dir};
-pub use keypair::{random_ticket_id, NodeId, NodeKeypair, TicketId};
-pub use revocation::{RevocationSet, MAX_REVOCATIONS};
+pub use keypair::{NodeId, NodeKeypair, TicketId, random_ticket_id};
+pub use revocation::{MAX_REVOCATIONS, RevocationSet};
 pub(crate) use ticket::MAX_CLOCK_SKEW_S;
 pub use ticket::{
-    decode_hex, encode_hex, validate_topic_name, UnverifiedTicket, VerifiedTicket, FLAG_ONE_TIME,
-    MAX_TICKET_BYTES, MAX_TOPIC_LEN, TICKET_MAGIC, TICKET_VERSION,
+    FLAG_ONE_TIME, MAX_TICKET_BYTES, MAX_TOPIC_LEN, TICKET_MAGIC, TICKET_VERSION, UnverifiedTicket,
+    VerifiedTicket, decode_hex, encode_hex, validate_topic_name,
 };

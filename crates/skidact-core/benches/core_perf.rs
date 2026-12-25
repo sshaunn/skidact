@@ -6,7 +6,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket};
 use skidact_core::canonical::{action_digest, canonicalize_json_str, schema_hash};
 use skidact_core::gate::{
-    ApprovalVerifier, PendingApproval, PendingApprovalStore, MAX_APPROVAL_TTL_S,
+    ApprovalVerifier, MAX_APPROVAL_TTL_S, PendingApproval, PendingApprovalStore,
 };
 
 fn percentile_ns(sorted: &[u64], pct: f64) -> u64 {

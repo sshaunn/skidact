@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use skidact_core::auth::{random_ticket_id, NodeKeypair, RevocationSet, UnverifiedTicket};
 use skidact_core::SharedBytes;
+use skidact_core::auth::{NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id};
 use skidact_net::{Invite, NetConfig, NetNode, PeerLink, UniBackpressure};
 
 fn now_s() -> u64 {
@@ -103,13 +103,17 @@ async fn drop_midflight_call_aborts_stream_without_poisoning_session() {
         skidact_net::DisconnectReason::Closed
     ));
     hsess.serve(|_peer, _svc, body| async move { Ok(body) });
-    assert!(hsess
-        .try_send_uni("uni.bg", SharedBytes::from_static(b"after"))
-        .is_err());
-    assert!(hsess
-        .call("svc.fast", SharedBytes::from_static(b"after"))
-        .await
-        .is_err());
+    assert!(
+        hsess
+            .try_send_uni("uni.bg", SharedBytes::from_static(b"after"))
+            .is_err()
+    );
+    assert!(
+        hsess
+            .call("svc.fast", SharedBytes::from_static(b"after"))
+            .await
+            .is_err()
+    );
     let mut late_uni = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
     assert!(late_uni.recv().await.is_none());
     let mut late_dgram = hsess.open_datagram_receiver(4, None);

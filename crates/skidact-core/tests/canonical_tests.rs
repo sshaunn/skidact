@@ -2,8 +2,8 @@
 
 use skidact_core::auth::NodeKeypair;
 use skidact_core::canonical::{
-    action_digest, action_topic, canonicalize_json_str, schema_hash, StrictJsonErrorKind,
-    MAX_JSON_BYTES, MAX_JSON_DEPTH, MAX_SAFE_INT,
+    MAX_JSON_BYTES, MAX_JSON_DEPTH, MAX_SAFE_INT, StrictJsonErrorKind, action_digest, action_topic,
+    canonicalize_json_str, schema_hash,
 };
 
 #[test]

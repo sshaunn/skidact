@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use skidact_core::auth::{random_ticket_id, NodeKeypair, RevocationSet, UnverifiedTicket};
+use skidact_core::auth::{NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id};
 
 struct XorShift64(u64);
 

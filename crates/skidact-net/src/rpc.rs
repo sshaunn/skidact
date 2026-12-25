@@ -3,14 +3,14 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::{watch, OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::codec::{
-    abort_stream, read_response, watch_session_ttl, write_request, RPC_STATUS_APP_ERROR,
-    RPC_STATUS_AUTH_EXPIRED, RPC_STATUS_AUTH_REVOKED, RPC_STATUS_OK, RPC_STATUS_PROTOCOL_ERROR,
-    RPC_STATUS_UNAUTHORIZED_SERVICE,
+    RPC_STATUS_APP_ERROR, RPC_STATUS_AUTH_EXPIRED, RPC_STATUS_AUTH_REVOKED, RPC_STATUS_OK,
+    RPC_STATUS_PROTOCOL_ERROR, RPC_STATUS_UNAUTHORIZED_SERVICE, abort_stream, read_response,
+    watch_session_ttl, write_request,
 };
 use crate::config::{MAX_CONCURRENT_STREAMS, MAX_RPC_BYTES};
 use crate::datagram::DatagramDemux;
@@ -19,10 +19,10 @@ use crate::handshake::{client_handshake, host_handshake};
 use crate::node_access::PeerSlotGuard;
 use crate::uni_demux::UniDemux;
 use crate::{DisconnectReason, NetConfig, NetError, RpcCallError};
-use skidact_core::auth::{
-    validate_topic_name, AuthErrorKind, NodeId, RevocationSet, TicketId, VerifiedTicket,
-};
 use skidact_core::SharedBytes;
+use skidact_core::auth::{
+    AuthErrorKind, NodeId, RevocationSet, TicketId, VerifiedTicket, validate_topic_name,
+};
 
 pub(crate) const RPC_PRIORITY: i32 = 10;
 pub(crate) const UNI_PRIORITY: i32 = -10;

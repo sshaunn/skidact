@@ -3,8 +3,8 @@ use core::fmt;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use zeroize::Zeroize;
 
-use crate::auth::{decode_hex, encode_hex, AuthError, AuthErrorKind};
 use crate::SecretBytes;
+use crate::auth::{AuthError, AuthErrorKind, decode_hex, encode_hex};
 
 /// 128-bit opaque capability ticket identifier.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

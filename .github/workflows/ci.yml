@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "goal/*"]
   pull_request:
     branches: [main]
 
@@ -14,8 +14,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Linux/Windows runners are paused; single macOS job runs verify (which includes verify-fast + coverage).
-  verify:
+  verify-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,4 +24,59 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: taiki-e/install-action@cargo-deny
+      - uses: taiki-e/install-action@cargo-hack
       - run: make verify
+      - run: cargo clippy -p skidact-net --features tracing --all-targets -- -D warnings
+      - run: cargo test -p skidact-net --features tracing --test api_contract_v1 --test current_thread_compat --test cancel_and_shutdown
+      - run: cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps
+
+  verify-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@cargo-deny
+      - uses: taiki-e/install-action@cargo-hack
+      - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path adapters/skidact-mcp/Cargo.toml -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+      - run: cargo clippy -p skidact-os --no-default-features --all-targets -- -D warnings
+      - run: cargo clippy -p skidact-os --no-default-features --features serde --all-targets -- -D warnings
+      - run: cargo clippy -p skidact-os --no-default-features --features "default,serde,test-util" --all-targets -- -D warnings
+      - run: cargo clippy -p skidact-net --features tracing --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets -- -D warnings
+      - run: cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps
+      - run: cargo test --workspace
+      - run: cargo test --workspace --all-features
+      - run: cargo test --workspace --doc
+      - run: cargo test -p skidact-net --features tracing --test api_contract_v1 --test current_thread_compat --test cancel_and_shutdown
+      - run: cargo test --manifest-path adapters/skidact-mcp/Cargo.toml
+      - run: make deny
+      - run: cargo llvm-cov --workspace --all-features --fail-under-lines 80
+      - run: cargo llvm-cov --manifest-path adapters/skidact-mcp/Cargo.toml --fail-under-lines 80
+
+  msrv:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.88.0 1.91.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          export RUSTUP_TOOLCHAIN=1.88.0
+          rustc --version
+          cargo check -p skidact-core --all-features --all-targets
+          cargo check -p skidact-os --all-features --all-targets
+      - run: |
+          export RUSTUP_TOOLCHAIN=1.91.0
+          rustc --version
+          cargo check -p skidact-net --all-features --all-targets
+          cargo check --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets

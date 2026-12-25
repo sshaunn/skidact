@@ -1,8 +1,9 @@
 [package]
 name = "skidact-net"
-version.workspace = true
+version = "0.11.1"
 edition.workspace = true
 license.workspace = true
+rust-version = "1.91"
 
 [features]
 default = []

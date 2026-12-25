@@ -1,8 +1,8 @@
 //! Monotonic-clock abstraction with a deterministic `FakeClock` for tests.
 
+use std::sync::Arc;
 #[cfg(any(test, feature = "test-util"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 use std::time::Instant;
 
 /// Monotonic elapsed clock (milliseconds).

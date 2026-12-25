@@ -4,19 +4,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::{RecvStream, SendStream};
-use skidact_core::auth::NodeId;
 use skidact_core::SharedBytes;
+use skidact_core::auth::NodeId;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::DisconnectReason;
 use crate::codec::{
-    abort_stream, now_unix_s, read_request, write_response, RPC_STATUS_APP_ERROR,
-    RPC_STATUS_AUTH_EXPIRED, RPC_STATUS_AUTH_REVOKED, RPC_STATUS_OK, RPC_STATUS_PROTOCOL_ERROR,
-    RPC_STATUS_UNAUTHORIZED_SERVICE,
+    RPC_STATUS_APP_ERROR, RPC_STATUS_AUTH_EXPIRED, RPC_STATUS_AUTH_REVOKED, RPC_STATUS_OK,
+    RPC_STATUS_PROTOCOL_ERROR, RPC_STATUS_UNAUTHORIZED_SERVICE, abort_stream, now_unix_s,
+    read_request, write_response,
 };
 use crate::error_codes::{CLOSE_OK, EXPIRED, REVOKED};
-use crate::rpc::{PeerSession, SessionState, RPC_PRIORITY};
-use crate::DisconnectReason;
+use crate::rpc::{PeerSession, RPC_PRIORITY, SessionState};
 
 type BoxFut = Pin<Box<dyn Future<Output = Result<SharedBytes, String>> + Send>>;
 type DynHandler = Arc<dyn Fn(NodeId, String, SharedBytes) -> BoxFut + Send + Sync>;
@@ -94,20 +94,20 @@ impl PeerSession {
     }
 
     fn abort_tasks(&self) {
-        if let Ok(mut guard) = self.serve_task.lock() {
-            if let Some(t) = guard.take() {
-                t.abort();
-            }
+        if let Ok(mut guard) = self.serve_task.lock()
+            && let Some(t) = guard.take()
+        {
+            t.abort();
         }
-        if let Ok(mut guard) = self.uni_task.lock() {
-            if let Some(t) = guard.take() {
-                t.abort();
-            }
+        if let Ok(mut guard) = self.uni_task.lock()
+            && let Some(t) = guard.take()
+        {
+            t.abort();
         }
-        if let Ok(mut guard) = self.datagram_task.lock() {
-            if let Some(t) = guard.take() {
-                t.abort();
-            }
+        if let Ok(mut guard) = self.datagram_task.lock()
+            && let Some(t) = guard.take()
+        {
+            t.abort();
         }
         if let Ok(mut guard) = self.state.uni_send_tasks.lock() {
             guard.abort_all();
@@ -126,10 +126,10 @@ impl Drop for PeerSession {
         let _ = self.shutdown_tx.send(true);
         self.state.conn.close(CLOSE_OK.into(), b"dropped");
         self.abort_tasks();
-        if let Ok(mut guard) = self.ttl_task.lock() {
-            if let Some(t) = guard.take() {
-                t.abort();
-            }
+        if let Ok(mut guard) = self.ttl_task.lock()
+            && let Some(t) = guard.take()
+        {
+            t.abort();
         }
     }
 }
@@ -187,7 +187,7 @@ async fn handle_stream(
                     RPC_STATUS_PROTOCOL_ERROR,
                     SharedBytes::from(msg.into_bytes()),
                 )
-                .await
+                .await;
             }
         };
         let Some(ref vt) = st.peer_vt else {

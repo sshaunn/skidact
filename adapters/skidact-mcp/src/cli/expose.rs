@@ -1,17 +1,17 @@
 use std::collections::BTreeSet;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
-use crate::mcp::io::{read_bounded_line, LineRead};
-use crate::mcp::registry::{ToolDef, ToolHandler, ToolRegistry, ToolRisk};
 use crate::BoxFuture;
+use crate::mcp::io::{LineRead, read_bounded_line};
+use crate::mcp::registry::{ToolDef, ToolHandler, ToolRegistry, ToolRisk};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -140,7 +140,7 @@ impl SandboxedChildMcp {
                 let resp = match read_bounded_line(&mut g.stdout, &mut buf).await? {
                     LineRead::Eof => return Err("child mcp closed stdout".to_string()),
                     LineRead::TooLong => {
-                        return Err("child stdout line exceeded 256 KiB limit".to_string())
+                        return Err("child stdout line exceeded 256 KiB limit".to_string());
                     }
                     LineRead::Line(bytes) => String::from_utf8(bytes)
                         .map_err(|_| "child emitted non-utf8 json".to_string())?,

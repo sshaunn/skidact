@@ -9,9 +9,9 @@ use crate::mcp::wire::{
     ApprovalChallenge, ApprovalDecision, ApprovalInspect, ApprovalRpcReq, ApprovalRpcRes,
     McpRpcReq, McpRpcRes, ToolDefWire,
 };
-use skidact_core::auth::{decode_hex, encode_hex, NodeId};
+use skidact_core::auth::{NodeId, decode_hex, encode_hex};
 use skidact_core::gate::{
-    ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore, MAX_APPROVAL_TTL_S,
+    ApprovalStatus, ApprovalVerifier, MAX_APPROVAL_TTL_S, PendingApproval, PendingApprovalStore,
 };
 
 #[derive(Debug, Clone)]
@@ -95,7 +95,7 @@ impl McpHost {
             Ok(s) => s,
             Err(message) => {
                 return serde_json::to_vec(&ApprovalRpcRes::Err { message })
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string());
             }
         };
         let res = match req {
@@ -191,7 +191,7 @@ impl McpHost {
             Err(e) => {
                 return McpRpcRes::Err {
                     message: format!("StrictJsonError: {e}"),
-                }
+                };
             }
         };
         let canon_args = match canonicalize_json_str(&raw_args) {
@@ -199,7 +199,7 @@ impl McpHost {
             Err(e) => {
                 return McpRpcRes::Err {
                     message: format!("StrictJsonError: {e}"),
-                }
+                };
             }
         };
         let def = handler.def().clone();
@@ -224,7 +224,7 @@ impl McpHost {
             Err(e) => {
                 return McpRpcRes::Err {
                     message: e.to_string(),
-                }
+                };
             }
         };
         let expires_at = now_s.saturating_add(MAX_APPROVAL_TTL_S);
@@ -269,7 +269,7 @@ impl McpHost {
             Err(e) => {
                 return McpRpcRes::Err {
                     message: e.to_string(),
-                }
+                };
             }
         };
         let item = lease.approval().clone();

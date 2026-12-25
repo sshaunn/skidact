@@ -4,17 +4,17 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{presets, ConnectOptions, Connection, Incoming};
+use iroh::endpoint::{ConnectOptions, Connection, Incoming, presets};
 use iroh::{Endpoint, EndpointAddr, RelayProtocolVersion, SecretKey, TransportAddr};
-use skidact_core::auth::{random_ticket_id, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket};
+use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id};
 use tokio::sync::{
-    mpsc, watch, Mutex as AsyncMutex, Notify, OnceCell, OwnedSemaphorePermit, Semaphore,
+    Mutex as AsyncMutex, Notify, OnceCell, OwnedSemaphorePermit, Semaphore, mpsc, watch,
 };
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::config::MAX_PEERS;
 use crate::error_codes::{CAPACITY_EXCEEDED, REVOKED};
-use crate::node_access::{acquire_peer_guards, sanitize_addr, AcceptorCtx, AccessPolicy};
+use crate::node_access::{AcceptorCtx, AccessPolicy, acquire_peer_guards, sanitize_addr};
 use crate::{Invite, NetConfig, NetError, PeerAddr, PeerSession, TransportMode};
 
 const SKIDACT_ALPN: &[u8] = b"skidact/net/3";
@@ -141,10 +141,10 @@ impl fmt::Debug for NetNode {
 impl Drop for NetNode {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
-        if let Ok(mut g) = self.accept_task.lock() {
-            if let Some(t) = g.take() {
-                t.abort();
-            }
+        if let Ok(mut g) = self.accept_task.lock()
+            && let Some(t) = g.take()
+        {
+            t.abort();
         }
     }
 }

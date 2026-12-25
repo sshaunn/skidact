@@ -5,8 +5,8 @@ mod error;
 mod verifier;
 
 pub use approval::{
-    ApprovalStatus, ExecutionLease, PendingApproval, PendingApprovalStore, MAX_APPROVAL_TTL_S,
-    MAX_PENDING_APPROVALS,
+    ApprovalStatus, ExecutionLease, MAX_APPROVAL_TTL_S, MAX_PENDING_APPROVALS, PendingApproval,
+    PendingApprovalStore,
 };
 pub use error::{GateError, GateErrorKind};
 pub use verifier::{ApprovalVerifier, VerifiedApproval};

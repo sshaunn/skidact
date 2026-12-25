@@ -5,9 +5,9 @@ use std::path::Path;
 
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::auth::crc32c::crc32c;
-use crate::auth::{encode_hex, random_ticket_id, AuthError, AuthErrorKind, NodeKeypair};
 use crate::SecretString;
+use crate::auth::crc32c::crc32c;
+use crate::auth::{AuthError, AuthErrorKind, NodeKeypair, encode_hex, random_ticket_id};
 
 const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
 const KEY_MAGIC: &[u8; 4] = b"SKKY";
