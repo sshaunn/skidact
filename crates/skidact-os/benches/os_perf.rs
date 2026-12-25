@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use skidact_core::clock::FakeClock;
 use skidact_os::ax::{
-    sanitize_text, AxAction, AxBounds, AxNode, BackgroundAx, WindowBounds, WindowId, WindowInfo,
+    AxAction, AxBounds, AxNode, BackgroundAx, WindowBounds, WindowId, WindowInfo, sanitize_text,
 };
 use skidact_os::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
 use skidact_os::input::{
-    ForegroundFocusConsent, InputSession, KeyCode, DEFAULT_STUCK_KEY_TIMEOUT_MS,
+    DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, InputSession, KeyCode,
 };
 use skidact_os::mock::{MockCapture, MockInputBackend, MockOs};
 
@@ -181,7 +181,7 @@ mod macos_live {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::thread::JoinHandle;
     use std::time::Duration;
 
@@ -192,8 +192,8 @@ mod macos_live {
     use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions, MacOsClipboard};
     use skidact_os::doctor::{NativeOsDoctor, OsDoctor, PermissionStatus};
     use skidact_os::input::{
-        ForegroundFocusConsent, InputSession, KeyCode, MacOsInputBackend,
-        DEFAULT_STUCK_KEY_TIMEOUT_MS,
+        DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, InputSession, KeyCode,
+        MacOsInputBackend,
     };
 
     use super::bench_loop;
@@ -332,10 +332,10 @@ app.run()
         if magic == 0 || event.field_i64(cg::EventField::EVENT_SOURCE_USER_DATA) != magic {
             return Some(event);
         }
-        if let Ok(guard) = ACTIVE_TAP.lock() {
-            if let Some(tx) = guard.as_ref() {
-                let _ = tx.try_send(ev_type);
-            }
+        if let Ok(guard) = ACTIVE_TAP.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(ev_type);
         }
         None
     }

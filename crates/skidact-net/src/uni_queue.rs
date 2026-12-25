@@ -3,8 +3,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use skidact_core::auth::NodeId;
 use skidact_core::SharedBytes;
+use skidact_core::auth::NodeId;
 use tokio::sync::Notify;
 
 /// One received unidirectional stream frame.
@@ -146,10 +146,10 @@ impl UniQueue {
                 if let Some(prev) = g.max_seen.get_mut(&frame.topic) {
                     *prev = (*prev).max(frame.seq);
                 } else {
-                    if g.max_seen.len() >= MAX_TRACKED_TOPICS {
-                        if let Some(oldest) = g.topic_order.pop_front() {
-                            g.max_seen.remove(&oldest);
-                        }
+                    if g.max_seen.len() >= MAX_TRACKED_TOPICS
+                        && let Some(oldest) = g.topic_order.pop_front()
+                    {
+                        g.max_seen.remove(&oldest);
                     }
                     g.topic_order.push_back(frame.topic.clone());
                     g.max_seen.insert(frame.topic.clone(), frame.seq);
@@ -289,9 +289,10 @@ mod tests {
         // Evicted topic "t.0" can be accepted again with seq=1 without panicking or unbounded growth.
         assert!(q.push(mk_frame("t.0", 1)));
         let g = q.inner.lock().ok();
-        assert!(g
-            .as_ref()
-            .is_some_and(|inner| inner.max_seen.len() <= MAX_TRACKED_TOPICS));
+        assert!(
+            g.as_ref()
+                .is_some_and(|inner| inner.max_seen.len() <= MAX_TRACKED_TOPICS)
+        );
     }
 
     #[test]

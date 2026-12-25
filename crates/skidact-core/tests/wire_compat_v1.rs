@@ -3,16 +3,16 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use skidact_core::auth::{
-    encode_hex, load_or_create_keypair, write_secret_file, AuthErrorKind, NodeId, NodeKeypair,
-    RevocationSet, TicketId, UnverifiedTicket, FLAG_ONE_TIME,
+    AuthErrorKind, FLAG_ONE_TIME, NodeId, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket,
+    encode_hex, load_or_create_keypair, write_secret_file,
 };
 use skidact_core::canonical::{
-    action_digest, canonicalize_json_str, schema_hash, StrictJsonErrorKind, MAX_JSON_BYTES,
-    MAX_JSON_DEPTH,
+    MAX_JSON_BYTES, MAX_JSON_DEPTH, StrictJsonErrorKind, action_digest, canonicalize_json_str,
+    schema_hash,
 };
 
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);

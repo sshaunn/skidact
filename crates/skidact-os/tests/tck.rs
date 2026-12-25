@@ -1,5 +1,5 @@
 #[cfg(feature = "ax")]
-use skidact_os::ax::{sanitize_text, AxAction, AxBounds, BackgroundAx, WindowId};
+use skidact_os::ax::{AxAction, AxBounds, BackgroundAx, WindowId, sanitize_text};
 #[cfg(all(feature = "ax", feature = "mock"))]
 use skidact_os::ax::{AxNode, WindowBounds, WindowInfo};
 #[cfg(feature = "doctor")]
@@ -522,9 +522,9 @@ mod input_tck {
     #[cfg(feature = "mock")]
     use skidact_core::clock::FakeClock;
     use skidact_os::error::{OsError, PermissionKind};
-    use skidact_os::input::{ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton};
     #[cfg(feature = "mock")]
-    use skidact_os::input::{InputSession, DEFAULT_STUCK_KEY_TIMEOUT_MS};
+    use skidact_os::input::{DEFAULT_STUCK_KEY_TIMEOUT_MS, InputSession};
+    use skidact_os::input::{ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton};
     #[cfg(feature = "mock")]
     use skidact_os::mock::{MockInputBackend, RecordedInputEvent};
 
@@ -917,12 +917,14 @@ mod clipboard_tck {
                 },
             )
             .expect("write concealed");
-        assert!(cb
-            .current_utis()
-            .contains(&"org.nspasteboard.ConcealedType".to_string()));
-        assert!(cb
-            .current_utis()
-            .contains(&"org.nspasteboard.TransientType".to_string()));
+        assert!(
+            cb.current_utis()
+                .contains(&"org.nspasteboard.ConcealedType".to_string())
+        );
+        assert!(
+            cb.current_utis()
+                .contains(&"org.nspasteboard.TransientType".to_string())
+        );
         assert!(!cb.restore_if_unchanged(&snap).expect("cas stale rejected"));
 
         let oversized = "x".repeat(skidact_os::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES + 1);
@@ -939,9 +941,10 @@ mod clipboard_tck {
                 },
             )
             .expect("write transient");
-        assert!(cb
-            .current_utis()
-            .contains(&"org.nspasteboard.TransientType".to_string()));
+        assert!(
+            cb.current_utis()
+                .contains(&"org.nspasteboard.TransientType".to_string())
+        );
 
         cb.set_has_promise(true);
         assert!(!cb.snapshot(4096).expect("promise snapshot").complete);
@@ -995,9 +998,10 @@ mod m4_input_tck {
         sess.key_up(KeyCode::F5).unwrap();
 
         let evs = backend.events();
-        assert!(evs
-            .iter()
-            .any(|e| matches!(e, RecordedInputEvent::MouseDown { click_count: 2, .. })));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RecordedInputEvent::MouseDown { click_count: 2, .. }))
+        );
         assert!(evs.iter().any(|e| matches!(
             e,
             RecordedInputEvent::Scroll {
@@ -1012,8 +1016,8 @@ mod m4_input_tck {
 #[cfg(all(feature = "ax", feature = "mock"))]
 mod m4_ax_tck {
     use skidact_os::ax::{
-        sanitize_text, AxAction, AxBounds, AxFilter, AxNode, AxValue, BackgroundAx, WindowBounds,
-        WindowId, WindowInfo, MAX_HANDLES_PER_WINDOW,
+        AxAction, AxBounds, AxFilter, AxNode, AxValue, BackgroundAx, MAX_HANDLES_PER_WINDOW,
+        WindowBounds, WindowId, WindowInfo, sanitize_text,
     };
     use skidact_os::mock::MockOs;
 
@@ -1374,21 +1378,24 @@ mod m5_ergonomics_tck {
         mock.mutate_live_title(field.handle.as_str(), Some("UpdatedTitle".into()));
         assert!(mock.perform(&field.handle, AxAction::SetInt(42)).is_ok());
         assert!(mock.perform(&field.handle, AxAction::SetFloat(3.5)).is_ok());
-        assert!(mock
-            .perform(&field.handle, AxAction::SetPosition { x: 10.0, y: 20.0 })
-            .is_ok());
-        assert!(mock
-            .perform(
+        assert!(
+            mock.perform(&field.handle, AxAction::SetPosition { x: 10.0, y: 20.0 })
+                .is_ok()
+        );
+        assert!(
+            mock.perform(
                 &field.handle,
                 AxAction::SetSize {
                     width: 120.0,
                     height: 32.0
                 }
             )
-            .is_ok());
-        assert!(mock
-            .perform(&field.handle, AxAction::Custom("AXConfirm".into()))
-            .is_ok());
+            .is_ok()
+        );
+        assert!(
+            mock.perform(&field.handle, AxAction::Custom("AXConfirm".into()))
+                .is_ok()
+        );
 
         // Reject invalid/disallowed custom or non-finite actions.
         assert!(matches!(
@@ -1428,9 +1435,11 @@ mod m5_ergonomics_tck {
         .unwrap();
         sess.mouse_move(100.0, 200.0).unwrap();
         sess.mouse_move_relative(15, -25).unwrap();
-        assert!(backend
-            .events()
-            .contains(&RecordedInputEvent::MouseMoveRelative { dx: 15, dy: -25 }));
+        assert!(
+            backend
+                .events()
+                .contains(&RecordedInputEvent::MouseMoveRelative { dx: 15, dy: -25 })
+        );
 
         let cap = MockCapture::new();
         cap.set_permitted(false);
@@ -1485,9 +1494,10 @@ mod m5_ergonomics_tck {
             .unwrap();
         assert_eq!(snap.root.handle.as_str(), "e1:n0");
         assert!(snap.truncated);
-        assert!(mock
-            .perform(&snap.root.handle, AxAction::SetPosition { x: 1.0, y: 2.0 })
-            .is_ok());
+        assert!(
+            mock.perform(&snap.root.handle, AxAction::SetPosition { x: 1.0, y: 2.0 })
+                .is_ok()
+        );
 
         // M15: Empty AXIdentifier ("") must fail closed on title change.
         let b0 = &snap.root.children[0];

@@ -1,7 +1,7 @@
 use iroh::endpoint::{QuicTransportConfig, VarInt};
 use iroh::{RelayConfig, RelayMap, RelayMode, RelayUrl};
 
-use crate::config::{NetConfig, MAX_CONCURRENT_STREAMS};
+use crate::config::{MAX_CONCURRENT_STREAMS, NetConfig};
 use crate::error::{CongestionControl, NetError};
 
 const RECEIVE_WINDOW_BYTES: u32 = 4 * 1024 * 1024;

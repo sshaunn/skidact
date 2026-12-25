@@ -121,10 +121,10 @@ impl UniDemux {
             return;
         };
         for s in g.drain(..) {
-            if s.close_on_session_end {
-                if let Some(q) = s.queue.upgrade() {
-                    q.close();
-                }
+            if s.close_on_session_end
+                && let Some(q) = s.queue.upgrade()
+            {
+                q.close();
             }
         }
     }

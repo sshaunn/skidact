@@ -1,8 +1,8 @@
 use core::fmt;
 use std::time::Duration;
 
-use skidact_core::auth::NodeId;
 use skidact_core::SecretString;
+use skidact_core::auth::NodeId;
 
 use crate::error::{CongestionControl, TransportMode};
 
@@ -341,10 +341,10 @@ impl NetConfig {
 
     pub(crate) fn effective_issuers(&self) -> Vec<NodeId> {
         let mut out = Vec::new();
-        if let Some(issuer) = self.ticket_issuer {
-            if *issuer.as_bytes() != [0u8; 32] {
-                out.push(issuer);
-            }
+        if let Some(issuer) = self.ticket_issuer
+            && *issuer.as_bytes() != [0u8; 32]
+        {
+            out.push(issuer);
         }
         for issuer in &self.ticket_issuers {
             if *issuer.as_bytes() != [0u8; 32] && !out.contains(issuer) {

@@ -1,8 +1,8 @@
 use cidre::{ax, cf, cg};
 
+use crate::ax::AxAction;
 use crate::ax::macos_walk::WorkerState;
 use crate::ax::macos_win::{read_label, read_role, read_str_attr};
-use crate::ax::AxAction;
 use crate::error::OsError;
 
 pub(crate) fn handle_perform(

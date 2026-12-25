@@ -7,18 +7,18 @@ use serde_json::json;
 use tokio::io::AsyncBufReadExt;
 
 use skidact_core::auth::{
-    load_or_create_keypair, read_secret_file, write_secret_file, NodeId, NodeKeypair, RevocationSet,
+    NodeId, NodeKeypair, RevocationSet, load_or_create_keypair, read_secret_file, write_secret_file,
 };
 use skidact_core::gate::ApprovalVerifier;
 use skidact_mcp::cli::approve::{
-    sign_approval_decision, validate_and_render_inspect, ApprovalClient,
+    ApprovalClient, sign_approval_decision, validate_and_render_inspect,
 };
 use skidact_mcp::cli::expose::{ChildSandboxConfig, SandboxedChildMcp};
 use skidact_mcp::mcp::host::{McpHost, OnPendingCb};
 use skidact_mcp::mcp::net_helpers::{
     bind_host_node, call_mcp, dial_invite_link, serve_mcp_session,
 };
-use skidact_mcp::mcp::protocol::{serve_mcp_stdio, RpcCallFn};
+use skidact_mcp::mcp::protocol::{RpcCallFn, serve_mcp_stdio};
 use skidact_mcp::mcp::registry::ToolRegistry;
 use skidact_net::Invite;
 

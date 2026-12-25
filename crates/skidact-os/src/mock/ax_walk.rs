@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::ax::{sanitize_text, AxBounds, AxFilter, AxNode, AxRole, ElementHandle, WindowId};
+use crate::ax::{AxBounds, AxFilter, AxNode, AxRole, ElementHandle, WindowId, sanitize_text};
 use crate::mock::{MockHandle, MockNodeTemplate};
 
 pub(crate) struct WalkCtx<'a> {

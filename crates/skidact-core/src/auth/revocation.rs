@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use crate::auth::wal::{
-    encode_wal_snapshot, open_wal_rw, stream_wal_records, write_wal_rec, WalFile,
+    WalFile, encode_wal_snapshot, open_wal_rw, stream_wal_records, write_wal_rec,
 };
 use crate::auth::{AuthError, AuthErrorKind, TicketId};
 

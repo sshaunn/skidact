@@ -1,15 +1,15 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Weak};
 
-use skidact_core::auth::{validate_topic_name, MAX_TOPIC_LEN};
 use skidact_core::SharedBytes;
+use skidact_core::auth::{MAX_TOPIC_LEN, validate_topic_name};
 
+use crate::UniSendError;
 use crate::bytes_bridge::from_bytes;
 use crate::codec::now_unix_s;
 use crate::datagram_rx::DatagramQueue;
 use crate::error_codes::{EXPIRED, REVOKED};
 use crate::rpc::{PeerSession, SessionState};
-use crate::UniSendError;
 
 pub use crate::datagram_rx::{DatagramFrame, DatagramReceiver};
 
@@ -89,10 +89,10 @@ impl DatagramDemux {
             return;
         };
         for s in g.drain(..) {
-            if s.close_on_session_end {
-                if let Some(q) = s.queue.upgrade() {
-                    q.close();
-                }
+            if s.close_on_session_end
+                && let Some(q) = s.queue.upgrade()
+            {
+                q.close();
             }
         }
     }

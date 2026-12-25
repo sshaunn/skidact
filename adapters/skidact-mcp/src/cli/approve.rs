@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::mcp::strict_json::{action_digest, action_topic, canonicalize_json_str, schema_hash};
 use crate::mcp::wire::{ApprovalDecision, ApprovalInspect, ApprovalRpcReq, ApprovalRpcRes};
 use skidact_core::auth::{
-    decode_hex, encode_hex, random_ticket_id, NodeId, NodeKeypair, UnverifiedTicket, FLAG_ONE_TIME,
+    FLAG_ONE_TIME, NodeId, NodeKeypair, UnverifiedTicket, decode_hex, encode_hex, random_ticket_id,
 };
 use skidact_net::PeerLink;
 

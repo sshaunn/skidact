@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use skidact_core::auth::{
-    random_ticket_id, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, FLAG_ONE_TIME,
+    FLAG_ONE_TIME, NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id,
 };
 use skidact_core::gate::{
-    ApprovalStatus, ApprovalVerifier, GateErrorKind, PendingApproval, PendingApprovalStore,
-    MAX_APPROVAL_TTL_S,
+    ApprovalStatus, ApprovalVerifier, GateErrorKind, MAX_APPROVAL_TTL_S, PendingApproval,
+    PendingApprovalStore,
 };
 
 fn mk_pending(id: &str, peer: NodeId, exp: u64) -> PendingApproval<()> {
@@ -28,9 +28,11 @@ fn pending_store_error_variants_and_lifecycle() {
     let other_peer = NodeKeypair::generate().unwrap().id();
     let store = PendingApprovalStore::new(2);
 
-    assert!(PendingApprovalStore::<()>::new_approval_id()
-        .unwrap()
-        .starts_with("appr_"));
+    assert!(
+        PendingApprovalStore::<()>::new_approval_id()
+            .unwrap()
+            .starts_with("appr_")
+    );
     assert_eq!(store.get("missing", 10).map(|_| ()), None);
     assert_eq!(
         store.set_denied("missing", 10).unwrap_err().kind(),

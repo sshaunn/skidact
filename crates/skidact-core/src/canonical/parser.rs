@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::{JsonVal, StrictJsonError, StrictJsonErrorKind, MAX_JSON_DEPTH, MAX_SAFE_INT};
+use super::{JsonVal, MAX_JSON_DEPTH, MAX_SAFE_INT, StrictJsonError, StrictJsonErrorKind};
 
 fn err(msg: &str) -> StrictJsonError {
     StrictJsonError::with_detail(StrictJsonErrorKind::InvalidJson, msg.into())
@@ -286,13 +286,13 @@ impl<'a> Parser<'a> {
                 Some(b'}') => {
                     out.sort_by(|a, b| a.0.cmp(&b.0));
                     for pair in out.windows(2) {
-                        if let [a, b] = pair {
-                            if a.0 == b.0 {
-                                return Err(StrictJsonError::with_detail(
-                                    StrictJsonErrorKind::DuplicateKey,
-                                    a.0.to_string(),
-                                ));
-                            }
+                        if let [a, b] = pair
+                            && a.0 == b.0
+                        {
+                            return Err(StrictJsonError::with_detail(
+                                StrictJsonErrorKind::DuplicateKey,
+                                a.0.to_string(),
+                            ));
                         }
                     }
                     return Ok(JsonVal::Obj(out));

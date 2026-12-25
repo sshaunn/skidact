@@ -59,10 +59,10 @@ fn write_i64(n: i64, out: &mut String) {
             *slot = b'-';
         }
     }
-    if let Some(slice) = buf.get(pos..) {
-        if let Ok(s) = core::str::from_utf8(slice) {
-            out.push_str(s);
-        }
+    if let Some(slice) = buf.get(pos..)
+        && let Ok(s) = core::str::from_utf8(slice)
+    {
+        out.push_str(s);
     }
 }
 

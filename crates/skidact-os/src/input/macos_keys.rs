@@ -168,12 +168,12 @@ pub(crate) fn chunk_utf16_no_surrogate_split(units: &[u16], max_len: usize) -> V
     let cap = max_len.max(2);
     while start < units.len() {
         let mut end = start.saturating_add(cap).min(units.len());
-        if end < units.len() && end > start + 1 {
-            if let Some(&last) = units.get(end - 1) {
-                if (0xD800..=0xDBFF).contains(&last) {
-                    end -= 1;
-                }
-            }
+        if end < units.len()
+            && end > start + 1
+            && let Some(&last) = units.get(end - 1)
+            && (0xD800..=0xDBFF).contains(&last)
+        {
+            end -= 1;
         }
         if let Some(slice) = units.get(start..end) {
             out.push(slice);

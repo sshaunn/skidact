@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use skidact_core::SharedBytes;
-use tokio::sync::{watch, OnceCell};
+use tokio::sync::{OnceCell, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::datagram_rx::DatagramQueue;
@@ -97,10 +97,10 @@ impl Drop for PeerLink {
         if let Ok(mut g) = self.recv_tasks.lock() {
             g.abort_all();
         }
-        if let Ok(mut g) = self.task.lock() {
-            if let Some(t) = g.take() {
-                t.abort();
-            }
+        if let Ok(mut g) = self.task.lock()
+            && let Some(t) = g.take()
+        {
+            t.abort();
         }
     }
 }

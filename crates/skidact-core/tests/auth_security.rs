@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use skidact_core::auth::{
-    decode_hex, encode_hex, random_ticket_id, validate_topic_name, AuthErrorKind, NodeId,
-    NodeKeypair, RevocationSet, TicketId, UnverifiedTicket, FLAG_ONE_TIME, MAX_REVOCATIONS,
+    AuthErrorKind, FLAG_ONE_TIME, MAX_REVOCATIONS, NodeId, NodeKeypair, RevocationSet, TicketId,
+    UnverifiedTicket, decode_hex, encode_hex, random_ticket_id, validate_topic_name,
 };
 #[cfg(unix)]
 use skidact_core::auth::{load_or_create_keypair, read_secret_file, write_secret_file};
@@ -626,7 +626,7 @@ fn revocation_wal_capacity_enforced_and_persists() {
 #[cfg(unix)]
 #[test]
 fn v011_1_keypair_no_overwrite_and_wal_torn_tail_recovery() {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{PermissionsExt, symlink};
     let tmp = TempDir::new("v011_1_keypair_wal");
     let dir_sym = tmp.path().join("symdir");
     std::fs::create_dir(&dir_sym).unwrap();

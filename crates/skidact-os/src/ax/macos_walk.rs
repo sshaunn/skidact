@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
@@ -133,10 +133,10 @@ fn read_url_attr(elem: &ax::UiElement) -> Option<String> {
     }
     if val.get_type_id() == cf::Url::type_id() {
         let desc = val.desc().to_string();
-        if let Some((_, rest)) = desc.split_once("string = ") {
-            if let Some((raw, _)) = rest.split_once(", encoding =") {
-                return Some(raw.to_string());
-            }
+        if let Some((_, rest)) = desc.split_once("string = ")
+            && let Some((raw, _)) = rest.split_once(", encoding =")
+        {
+            return Some(raw.to_string());
         }
     }
     None
@@ -161,10 +161,10 @@ fn read_value_and_typed(
         if let Some(i) = n.to_i64() {
             return (Some(i.to_string()), Some(AxValue::Int(i)));
         }
-        if let Some(f) = n.to_f64() {
-            if f.is_finite() {
-                return (Some(f.to_string()), Some(AxValue::Float(f)));
-            }
+        if let Some(f) = n.to_f64()
+            && f.is_finite()
+        {
+            return (Some(f.to_string()), Some(AxValue::Float(f)));
         }
     }
     (None, None)

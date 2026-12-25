@@ -4,10 +4,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use data_encoding::BASE64URL_NOPAD;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
-use skidact_core::auth::{
-    random_ticket_id, AuthErrorKind, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket,
-};
 use skidact_core::SharedBytes;
+use skidact_core::auth::{
+    AuthErrorKind, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket, random_ticket_id,
+};
 use skidact_net::{
     DisconnectReason, Invite, NetConfig, NetErrorKind, NetNode, PeerAddr, RpcCallErrorKind,
     TransportMode, UniBackpressure,
@@ -250,9 +250,11 @@ async fn rpc_v1_error_split_cancel_reset_and_uni_dgram_roundtrip() {
 
     // Cancel mid-flight call() -> ResetOnDrop resets stream and session stays healthy
     let cancel_fut = csess.call("slow", b"wait".to_vec());
-    assert!(tokio::time::timeout(Duration::from_millis(50), cancel_fut)
-        .await
-        .is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), cancel_fut)
+            .await
+            .is_err()
+    );
     let still_ok = csess.call("mcp", b"still-ok".to_vec()).await.unwrap_err();
     assert_eq!(still_ok.kind(), RpcCallErrorKind::Rejected);
     assert_eq!(still_ok.detail(), Some("boom"));

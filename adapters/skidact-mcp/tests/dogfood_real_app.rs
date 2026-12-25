@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use skidact_core::auth::{
-    random_ticket_id, NodeKeypair, RevocationSet, UnverifiedTicket, FLAG_ONE_TIME,
+    FLAG_ONE_TIME, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id,
 };
 use skidact_core::canonical::{action_digest, action_topic, schema_hash};
 use skidact_core::gate::{ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore};
@@ -92,28 +92,25 @@ async fn ensure_background_app(ax: &NativeAx, app_name: &str) -> Option<(AppGuar
 
     let deadline = Instant::now() + Duration::from_secs(6);
     while Instant::now() < deadline {
-        if let Some(pid) = find_app_pid(app_name) {
-            if let Ok(wins) = ax.list_windows(Some(pid)) {
-                if let Some(w) = wins.first() {
-                    return Some((
-                        AppGuard {
-                            pid,
-                            launched_by_us,
-                        },
-                        w.id,
-                    ));
-                }
-            }
+        if let Some(pid) = find_app_pid(app_name)
+            && let Ok(wins) = ax.list_windows(Some(pid))
+            && let Some(w) = wins.first()
+        {
+            return Some((
+                AppGuard {
+                    pid,
+                    launched_by_us,
+                },
+                w.id,
+            ));
         }
         tokio::task::yield_now().await;
     }
-    if launched_by_us {
-        if let Some(pid) = find_app_pid(app_name) {
-            let _ = Command::new("kill")
-                .arg("-TERM")
-                .arg(pid.to_string())
-                .status();
-        }
+    if launched_by_us && let Some(pid) = find_app_pid(app_name) {
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .status();
     }
     None
 }
@@ -289,9 +286,11 @@ async fn dogfood_20_rounds_real_macos_app() {
             .snapshot(64 * 1024)
             .expect("ephemeral clipboard snapshot");
         assert!(cb_snap.complete);
-        assert!(ephemeral_cb
-            .restore_if_unchanged(&cb_snap)
-            .expect("CAS restore_if_unchanged"));
+        assert!(
+            ephemeral_cb
+                .restore_if_unchanged(&cb_snap)
+                .expect("CAS restore_if_unchanged")
+        );
 
         // 4. One-time SKTK verify_and_burn -> ax.perform(Press)
         let now = now_s();

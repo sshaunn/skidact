@@ -51,7 +51,7 @@ mod ax_e2e {
     use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
     use skidact_os::error::OsError;
 
-    use super::{require_live_tcc, LIVE_LOCK};
+    use super::{LIVE_LOCK, require_live_tcc};
 
     static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
@@ -325,7 +325,7 @@ app.run()
 #[cfg(feature = "foreground-input")]
 mod input_e2e {
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::thread::JoinHandle;
     use std::time::Duration;
 
@@ -333,11 +333,11 @@ mod input_e2e {
     use skidact_core::clock::FakeClock;
     use skidact_os::error::{OsError, PermissionKind};
     use skidact_os::input::{
-        ForegroundFocusConsent, ForegroundInputBackend, InputSession, KeyCode, MacOsInputBackend,
-        MouseButton, DEFAULT_STUCK_KEY_TIMEOUT_MS,
+        DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, ForegroundInputBackend, InputSession,
+        KeyCode, MacOsInputBackend, MouseButton,
     };
 
-    use super::{require_live_tcc, LIVE_LOCK};
+    use super::{LIVE_LOCK, require_live_tcc};
 
     #[derive(Debug, Clone, Copy)]
     struct CapturedEvent {
@@ -385,10 +385,10 @@ mod input_e2e {
             location: event.location(),
             scroll_dy: event.scroll_wheel_point_delta_axis1(),
         };
-        if let Ok(guard) = ACTIVE_TAP.lock() {
-            if let Some(tx) = guard.as_ref() {
-                let _ = tx.try_send(captured);
-            }
+        if let Ok(guard) = ACTIVE_TAP.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.try_send(captured);
         }
         None
     }
@@ -640,7 +640,7 @@ mod capture_e2e {
     use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
     use skidact_os::error::{OsError, PermissionKind};
 
-    use super::{require_live_tcc, LIVE_LOCK};
+    use super::{LIVE_LOCK, require_live_tcc};
 
     static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
@@ -832,8 +832,8 @@ app.run()
 #[cfg(feature = "clipboard")]
 mod clipboard_e2e {
     use skidact_os::clipboard::{
-        Clipboard, ClipboardSensitivity, ClipboardWriteOptions, MacOsClipboard,
-        DEFAULT_MAX_CLIPBOARD_BYTES,
+        Clipboard, ClipboardSensitivity, ClipboardWriteOptions, DEFAULT_MAX_CLIPBOARD_BYTES,
+        MacOsClipboard,
     };
     use skidact_os::error::OsError;
 
@@ -863,9 +863,10 @@ mod clipboard_e2e {
         assert!(snap.complete);
         assert!(!snap.entries.is_empty());
 
-        assert!(cb
-            .restore_if_unchanged(&snap)
-            .expect("restore_if_unchanged matches"));
+        assert!(
+            cb.restore_if_unchanged(&snap)
+                .expect("restore_if_unchanged matches")
+        );
 
         let c2 = cb
             .write_text(
@@ -876,9 +877,10 @@ mod clipboard_e2e {
             )
             .expect("write transient");
         assert!(c2 > c1);
-        assert!(!cb
-            .restore_if_unchanged(&snap)
-            .expect("restore_if_unchanged rejects stale"));
+        assert!(
+            !cb.restore_if_unchanged(&snap)
+                .expect("restore_if_unchanged rejects stale")
+        );
 
         let c3 = cb
             .write_text(
@@ -890,14 +892,18 @@ mod clipboard_e2e {
             .expect("write concealed");
         assert!(c3 > c2);
         let snap_concealed = cb.snapshot(64 * 1024).expect("snapshot concealed");
-        assert!(snap_concealed
-            .entries
-            .iter()
-            .any(|e| e.mime == "application/x-apple-uti.org.nspasteboard.ConcealedType"));
-        assert!(snap_concealed
-            .entries
-            .iter()
-            .any(|e| e.mime == "application/x-apple-uti.org.nspasteboard.TransientType"));
+        assert!(
+            snap_concealed
+                .entries
+                .iter()
+                .any(|e| e.mime == "application/x-apple-uti.org.nspasteboard.ConcealedType")
+        );
+        assert!(
+            snap_concealed
+                .entries
+                .iter()
+                .any(|e| e.mime == "application/x-apple-uti.org.nspasteboard.TransientType")
+        );
 
         let _ = cb.clear().expect("clear");
         assert_eq!(cb.read_text().expect("read after clear"), None);
@@ -914,9 +920,10 @@ mod clipboard_e2e {
         );
         let incomplete = cb.snapshot(2).expect("truncated snapshot");
         assert!(!incomplete.complete);
-        assert!(!cb
-            .restore_if_unchanged(&incomplete)
-            .expect("incomplete restore returns false"));
+        assert!(
+            !cb.restore_if_unchanged(&incomplete)
+                .expect("incomplete restore returns false")
+        );
 
         // A7: CAS restore_if_change_count after intermediate write_text.
         let c_orig = cb
@@ -927,9 +934,10 @@ mod clipboard_e2e {
         let c_temp = cb
             .write_text("temp-live", ClipboardWriteOptions::default())
             .expect("write temp-live");
-        assert!(cb
-            .restore_if_revision(&snap_orig, c_temp)
-            .expect("restore_if_change_count succeeds"));
+        assert!(
+            cb.restore_if_revision(&snap_orig, c_temp)
+                .expect("restore_if_change_count succeeds")
+        );
         assert_eq!(
             cb.read_text().expect("restored").as_deref(),
             Some("orig-live")
@@ -949,9 +957,10 @@ mod clipboard_e2e {
             .expect("write_entries_with_options");
         let (cc_utis, utis) = cb.available_formats().expect("available_utis");
         assert_eq!(cc_utis, c_m5);
-        assert!(utis
-            .iter()
-            .any(|u| u == "application/x-apple-uti.org.nspasteboard.ConcealedType"));
+        assert!(
+            utis.iter()
+                .any(|u| u == "application/x-apple-uti.org.nspasteboard.ConcealedType")
+        );
         let (cc_txt, txt) = cb.read_text_with_revision().expect("read_text_with_count");
         assert_eq!(cc_txt, c_m5);
         assert_eq!(txt.as_deref(), Some("m5-live-secret"));
@@ -988,8 +997,10 @@ mod m5_live_capture_display_tests {
         let cap = NativeScreenCapture::new();
         let displays = cap.active_displays().expect("active_displays");
         assert!(!displays.is_empty());
-        assert!(displays
-            .iter()
-            .all(|d| d.bounds_points.width > 0 && d.width_px > 0));
+        assert!(
+            displays
+                .iter()
+                .all(|d| d.bounds_points.width > 0 && d.width_px > 0)
+        );
     }
 }

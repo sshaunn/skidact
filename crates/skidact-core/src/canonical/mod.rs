@@ -15,7 +15,7 @@ mod parser;
 use core::fmt;
 use std::borrow::Cow;
 
-use crate::auth::{encode_hex, NodeId};
+use crate::auth::{NodeId, encode_hex};
 use parser::Parser;
 
 pub const MAX_SAFE_INT: i64 = (1i64 << 53) - 1;

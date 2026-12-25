@@ -1,16 +1,16 @@
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{watch, OwnedSemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::time::timeout;
 
+use crate::DisconnectReason;
 use crate::bytes_bridge::to_bytes;
 use crate::config::MAX_RPC_BYTES;
-use crate::error_codes::{close_reason, EXPIRED, TIMEOUT_OR_CANCEL};
+use crate::error_codes::{EXPIRED, TIMEOUT_OR_CANCEL, close_reason};
 use crate::node_access::PeerSlotGuard;
-use crate::DisconnectReason;
-use skidact_core::auth::{validate_topic_name, RevocationSet, MAX_TOPIC_LEN};
 use skidact_core::SharedBytes;
+use skidact_core::auth::{MAX_TOPIC_LEN, RevocationSet, validate_topic_name};
 
 const READ_CHUNK_BYTES: usize = 8192;
 pub(crate) const RPC_VER: u8 = 1;

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use iroh::endpoint::Connection;
 use iroh::{EndpointAddr, TransportAddr};
 use skidact_core::auth::{NodeId, RevocationSet};
-use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::error_codes::{CAPACITY_EXCEEDED, EXPIRED, REPLACED, REVOKED};
 use crate::{NetConfig, NetError, PeerSession};
@@ -76,10 +76,10 @@ impl AccessPolicy {
     }
 
     pub(crate) fn allow_peer(&self, peer_id: NodeId) {
-        if let Ok(mut g) = self.inner.lock() {
-            if !g.allow_peers.contains(&peer_id) {
-                g.allow_peers.push(peer_id);
-            }
+        if let Ok(mut g) = self.inner.lock()
+            && !g.allow_peers.contains(&peer_id)
+        {
+            g.allow_peers.push(peer_id);
         }
     }
 
@@ -113,12 +113,12 @@ impl AccessPolicy {
         if conn_id == 0 {
             return;
         }
-        if let Ok(mut g) = self.inner.lock() {
-            if let Some(list) = g.active_conns.get_mut(peer_id) {
-                list.retain(|(id, _)| *id != conn_id);
-                if list.is_empty() {
-                    g.active_conns.remove(peer_id);
-                }
+        if let Ok(mut g) = self.inner.lock()
+            && let Some(list) = g.active_conns.get_mut(peer_id)
+        {
+            list.retain(|(id, _)| *id != conn_id);
+            if list.is_empty() {
+                g.active_conns.remove(peer_id);
             }
         }
     }
@@ -147,10 +147,10 @@ impl AccessPolicy {
     }
 
     pub(crate) fn add_issuer(&self, issuer: NodeId) {
-        if let Ok(mut g) = self.inner.lock() {
-            if !g.issuers.contains(&issuer) {
-                g.issuers.push(issuer);
-            }
+        if let Ok(mut g) = self.inner.lock()
+            && !g.issuers.contains(&issuer)
+        {
+            g.issuers.push(issuer);
         }
     }
 
@@ -189,12 +189,12 @@ impl Drop for PeerSlotGuard {
         if let Some(ref access) = self.access {
             access.unregister_conn(&self.peer_id, self.conn_id);
         }
-        if let Ok(mut g) = self.counts.lock() {
-            if let Some(c) = g.get_mut(&self.peer_id) {
-                *c = c.saturating_sub(1);
-                if *c == 0 {
-                    g.remove(&self.peer_id);
-                }
+        if let Ok(mut g) = self.counts.lock()
+            && let Some(c) = g.get_mut(&self.peer_id)
+        {
+            *c = c.saturating_sub(1);
+            if *c == 0 {
+                g.remove(&self.peer_id);
             }
         }
         if let Some(ref notify) = self.slot_freed {

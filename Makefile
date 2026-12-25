@@ -32,6 +32,7 @@ dev:
 
 deny:
 	$(CARGO) deny check
+	$(CARGO) deny --config deny.toml --manifest-path adapters/skidact-mcp/Cargo.toml check
 
 verify-fast: dev
 	$(CARGO) test --workspace

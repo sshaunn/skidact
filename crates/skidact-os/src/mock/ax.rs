@@ -5,7 +5,7 @@ use crate::ax::{
     WindowId, WindowInfo,
 };
 use crate::error::OsError;
-use crate::mock::ax_walk::{walk_mock, WalkCtx};
+use crate::mock::ax_walk::{WalkCtx, walk_mock};
 use crate::mock::{MockOs, RecordedAxAction};
 
 impl MockOs {

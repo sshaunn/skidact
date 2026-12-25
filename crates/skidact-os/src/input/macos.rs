@@ -286,7 +286,7 @@ impl ForegroundInputBackend for MacOsInputBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonicalize_key, map_drag, map_key, map_mouse, modifier_flag, MacOsInputBackend};
+    use super::{MacOsInputBackend, canonicalize_key, map_drag, map_key, map_mouse, modifier_flag};
     use crate::error::OsError;
     use crate::input::macos_keys::{chunk_utf16_no_surrogate_split, mouse_button_number};
     use crate::input::{ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton};

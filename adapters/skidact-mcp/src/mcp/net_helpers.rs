@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use crate::mcp::host::McpHost;
 use crate::mcp::wire::{McpRpcReq, McpRpcRes};
-use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet};
 use skidact_core::SharedBytes;
+use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet};
 use skidact_net::{Invite, NetConfig, NetError, NetNode, PeerLink, PeerSession, TransportMode};
 
 /// Serves `"mcp"` and `"skidact.approval"` RPCs on an authenticated `PeerSession`.

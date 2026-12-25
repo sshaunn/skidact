@@ -82,13 +82,12 @@ impl Drop for MacOsClipboard {
         if let PasteboardKind::Named {
             ephemeral: true, ..
         } = &self.kind
+            && let Ok(_guard) = self.lock.lock()
         {
-            if let Ok(_guard) = self.lock.lock() {
-                objc::ar_pool(|| {
-                    let pb = self.pasteboard();
-                    pb.release_globally();
-                });
-            }
+            objc::ar_pool(|| {
+                let pb = self.pasteboard();
+                pb.release_globally();
+            });
         }
     }
 }

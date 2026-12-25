@@ -116,14 +116,12 @@ fn has_dependency_key(cargo_toml: &str, dep_name: &str) -> bool {
                     return true;
                 }
             }
-        } else if in_dep_subtable {
-            if let Some((lhs, rhs)) = line.split_once('=') {
-                let key = lhs.trim().trim_matches('"').trim_matches('\'');
-                if key == "package" {
-                    let val = rhs.trim().trim_matches('"').trim_matches('\'');
-                    if val == dep_name {
-                        return true;
-                    }
+        } else if in_dep_subtable && let Some((lhs, rhs)) = line.split_once('=') {
+            let key = lhs.trim().trim_matches('"').trim_matches('\'');
+            if key == "package" {
+                let val = rhs.trim().trim_matches('"').trim_matches('\'');
+                if val == dep_name {
+                    return true;
                 }
             }
         }
@@ -245,17 +243,17 @@ fn invariant_3_os_ax_no_foreground_focus_stealing() {
                 }
                 continue;
             }
-            if let Some((lhs, rhs)) = line.split_once('=') {
-                if lhs.trim() == "default" {
-                    for feat in forbidden_default_features {
-                        assert!(
-                            !rhs.contains(feat),
-                            "crates/skidact-os/Cargo.toml default features must NOT contain `{feat}`: {line}"
-                        );
-                    }
-                    if rhs.contains('[') && !rhs.contains(']') {
-                        in_default_array = true;
-                    }
+            if let Some((lhs, rhs)) = line.split_once('=')
+                && lhs.trim() == "default"
+            {
+                for feat in forbidden_default_features {
+                    assert!(
+                        !rhs.contains(feat),
+                        "crates/skidact-os/Cargo.toml default features must NOT contain `{feat}`: {line}"
+                    );
+                }
+                if rhs.contains('[') && !rhs.contains(']') {
+                    in_default_array = true;
                 }
             }
         }

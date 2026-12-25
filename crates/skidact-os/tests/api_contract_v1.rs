@@ -131,3 +131,50 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
         assert_eq!(sdec, snap);
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn non_macos_native_stubs_compile_and_return_unsupported_platform() {
+    #[cfg(feature = "doctor")]
+    {
+        use skidact_os::doctor::{NativeOsDoctor, OsDoctor, PermissionStatus};
+        let rep = NativeOsDoctor.check();
+        assert_eq!(rep.accessibility, PermissionStatus::NotApplicable);
+    }
+    #[cfg(feature = "ax")]
+    {
+        use skidact_os::ax::{AxConfig, NativeAx};
+        assert_eq!(NativeAx::new().unwrap_err(), OsError::UnsupportedPlatform);
+        assert_eq!(
+            NativeAx::with_config(AxConfig::default()).unwrap_err(),
+            OsError::UnsupportedPlatform
+        );
+    }
+    #[cfg(feature = "capture")]
+    {
+        use skidact_os::capture::{NativeScreenCapture, ScreenCapture};
+        let cap = NativeScreenCapture::new();
+        assert_eq!(
+            cap.active_displays().unwrap_err(),
+            OsError::UnsupportedPlatform
+        );
+    }
+    #[cfg(feature = "clipboard")]
+    {
+        use skidact_os::clipboard::{Clipboard, NativeClipboard};
+        let cb = NativeClipboard::general();
+        assert_eq!(cb.revision().unwrap_err(), OsError::UnsupportedPlatform);
+    }
+    #[cfg(feature = "foreground-input")]
+    {
+        use skidact_os::input::{
+            ForegroundFocusConsent, ForegroundInputBackend, NativeInputBackend,
+        };
+        let consent = ForegroundFocusConsent::acknowledge_focus_steal();
+        let inp = NativeInputBackend::new(&consent);
+        assert_eq!(
+            inp.cursor_position().unwrap_err(),
+            OsError::UnsupportedPlatform
+        );
+    }
+}

@@ -4,8 +4,8 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use skidact_core::auth::{NodeKeypair, RevocationSet};
 use skidact_core::SecretString;
+use skidact_core::auth::{NodeKeypair, RevocationSet};
 use skidact_net::{Invite, NetConfig, NetNode, TransportMode, UniBackpressure};
 
 #[tokio::test]
