@@ -130,7 +130,7 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[test]
 fn non_macos_native_stubs_compile_and_return_unsupported_platform() {
     #[cfg(feature = "doctor")]

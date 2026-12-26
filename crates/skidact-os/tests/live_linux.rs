@@ -150,7 +150,7 @@ mod ax_e2e {
 
     use super::{LIVE_LOCK, linux_fixture::spawn_passive_window, require_live_env};
 
-    fn find_node<'a>(node: &'a AxNode, role: AxRole) -> Option<&'a AxNode> {
+    fn find_node(node: &AxNode, role: AxRole) -> Option<&AxNode> {
         if node.canonical_role() == role {
             return Some(node);
         }
@@ -193,8 +193,15 @@ mod ax_e2e {
         };
 
         let before_focus = ax.focused_app_pid().ok().flatten();
-        std::thread::sleep(Duration::from_millis(250));
-        let windows = ax.list_windows(Some(pid)).expect("list_windows");
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut windows = Vec::new();
+        for _ in 0..30 {
+            windows = ax.list_windows(Some(pid)).expect("list_windows");
+            if !windows.is_empty() {
+                break;
+            }
+            let _ = rx.recv_timeout(Duration::from_millis(100));
+        }
         assert!(
             !windows.is_empty(),
             "expected fixture window in list_windows"
