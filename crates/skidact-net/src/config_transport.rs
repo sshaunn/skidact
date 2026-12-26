@@ -10,6 +10,7 @@ impl fmt::Debug for NetConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NetConfig")
             .field("relay_urls", &self.relay_urls())
+            .field("relay_ca_certs_der_count", &self.relay_ca_certs_der().len())
             .field(
                 "relay_auth_token",
                 &self.relay_auth_token.as_ref().map(|_| "<redacted>"),

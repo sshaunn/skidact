@@ -11,10 +11,14 @@ pub(crate) const MAX_RPC_BYTES: usize = 1024 * 1024;
 pub(crate) const DEFAULT_MAX_UNI_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_ALLOWED_UNI_BYTES: usize = 16 * 1024 * 1024;
 
+const MAX_RELAY_CA_CERTS: usize = 16;
+const MAX_RELAY_CA_CERT_BYTES: usize = 65_536;
+
 /// Opaque transport configuration for `NetNode`.
 #[derive(Clone)]
 pub struct NetConfig {
     relay_urls: Vec<String>,
+    relay_ca_certs_der: Vec<Vec<u8>>,
     pub(crate) relay_auth_token: Option<SecretString>,
     transport_mode: TransportMode,
     congestion_control: CongestionControl,
@@ -41,6 +45,7 @@ impl Default for NetConfig {
     fn default() -> Self {
         Self {
             relay_urls: Vec::new(),
+            relay_ca_certs_der: Vec::new(),
             relay_auth_token: None,
             transport_mode: TransportMode::DirectAndRelay,
             congestion_control: CongestionControl::Default,
@@ -93,6 +98,16 @@ impl NetConfig {
     #[must_use]
     pub fn with_relay_urls(mut self, relay_urls: Vec<String>) -> Self {
         self.relay_urls = relay_urls;
+        self
+    }
+
+    #[must_use]
+    pub fn with_relay_ca_certs_der(mut self, certs_der: Vec<Vec<u8>>) -> Self {
+        self.relay_ca_certs_der = certs_der
+            .into_iter()
+            .filter(|c| !c.is_empty() && c.len() <= MAX_RELAY_CA_CERT_BYTES)
+            .take(MAX_RELAY_CA_CERTS)
+            .collect();
         self
     }
 
@@ -197,6 +212,11 @@ impl NetConfig {
     #[must_use]
     pub fn relay_urls(&self) -> &[String] {
         &self.relay_urls
+    }
+
+    #[must_use]
+    pub fn relay_ca_certs_der(&self) -> &[Vec<u8>] {
+        &self.relay_ca_certs_der
     }
 
     #[must_use]

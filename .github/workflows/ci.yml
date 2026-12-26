@@ -60,6 +60,18 @@ jobs:
       - run: cargo llvm-cov --workspace --all-features --fail-under-lines 80
       - run: cargo llvm-cov --manifest-path adapters/skidact-mcp/Cargo.toml --fail-under-lines 80
 
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p skidact-core --all-features
+      - run: cargo test -p skidact-net --all-features
+      - run: cargo test -p skidact-os --all-features
+
   msrv:
     strategy:
       fail-fast: false
