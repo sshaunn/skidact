@@ -15,7 +15,7 @@ use skidact_net::{Invite, NetConfig, NetNode, UniBackpressure};
 use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
 use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
 use skidact_os::clipboard::{
-    Clipboard, ClipboardSensitivity, ClipboardWriteOptions, MacOsClipboard,
+    Clipboard, ClipboardSensitivity, ClipboardWriteOptions, NativeClipboard,
 };
 
 fn now_s() -> u64 {
@@ -39,13 +39,13 @@ fn is_safe_press_title(role: &str, title: Option<&str>) -> bool {
 }
 
 fn find_pressable_nodes<'a>(node: &'a AxNode, out: &mut Vec<&'a AxNode>) {
-    if is_safe_press_title(&node.role, node.title.as_deref())
-        && node.actions.iter().any(|a| a == "AXPress")
-        && !node.handle.as_str().is_empty()
+    if is_safe_press_title(node.role(), node.title())
+        && node.actions().iter().any(|a| a == "AXPress")
+        && !node.handle().as_str().is_empty()
     {
         out.push(node);
     }
-    for ch in &node.children {
+    for ch in node.children() {
         find_pressable_nodes(ch, out);
     }
 }
@@ -96,14 +96,14 @@ async fn ensure_background_app(ax: &NativeAx, app_name: &str) -> Option<(AppGuar
             && let Ok(wins) = ax.list_windows(Some(pid))
             && let Some(w) = wins
                 .iter()
-                .find(|w| ax.snapshot(w.id, AxBounds::default()).is_ok())
+                .find(|w| ax.snapshot(w.id(), AxBounds::default()).is_ok())
         {
             return Some((
                 AppGuard {
                     pid,
                     launched_by_us,
                 },
-                w.id,
+                w.id(),
             ));
         }
         tokio::task::yield_now().await;
@@ -138,7 +138,7 @@ async fn dogfood_20_rounds_real_macos_app() {
             let snap = ax.snapshot(win, AxBounds::default()).ok();
             let has_btn = snap.as_ref().is_some_and(|s| {
                 let mut btns = Vec::new();
-                find_pressable_nodes(&s.root, &mut btns);
+                find_pressable_nodes(s.root(), &mut btns);
                 !btns.is_empty()
             });
             if has_btn {
@@ -219,7 +219,7 @@ async fn dogfood_20_rounds_real_macos_app() {
     // Wire skidact-core PendingApprovalStore + ApprovalVerifier + ephemeral clipboard
     let store = PendingApprovalStore::new(32);
     let verifier = ApprovalVerifier::new(vec![approver_kp.id()], Arc::clone(&rev));
-    let ephemeral_cb = MacOsClipboard::unique_ephemeral();
+    let ephemeral_cb = NativeClipboard::unique_ephemeral();
     let act_schema = schema_hash(r#"{"type":"object"}"#).expect("schema_hash");
 
     let mut latencies_ms: Vec<u128> = Vec::with_capacity(20);
@@ -235,16 +235,16 @@ async fn dogfood_20_rounds_real_macos_app() {
             .expect("list_windows");
         if let Some(w) = wins
             .iter()
-            .find(|w| w.id == target_win)
+            .find(|w| w.id() == target_win)
             .or_else(|| wins.first())
         {
-            target_win = w.id;
+            target_win = w.id();
         }
         let snap = ax
             .snapshot(target_win, AxBounds::default())
             .expect("ax.snapshot");
         let mut btns = Vec::new();
-        find_pressable_nodes(&snap.root, &mut btns);
+        find_pressable_nodes(snap.root(), &mut btns);
         let btn = btns
             .get(round % btns.len().max(1))
             .copied()
@@ -253,45 +253,38 @@ async fn dogfood_20_rounds_real_macos_app() {
         // 2. NativeScreenCapture.capture -> send_uni -> UniReceiver::recv
         let frame = cap
             .capture(
-                CaptureTarget::Window {
-                    pid: target_win.pid(),
-                    os_window_id: target_win.os_window_id(),
-                },
-                CaptureOptions {
-                    max_width: 640,
-                    max_height: 640,
-                    ..Default::default()
-                },
+                CaptureTarget::Window(target_win),
+                CaptureOptions::default()
+                    .with_max_width(640)
+                    .with_max_height(640),
             )
             .expect("capture window");
-        assert!(frame.width > 0 && frame.height > 0);
+        assert!(frame.width() > 0 && frame.height() > 0);
         assert!(
-            frame.data.iter().any(|&b| b != 0),
+            frame.data().iter().any(|&b| b != 0),
             "captured frame had all-zero pixels"
         );
         csess
-            .send_uni("video.frame", frame.data.clone())
+            .send_uni("video.frame", frame.data().clone())
             .await
             .expect("send_uni frame");
         let recv_frame = tokio::time::timeout(Duration::from_secs(3), uni_rx.recv())
             .await
             .expect("uni recv timeout")
             .expect("uni frame");
-        assert_eq!(recv_frame.payload().as_slice(), frame.data.as_slice());
+        assert_eq!(recv_frame.payload().as_slice(), frame.data().as_slice());
 
-        // 3. MacOsClipboard::unique_ephemeral() Transient write + CAS restore_if_unchanged
+        // 3. NativeClipboard::unique_ephemeral() Transient write + CAS restore_if_unchanged
         let _c = ephemeral_cb
             .write_text(
                 &format!("dogfood-round-{round}"),
-                ClipboardWriteOptions {
-                    sensitivity: ClipboardSensitivity::Transient,
-                },
+                ClipboardWriteOptions::new(ClipboardSensitivity::Transient),
             )
             .expect("ephemeral clipboard write");
         let cb_snap = ephemeral_cb
             .snapshot(64 * 1024)
             .expect("ephemeral clipboard snapshot");
-        assert!(cb_snap.complete);
+        assert!(cb_snap.complete());
         assert!(
             ephemeral_cb
                 .restore_if_unchanged(&cb_snap)
@@ -344,7 +337,7 @@ async fn dogfood_20_rounds_real_macos_app() {
             .verify_and_burn(lease.ticket_bytes(), &client_kp.id(), &topic, now)
             .expect("verify_and_burn one-time SKTK");
 
-        let press_res = ax.perform(&btn.handle, AxAction::Press);
+        let press_res = ax.perform(btn.handle(), AxAction::Press);
         if press_res.is_ok() {
             successes += 1;
         }

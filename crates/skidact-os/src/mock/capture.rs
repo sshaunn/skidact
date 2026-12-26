@@ -5,14 +5,14 @@ use crate::capture::{
     CaptureOptions, CaptureTarget, DisplayBounds, DisplayId, DisplayInfo, RawFrame, ScreenCapture,
     plan_capture_frame,
 };
-use crate::error::{OsError, PermissionKind};
+use crate::error::{OsError, OsErrorKind, PermissionKind};
 
 #[derive(Debug)]
 struct MockCaptureState {
     permitted: bool,
     displays: Vec<DisplayInfo>,
     windows: HashMap<(i32, u64), (u32, u32)>,
-    fault: Option<OsError>,
+    fault: Option<(OsErrorKind, String)>,
     fill_byte: u8,
 }
 
@@ -29,21 +29,17 @@ impl Default for MockCapture {
 }
 
 impl MockCapture {
+    #[must_use]
     pub fn new() -> Self {
-        let default_display = DisplayInfo {
-            id: DisplayId::from_raw(1),
-            bounds_points: DisplayBounds {
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            },
-            width_px: 1920,
-            height_px: 1080,
-            scale_factor_milli: 1000,
-            refresh_hz: Some(60),
-            is_primary: true,
-        };
+        let default_display = DisplayInfo::new(
+            DisplayId::from_raw(1),
+            DisplayBounds::new(0, 0, 1920, 1080),
+            1920,
+            1080,
+            1000,
+            Some(60),
+            true,
+        );
         Self {
             state: Arc::new(Mutex::new(MockCaptureState {
                 permitted: true,
@@ -75,7 +71,7 @@ impl MockCapture {
 
     pub fn set_fault(&self, fault: Option<OsError>) {
         if let Ok(mut g) = self.state.lock() {
-            g.fault = fault;
+            g.fault = fault.map(|e| (e.kind(), e.to_string()));
         }
     }
 
@@ -88,7 +84,7 @@ impl MockCapture {
     fn lock(&self) -> Result<MutexGuard<'_, MockCaptureState>, OsError> {
         self.state
             .lock()
-            .map_err(|_| OsError::ActionFailed("mock capture mutex poisoned".into()))
+            .map_err(|_| OsError::action_failed("mock capture mutex poisoned"))
     }
 }
 
@@ -104,10 +100,10 @@ impl ScreenCapture for MockCapture {
     fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError> {
         let g = self.lock()?;
         if !g.permitted {
-            return Err(OsError::PermissionDenied(PermissionKind::ScreenCapture));
+            return Err(OsError::permission_denied(PermissionKind::ScreenCapture));
         }
-        if let Some(err) = &g.fault {
-            return Err(err.clone());
+        if let Some((kind, ref msg)) = g.fault {
+            return Err(OsError::with_message(kind, msg.clone()));
         }
 
         let opts = options.clamp();
@@ -115,23 +111,24 @@ impl ScreenCapture for MockCapture {
             CaptureTarget::Display(did) => g
                 .displays
                 .iter()
-                .find(|d| d.id == did)
+                .find(|d| d.id() == did)
                 .map(|d| {
+                    let b = d.bounds_points();
                     (
-                        d.bounds_points.x,
-                        d.bounds_points.y,
-                        d.bounds_points.width.max(1),
-                        d.bounds_points.height.max(1),
-                        d.scale_factor_milli.max(1000),
+                        b.x(),
+                        b.y(),
+                        b.width().max(1),
+                        b.height().max(1),
+                        d.scale_factor_milli().max(1000),
                     )
                 })
-                .ok_or_else(|| OsError::InvalidInput(format!("display {did} not found")))?,
-            CaptureTarget::Window { pid, os_window_id } => g
+                .ok_or_else(|| OsError::invalid_input(format!("display {did} not found")))?,
+            CaptureTarget::Window(wid) => g
                 .windows
-                .get(&(pid, os_window_id))
+                .get(&(wid.pid(), wid.os_window_id()))
                 .copied()
                 .map(|(w, h)| (0, 0, w.max(1), h.max(1), 1000))
-                .ok_or(OsError::WindowNotFound)?,
+                .ok_or_else(OsError::window_not_found)?,
         };
         let plan = plan_capture_frame(
             origin_x,
@@ -142,15 +139,15 @@ impl ScreenCapture for MockCapture {
             &opts,
         )?;
 
-        Ok(RawFrame {
-            width: plan.cap_w,
-            height: plan.cap_h,
-            bytes_per_row: plan.bytes_per_row,
-            pixel_format: opts.pixel_format,
-            color_space: opts.color_space,
-            content_rect_points: Some(plan.content_rect),
-            scale_factor_milli: plan.scale_factor_milli,
-            data: skidact_core::SharedBytes::from(vec![g.fill_byte; plan.total_bytes]),
-        })
+        Ok(RawFrame::new(
+            plan.cap_w,
+            plan.cap_h,
+            plan.bytes_per_row,
+            opts.pixel_format(),
+            opts.color_space(),
+            skidact_core::SharedBytes::from(vec![g.fill_byte; plan.total_bytes]),
+        )
+        .with_content_rect_points(Some(plan.content_rect))
+        .with_scale_factor_milli(plan.scale_factor_milli))
     }
 }

@@ -62,7 +62,7 @@ fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
     use skidact_core::clock::FakeClock;
     use skidact_os::Rect;
     use skidact_os::ax::{
-        AxAction, AxBounds, AxNode, AxRole, BackgroundAx, ElementHandle, WindowId, WindowInfo,
+        AxAction, AxBounds, AxNode, BackgroundAx, ElementHandle, WindowId, WindowInfo,
     };
     use skidact_os::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
     use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions};
@@ -79,33 +79,15 @@ fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
     let run_one_cycle = |i: usize| -> Result<(), String> {
         let mock_os = MockOs::new();
         let wid = WindowId::new(100, (i as u64) + 1);
-        let root = AxNode {
-            handle: ElementHandle::default(),
-            role: "AXWindow".to_string(),
-            canonical_role: AxRole::Window,
-            title: Some("SoakWin".to_string()),
-            children: vec![AxNode {
-                handle: ElementHandle::default(),
-                role: "AXButton".to_string(),
-                canonical_role: AxRole::Button,
-                title: Some("OK".to_string()),
-                actions: vec!["AXPress".to_string()],
-                ..AxNode::default()
-            }],
-            ..AxNode::default()
-        };
+        let root = AxNode::new(ElementHandle::default(), "AXWindow")
+            .with_title(Some("SoakWin".to_string()))
+            .with_children(vec![
+                AxNode::new(ElementHandle::default(), "AXButton")
+                    .with_title(Some("OK".to_string()))
+                    .with_actions(vec!["AXPress".to_string()]),
+            ]);
         mock_os.add_window(
-            WindowInfo {
-                id: wid,
-                title: "SoakWin".to_string(),
-                app_name: "SoakApp".to_string(),
-                bounds: Rect {
-                    x: 0,
-                    y: 0,
-                    width: 800,
-                    height: 600,
-                },
-            },
+            WindowInfo::new(wid, "SoakWin", "SoakApp", Rect::new(0, 0, 800, 600)),
             root,
         );
 
@@ -113,24 +95,22 @@ fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
             .snapshot(wid, AxBounds::default())
             .map_err(|e| format!("snapshot: {e}"))?;
         let btn = snap
-            .root
-            .children
+            .root()
+            .children()
             .first()
             .ok_or_else(|| "missing child button".to_string())?;
         mock_os
-            .perform(&btn.handle, AxAction::Press)
+            .perform(btn.handle(), AxAction::Press)
             .map_err(|e| format!("perform: {e}"))?;
 
         let cap = MockCapture::new();
-        let cap_opts = CaptureOptions {
-            max_width: 64,
-            max_height: 64,
-            ..CaptureOptions::default()
-        };
+        let cap_opts = CaptureOptions::default()
+            .with_max_width(64)
+            .with_max_height(64);
         let frame = cap
             .capture(CaptureTarget::Display(DisplayId::from_raw(1)), cap_opts)
             .map_err(|e| format!("capture: {e}"))?;
-        if frame.width == 0 || frame.height == 0 {
+        if frame.width() == 0 || frame.height() == 0 {
             return Err("empty captured frame".to_string());
         }
 
@@ -138,9 +118,10 @@ fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
         let payload = format!("soak-cycle-{i}");
         cb.write_text(&payload, ClipboardWriteOptions::default())
             .map_err(|e| format!("write_text: {e}"))?;
-        let (_, read_back) = cb
+        let read_back = cb
             .read_text_with_revision()
-            .map_err(|e| format!("read_text_with_revision: {e}"))?;
+            .map_err(|e| format!("read_text_with_revision: {e}"))?
+            .into_text();
         if read_back.as_deref() != Some(payload.as_str()) {
             return Err("clipboard roundtrip mismatch".to_string());
         }
@@ -194,7 +175,7 @@ fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
 #[test]
 fn soak_macos_native_ax_new_shutdown_bounded_fds_and_rss() {
     use skidact_os::ax::{BackgroundAx, NativeAx};
-    use skidact_os::error::OsError;
+    use skidact_os::error::OsErrorKind;
 
     const WARMUP_CYCLES: usize = 4;
     const SOAK_CYCLES: usize = 200;
@@ -207,7 +188,10 @@ fn soak_macos_native_ax_new_shutdown_bounded_fds_and_rss() {
         return;
     };
     if !probe.is_trusted() {
-        assert_eq!(probe.list_windows(None), Err(OsError::NotTrusted));
+        assert_eq!(
+            probe.list_windows(None).unwrap_err().kind(),
+            OsErrorKind::NotTrusted
+        );
         probe.shutdown();
         return;
     }

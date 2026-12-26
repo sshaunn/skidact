@@ -1,5 +1,6 @@
 //! Ed25519 identity, 0-unsafe POSIX key storage, and Typestate binary tickets.
 
+#[cfg(any(unix, test))]
 mod crc32c;
 mod error;
 #[cfg(unix)]

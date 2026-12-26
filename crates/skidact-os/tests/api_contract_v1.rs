@@ -1,5 +1,5 @@
 use skidact_core::SharedBytes;
-use skidact_os::error::{OsError, PermissionKind};
+use skidact_os::error::{OsError, OsErrorKind, PermissionKind};
 
 fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 
@@ -9,14 +9,12 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
     let _ = serde_json::Value::Null;
 
     assert_send_sync_static::<OsError>();
+    assert_send_sync_static::<OsErrorKind>();
     assert_send_sync_static::<PermissionKind>();
 
-    let err = OsError::UnsupportedPlatform;
+    let err = OsError::new(OsErrorKind::UnsupportedPlatform);
     let _: &dyn std::error::Error = &err;
-    match err {
-        OsError::UnsupportedPlatform => {}
-        _ => panic!("unexpected OsError"),
-    }
+    assert_eq!(err.kind(), OsErrorKind::UnsupportedPlatform);
 
     #[cfg(feature = "doctor")]
     {
@@ -43,6 +41,7 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
 
     #[cfg(feature = "capture")]
     {
+        use skidact_os::PhysicalSize;
         use skidact_os::capture::{
             CaptureOptions, CaptureTarget, ColorSpace, DisplayBounds, DisplayId, DisplayInfo,
             PixelFormat, RawFrame,
@@ -56,20 +55,14 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
         assert_send_sync_static::<CaptureOptions>();
         assert_send_sync_static::<RawFrame>();
 
-        let bounds = DisplayBounds {
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 50,
-        };
-        assert_eq!(bounds.to_physical_px(1500), (150, 75));
+        let bounds = DisplayBounds::new(0, 0, 100, 50);
+        assert_eq!(bounds.to_physical_px(1500), PhysicalSize::new(150, 75));
         let did = DisplayId::from_raw(9);
         assert_eq!(did.as_raw(), 9);
     }
 
     #[cfg(feature = "clipboard")]
     {
-        use skidact_os::clipboard::mime::{mime_to_uti, uti_to_mime};
         use skidact_os::clipboard::{
             ClipboardEntry, ClipboardRevision, ClipboardSensitivity, ClipboardSnapshot,
             ClipboardWriteOptions,
@@ -82,17 +75,23 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
 
         let rev = ClipboardRevision::from_raw(5);
         assert_eq!(rev.as_raw(), 5);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "clipboard"))]
+    {
+        use skidact_os::platform::macos::mime::{mime_to_uti, uti_to_mime};
         assert_eq!(uti_to_mime("public.png"), "image/png");
         assert_eq!(mime_to_uti("image/png"), "public.png");
     }
 
     #[cfg(feature = "foreground-input")]
     {
-        use skidact_os::input::{InputEvent, KeyCode, MouseButton, ScrollUnit};
+        use skidact_os::input::{CursorPosition, InputEvent, KeyCode, MouseButton, ScrollUnit};
         assert_send_sync_static::<KeyCode>();
         assert_send_sync_static::<MouseButton>();
         assert_send_sync_static::<ScrollUnit>();
         assert_send_sync_static::<InputEvent>();
+        assert_send_sync_static::<CursorPosition>();
 
         let usage = KeyCode::Return.to_hid_usage().unwrap();
         assert_eq!(KeyCode::from_hid_usage(usage), KeyCode::Return);
@@ -103,29 +102,28 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
         use skidact_os::capture::{ColorSpace, PixelFormat, RawFrame};
         use skidact_os::clipboard::{ClipboardEntry, ClipboardRevision, ClipboardSnapshot};
 
-        let frame = RawFrame {
-            width: 1,
-            height: 1,
-            bytes_per_row: 4,
-            pixel_format: PixelFormat::Rgba8,
-            color_space: ColorSpace::Srgb,
-            content_rect_points: None,
-            scale_factor_milli: 2000,
-            data: SharedBytes::from_static(&[1, 2, 3, 4]),
-        };
+        let frame = RawFrame::new(
+            1,
+            1,
+            4,
+            PixelFormat::Rgba8,
+            ColorSpace::Srgb,
+            SharedBytes::from_static(&[1, 2, 3, 4]),
+        )
+        .with_scale_factor_milli(2000);
         let j = serde_json::to_string(&frame).unwrap();
         let dec: RawFrame = serde_json::from_str(&j).unwrap();
-        assert_eq!(dec.data.as_slice(), &[1, 2, 3, 4]);
+        assert_eq!(dec.data().as_slice(), &[1, 2, 3, 4]);
         assert!((dec.scale_factor() - 2.0).abs() < f64::EPSILON);
 
-        let snap = ClipboardSnapshot {
-            revision: ClipboardRevision::from_raw(3),
-            entries: vec![ClipboardEntry {
-                mime: "text/plain".into(),
-                data: SharedBytes::from_static(b"hi"),
-            }],
-            complete: true,
-        };
+        let snap = ClipboardSnapshot::new(
+            ClipboardRevision::from_raw(3),
+            vec![ClipboardEntry::new(
+                "text/plain",
+                SharedBytes::from_static(b"hi"),
+            )],
+            true,
+        );
         let sj = serde_json::to_string(&snap).unwrap();
         let sdec: ClipboardSnapshot = serde_json::from_str(&sj).unwrap();
         assert_eq!(sdec, snap);
@@ -139,31 +137,40 @@ fn non_macos_native_stubs_compile_and_return_unsupported_platform() {
     {
         use skidact_os::doctor::{NativeOsDoctor, OsDoctor, PermissionStatus};
         let rep = NativeOsDoctor.check();
-        assert_eq!(rep.accessibility, PermissionStatus::NotApplicable);
+        assert_eq!(rep.accessibility(), PermissionStatus::NotApplicable);
     }
     #[cfg(feature = "ax")]
     {
         use skidact_os::ax::{AxConfig, NativeAx};
-        assert_eq!(NativeAx::new().unwrap_err(), OsError::UnsupportedPlatform);
         assert_eq!(
-            NativeAx::with_config(AxConfig::default()).unwrap_err(),
-            OsError::UnsupportedPlatform
+            NativeAx::new().unwrap_err().kind(),
+            OsErrorKind::UnsupportedPlatform
+        );
+        assert_eq!(
+            NativeAx::with_config(AxConfig::default())
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::UnsupportedPlatform
         );
     }
     #[cfg(feature = "capture")]
     {
+        use skidact_os::PhysicalSize;
         use skidact_os::capture::{NativeScreenCapture, ScreenCapture};
         let cap = NativeScreenCapture::new();
         assert_eq!(
-            cap.active_displays().unwrap_err(),
-            OsError::UnsupportedPlatform
+            cap.active_displays().unwrap_err().kind(),
+            OsErrorKind::UnsupportedPlatform
         );
     }
     #[cfg(feature = "clipboard")]
     {
         use skidact_os::clipboard::{Clipboard, NativeClipboard};
         let cb = NativeClipboard::general();
-        assert_eq!(cb.revision().unwrap_err(), OsError::UnsupportedPlatform);
+        assert_eq!(
+            cb.revision().unwrap_err().kind(),
+            OsErrorKind::UnsupportedPlatform
+        );
     }
     #[cfg(feature = "foreground-input")]
     {
@@ -173,8 +180,8 @@ fn non_macos_native_stubs_compile_and_return_unsupported_platform() {
         let consent = ForegroundFocusConsent::acknowledge_focus_steal();
         let inp = NativeInputBackend::new(&consent);
         assert_eq!(
-            inp.cursor_position().unwrap_err(),
-            OsError::UnsupportedPlatform
+            inp.cursor_position().unwrap_err().kind(),
+            OsErrorKind::UnsupportedPlatform
         );
     }
 }

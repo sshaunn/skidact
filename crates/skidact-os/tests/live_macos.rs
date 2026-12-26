@@ -31,10 +31,10 @@ fn live_macos_doctor_report() {
 
     let report = NativeOsDoctor.check();
     let _ = (
-        report.accessibility,
-        report.screen_capture,
-        report.input_post,
-        report.input_listen,
+        report.accessibility(),
+        report.screen_capture(),
+        report.input_post(),
+        report.input_listen(),
     );
 }
 
@@ -49,7 +49,7 @@ mod ax_e2e {
     use std::time::Duration;
 
     use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
-    use skidact_os::error::OsError;
+    use skidact_os::error::OsErrorKind;
 
     use super::{LIVE_LOCK, require_live_tcc};
 
@@ -177,7 +177,7 @@ app.run()
         if pred(node) {
             return Some(node);
         }
-        for ch in &node.children {
+        for ch in node.children() {
             if let Some(found) = find_node(ch, pred) {
                 return Some(found);
             }
@@ -216,7 +216,10 @@ app.run()
             if require_live_tcc() {
                 panic!("SKIDACT_REQUIRE_LIVE_TCC=1 set, but Accessibility TCC is not granted");
             }
-            assert_eq!(ax.list_windows(None), Err(OsError::NotTrusted));
+            assert_eq!(
+                ax.list_windows(None).unwrap_err().kind(),
+                OsErrorKind::NotTrusted
+            );
             return;
         }
 
@@ -255,16 +258,16 @@ app.run()
             .expect("list_windows(Some(fpid))");
         let target_win = windows
             .iter()
-            .find(|w| w.id.os_window_id() == win_num)
+            .find(|w| w.id().os_window_id() == win_num)
             .expect("PassiveWindow in list_windows");
 
         let snap = {
             let (_pause_tx, pause_rx) = mpsc::channel::<()>();
             let mut attempt = 0;
             loop {
-                match ax.snapshot(target_win.id, AxBounds::default()) {
+                match ax.snapshot(target_win.id(), AxBounds::default()) {
                     Ok(snap) => break snap,
-                    Err(OsError::WindowNotFound) if attempt < 20 => {
+                    Err(ref err) if err.kind() == OsErrorKind::WindowNotFound && attempt < 20 => {
                         attempt += 1;
                         let _ = pause_rx.recv_timeout(Duration::from_millis(50));
                     }
@@ -273,56 +276,59 @@ app.run()
             }
         };
 
-        let secure_node = find_node(&snap.root, &|n| n.role == "AXSecureTextField")
+        let secure_node = find_node(snap.root(), &|n| n.role() == "AXSecureTextField")
             .expect("AXSecureTextField node");
-        assert_eq!(secure_node.value.as_deref(), Some("[REDACTED]"));
+        assert_eq!(secure_node.value(), Some("[REDACTED]"));
 
-        let label_node = find_node(&snap.root, &|n| {
-            n.role == "AXStaticText"
-                && n.value
-                    .as_deref()
+        let label_node = find_node(snap.root(), &|n| {
+            n.role() == "AXStaticText"
+                && n.value()
                     .is_some_and(|v| v.contains("token=[REDACTED] done"))
         })
         .expect("redacted static text node");
-        assert_eq!(label_node.value.as_deref(), Some("token=[REDACTED] done"));
+        assert_eq!(label_node.value(), Some("token=[REDACTED] done"));
 
-        let btn_node = find_node(&snap.root, &|n| {
-            n.role == "AXButton" && n.title.as_deref() == Some("Trigger")
+        let btn_node = find_node(snap.root(), &|n| {
+            n.role() == "AXButton" && n.title() == Some("Trigger")
         })
         .expect("Trigger button node");
-        ax.perform(&btn_node.handle, AxAction::Press)
+        ax.perform(btn_node.handle(), AxAction::Press)
             .expect("press Trigger button");
         let pressed_line = line_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("PRESSED output");
         assert_eq!(pressed_line, "PRESSED");
 
-        let field_node = find_node(&snap.root, &|n| {
-            n.role == "AXTextField" && n.value.as_deref() == Some("initial")
+        let field_node = find_node(snap.root(), &|n| {
+            n.role() == "AXTextField" && n.value() == Some("initial")
         })
         .expect("editable text field node");
         ax.perform(
-            &field_node.handle,
+            field_node.handle(),
             AxAction::SetValue("skidact-updated".to_string()),
         )
         .expect("set_value on text field");
 
         let snap2 = ax
-            .snapshot(target_win.id, AxBounds::default())
+            .snapshot(target_win.id(), AxBounds::default())
             .expect("re-snapshot PassiveWindow");
-        let updated_node = find_node(&snap2.root, &|n| {
-            n.role == "AXTextField" && n.value.as_deref() == Some("skidact-updated")
+        let updated_node = find_node(snap2.root(), &|n| {
+            n.role() == "AXTextField" && n.value() == Some("skidact-updated")
         })
         .expect("updated text field value");
-        assert_eq!(updated_node.value.as_deref(), Some("skidact-updated"));
+        assert_eq!(updated_node.value(), Some("skidact-updated"));
 
         assert_eq!(
-            ax.perform(&field_node.handle, AxAction::Press),
-            Err(OsError::StaleHandle)
+            ax.perform(field_node.handle(), AxAction::Press)
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::StaleHandle
         );
         assert_eq!(
-            ax.snapshot(WindowId::new(fpid, u64::MAX), AxBounds::default()),
-            Err(OsError::WindowNotFound)
+            ax.snapshot(WindowId::new(fpid, u64::MAX), AxBounds::default())
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::WindowNotFound
         );
 
         let pid_after = ax.focused_app_pid().expect("focused_app_pid after");
@@ -342,11 +348,12 @@ mod input_e2e {
 
     use cidre::{ax, cf, cg};
     use skidact_core::clock::FakeClock;
-    use skidact_os::error::{OsError, PermissionKind};
+    use skidact_os::error::{OsErrorKind, PermissionKind};
     use skidact_os::input::{
-        DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, ForegroundInputBackend, InputSession,
-        KeyCode, MacOsInputBackend, MouseButton,
+        DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, ForegroundInputBackend, InputEvent,
+        InputSession, KeyCode, MouseButton,
     };
+    use skidact_os::platform::macos::MacOsInputBackend;
 
     use super::{LIVE_LOCK, require_live_tcc};
 
@@ -521,8 +528,11 @@ mod input_e2e {
             }
             if !backend.is_permitted() {
                 assert_eq!(
-                    backend.key_down(KeyCode::A),
-                    Err(OsError::PermissionDenied(PermissionKind::InputPost))
+                    backend
+                        .send_event(InputEvent::KeyDown(KeyCode::A))
+                        .unwrap_err()
+                        .kind(),
+                    OsErrorKind::PermissionDenied(PermissionKind::InputPost)
                 );
             }
             return;
@@ -592,9 +602,9 @@ mod input_e2e {
             .expect("stuck mouse_down");
         let _ = recv_ev(&rx);
         clock.advance_ms(DEFAULT_STUCK_KEY_TIMEOUT_MS);
-        let (swept_keys, swept_btns) = session.sweep_stuck();
-        assert_eq!(swept_keys, vec![KeyCode::B]);
-        assert_eq!(swept_btns, vec![MouseButton::Right]);
+        let swept = session.sweep_stuck();
+        assert_eq!(swept.keys(), &[KeyCode::B]);
+        assert_eq!(swept.buttons(), &[MouseButton::Right]);
         let mut sweep_types = [recv_ev(&rx).ev_type, recv_ev(&rx).ev_type];
         sweep_types.sort_by_key(|t| t.0);
         assert!(sweep_types.contains(&cg::EventType::KEY_UP));
@@ -648,8 +658,10 @@ mod capture_e2e {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
-    use skidact_os::error::{OsError, PermissionKind};
+    use skidact_os::capture::{
+        CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture, WindowId,
+    };
+    use skidact_os::error::{OsErrorKind, PermissionKind};
 
     use super::{LIVE_LOCK, require_live_tcc};
 
@@ -743,8 +755,8 @@ app.run()
                 panic!("SKIDACT_REQUIRE_LIVE_TCC=1 set, but ScreenCapture TCC is not granted");
             }
             assert_eq!(
-                cap.list_displays(),
-                Err(OsError::PermissionDenied(PermissionKind::ScreenCapture))
+                cap.list_displays().unwrap_err().kind(),
+                OsErrorKind::PermissionDenied(PermissionKind::ScreenCapture)
             );
             return;
         }
@@ -753,27 +765,25 @@ app.run()
         assert!(!displays.is_empty());
         let primary = displays
             .iter()
-            .find(|d| d.is_primary)
+            .find(|d| d.is_primary())
             .unwrap_or(&displays[0]);
-        assert!(primary.width_px >= primary.bounds_points.width);
-        assert!(primary.height_px >= primary.bounds_points.height);
-        assert!(primary.scale_factor_milli >= 1000);
+        assert!(primary.width_px() >= primary.bounds_points().width());
+        assert!(primary.height_px() >= primary.bounds_points().height());
+        assert!(primary.scale_factor_milli() >= 1000);
 
         let frame = cap
             .capture(
-                CaptureTarget::Display(primary.id),
-                CaptureOptions {
-                    max_width: 640,
-                    max_height: 640,
-                    ..Default::default()
-                },
+                CaptureTarget::Display(primary.id()),
+                CaptureOptions::default()
+                    .with_max_width(640)
+                    .with_max_height(640),
             )
             .expect("capture primary display");
-        assert!(frame.width > 0 && frame.height > 0);
-        assert_eq!(frame.bytes_per_row, frame.width * 4);
+        assert!(frame.width() > 0 && frame.height() > 0);
+        assert_eq!(frame.bytes_per_row(), frame.width() * 4);
         assert_eq!(
-            frame.data.len(),
-            (frame.bytes_per_row as usize) * (frame.height as usize)
+            frame.data().len(),
+            (frame.bytes_per_row() as usize) * (frame.height() as usize)
         );
 
         let tmp = TempDir::new();
@@ -819,23 +829,19 @@ app.run()
 
         let wframe = cap
             .capture(
-                CaptureTarget::Window {
-                    pid,
-                    os_window_id: win_num,
-                },
+                CaptureTarget::Window(WindowId::new(pid, win_num)),
                 CaptureOptions::default(),
             )
             .expect("capture PassiveCapWindow");
-        assert!(wframe.width > 0 && wframe.height > 0);
+        assert!(wframe.width() > 0 && wframe.height() > 0);
         assert_eq!(
             cap.capture(
-                CaptureTarget::Window {
-                    pid,
-                    os_window_id: u64::MAX
-                },
+                CaptureTarget::Window(WindowId::new(pid, u64::MAX)),
                 CaptureOptions::default()
-            ),
-            Err(OsError::WindowNotFound)
+            )
+            .unwrap_err()
+            .kind(),
+            OsErrorKind::WindowNotFound
         );
     }
 }
@@ -843,10 +849,11 @@ app.run()
 #[cfg(feature = "clipboard")]
 mod clipboard_e2e {
     use skidact_os::clipboard::{
-        Clipboard, ClipboardSensitivity, ClipboardWriteOptions, DEFAULT_MAX_CLIPBOARD_BYTES,
-        MacOsClipboard,
+        Clipboard, ClipboardEntry, ClipboardSensitivity, ClipboardWriteOptions,
+        DEFAULT_MAX_CLIPBOARD_BYTES,
     };
-    use skidact_os::error::OsError;
+    use skidact_os::error::OsErrorKind;
+    use skidact_os::platform::macos::MacOsClipboard;
 
     use super::LIVE_LOCK;
 
@@ -856,10 +863,12 @@ mod clipboard_e2e {
         let cb = MacOsClipboard::unique_ephemeral();
 
         let oversized = "a".repeat(DEFAULT_MAX_CLIPBOARD_BYTES + 1);
-        assert!(matches!(
-            cb.write_text(&oversized, ClipboardWriteOptions::default()),
-            Err(OsError::InvalidInput(_))
-        ));
+        assert_eq!(
+            cb.write_text(&oversized, ClipboardWriteOptions::default())
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::InvalidInput
+        );
 
         let c1 = cb
             .write_text("skidact-ephemeral", ClipboardWriteOptions::default())
@@ -870,9 +879,9 @@ mod clipboard_e2e {
         );
 
         let snap = cb.snapshot(64 * 1024).expect("snapshot");
-        assert_eq!(snap.revision, c1);
-        assert!(snap.complete);
-        assert!(!snap.entries.is_empty());
+        assert_eq!(snap.revision(), c1);
+        assert!(snap.complete());
+        assert!(!snap.entries().is_empty());
 
         assert!(
             cb.restore_if_unchanged(&snap)
@@ -882,9 +891,7 @@ mod clipboard_e2e {
         let c2 = cb
             .write_text(
                 "transient-secret",
-                ClipboardWriteOptions {
-                    sensitivity: ClipboardSensitivity::Transient,
-                },
+                ClipboardWriteOptions::new(ClipboardSensitivity::Transient),
             )
             .expect("write transient");
         assert!(c2 > c1);
@@ -896,41 +903,39 @@ mod clipboard_e2e {
         let c3 = cb
             .write_text(
                 "concealed-secret",
-                ClipboardWriteOptions {
-                    sensitivity: ClipboardSensitivity::Concealed,
-                },
+                ClipboardWriteOptions::new(ClipboardSensitivity::Concealed),
             )
             .expect("write concealed");
         assert!(c3 > c2);
         let snap_concealed = cb.snapshot(64 * 1024).expect("snapshot concealed");
         assert!(
             snap_concealed
-                .entries
+                .entries()
                 .iter()
-                .any(|e| e.mime == "application/x-apple-uti.org.nspasteboard.ConcealedType")
+                .any(|e| e.mime() == "application/x-apple-uti.org.nspasteboard.ConcealedType")
         );
         assert!(
             snap_concealed
-                .entries
+                .entries()
                 .iter()
-                .any(|e| e.mime == "application/x-apple-uti.org.nspasteboard.TransientType")
+                .any(|e| e.mime() == "application/x-apple-uti.org.nspasteboard.TransientType")
         );
 
         let _ = cb.clear().expect("clear");
         assert_eq!(cb.read_text().expect("read after clear"), None);
 
         let _ = cb
-            .write_entries(&[skidact_os::clipboard::ClipboardEntry {
-                mime: "text/plain".into(),
-                data: b"m4-uti-entry".to_vec().into(),
-            }])
+            .write_entries(&[ClipboardEntry::new(
+                "text/plain",
+                b"m4-uti-entry".to_vec().into(),
+            )])
             .expect("write_entries");
         assert_eq!(
             cb.read_format("text/plain").expect("read_uti"),
             Some(skidact_core::SharedBytes::from_static(b"m4-uti-entry"))
         );
         let incomplete = cb.snapshot(2).expect("truncated snapshot");
-        assert!(!incomplete.complete);
+        assert!(!incomplete.complete());
         assert!(
             !cb.restore_if_unchanged(&incomplete)
                 .expect("incomplete restore returns false")
@@ -941,7 +946,7 @@ mod clipboard_e2e {
             .write_text("orig-live", ClipboardWriteOptions::default())
             .expect("write orig-live");
         let snap_orig = cb.snapshot(64 * 1024).expect("snap orig");
-        assert_eq!(snap_orig.revision, c_orig);
+        assert_eq!(snap_orig.revision(), c_orig);
         let c_temp = cb
             .write_text("temp-live", ClipboardWriteOptions::default())
             .expect("write temp-live");
@@ -957,30 +962,29 @@ mod clipboard_e2e {
         // M5: atomic change-count reads & write_entries_with_options(Concealed).
         let c_m5 = cb
             .write_entries_with_options(
-                &[skidact_os::clipboard::ClipboardEntry {
-                    mime: "text/plain".into(),
-                    data: b"m5-live-secret".to_vec().into(),
-                }],
-                ClipboardWriteOptions {
-                    sensitivity: ClipboardSensitivity::Concealed,
-                },
+                &[ClipboardEntry::new(
+                    "text/plain",
+                    b"m5-live-secret".to_vec().into(),
+                )],
+                ClipboardWriteOptions::new(ClipboardSensitivity::Concealed),
             )
             .expect("write_entries_with_options");
-        let (cc_utis, utis) = cb.available_formats().expect("available_utis");
-        assert_eq!(cc_utis, c_m5);
+        let fmts = cb.available_formats().expect("available_utis");
+        assert_eq!(fmts.revision(), c_m5);
         assert!(
-            utis.iter()
+            fmts.formats()
+                .iter()
                 .any(|u| u == "application/x-apple-uti.org.nspasteboard.ConcealedType")
         );
-        let (cc_txt, txt) = cb.read_text_with_revision().expect("read_text_with_count");
-        assert_eq!(cc_txt, c_m5);
-        assert_eq!(txt.as_deref(), Some("m5-live-secret"));
-        let (cc_uti, raw) = cb
+        let txt = cb.read_text_with_revision().expect("read_text_with_count");
+        assert_eq!(txt.revision(), c_m5);
+        assert_eq!(txt.text(), Some("m5-live-secret"));
+        let raw = cb
             .read_format_with_revision("text/plain")
             .expect("read_uti_with_count");
-        assert_eq!(cc_uti, c_m5);
+        assert_eq!(raw.revision(), c_m5);
         assert_eq!(
-            raw,
+            raw.into_data(),
             Some(skidact_core::SharedBytes::from_static(b"m5-live-secret"))
         );
     }
@@ -988,14 +992,15 @@ mod clipboard_e2e {
 
 #[cfg(all(target_os = "macos", feature = "foreground-input"))]
 mod m4_live_input_tests {
-    use skidact_os::input::{ForegroundFocusConsent, ForegroundInputBackend, MacOsInputBackend};
+    use skidact_os::input::{ForegroundFocusConsent, ForegroundInputBackend};
+    use skidact_os::platform::macos::MacOsInputBackend;
 
     #[test]
     fn live_macos_cursor_position_reads_without_posting() {
         let consent = ForegroundFocusConsent::acknowledge_focus_steal();
         let backend = MacOsInputBackend::new(&consent);
-        let (x, y) = backend.cursor_position().expect("cursor_position");
-        assert!(x.is_finite() && y.is_finite());
+        let pos = backend.cursor_position().expect("cursor_position");
+        assert!(pos.x().is_finite() && pos.y().is_finite());
     }
 }
 
@@ -1011,7 +1016,7 @@ mod m5_live_capture_display_tests {
         assert!(
             displays
                 .iter()
-                .all(|d| d.bounds_points.width > 0 && d.width_px > 0)
+                .all(|d| d.bounds_points().width() > 0 && d.width_px() > 0)
         );
     }
 }

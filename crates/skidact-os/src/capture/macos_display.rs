@@ -6,7 +6,7 @@ use crate::error::OsError;
 /// Queries active displays and their geometry via CoreGraphics without requiring ScreenCapture TCC.
 pub(crate) fn fast_active_displays() -> Result<Vec<DisplayInfo>, OsError> {
     let ids = CGDisplay::active_displays()
-        .map_err(|code| OsError::ActionFailed(format!("CGDisplay::active_displays: {code}")))?;
+        .map_err(|code| OsError::action_failed(format!("CGDisplay::active_displays: {code}")))?;
     let mut out = Vec::with_capacity(ids.len());
     for raw_id in ids {
         let disp = CGDisplay::new(raw_id);
@@ -43,20 +43,20 @@ pub(crate) fn fast_active_displays() -> Result<Vec<DisplayInfo>, OsError> {
             (raw_w_px, raw_h_px)
         };
         let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
-        out.push(DisplayInfo {
-            id: DisplayId::from_raw(u64::from(raw_id)),
-            bounds_points: DisplayBounds {
-                x: bounds.origin.x.round() as i32,
-                y: bounds.origin.y.round() as i32,
-                width: width_pt,
-                height: height_pt,
-            },
+        out.push(DisplayInfo::new(
+            DisplayId::from_raw(u64::from(raw_id)),
+            DisplayBounds::new(
+                bounds.origin.x.round() as i32,
+                bounds.origin.y.round() as i32,
+                width_pt,
+                height_pt,
+            ),
             width_px,
             height_px,
             scale_factor_milli,
             refresh_hz,
-            is_primary: disp.is_main(),
-        });
+            disp.is_main(),
+        ));
     }
     Ok(out)
 }

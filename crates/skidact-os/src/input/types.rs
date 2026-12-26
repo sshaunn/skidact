@@ -120,6 +120,61 @@ pub enum ScrollUnit {
     Line,
 }
 
+/// Logical screen cursor coordinates in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CursorPosition {
+    x: f64,
+    y: f64,
+}
+
+impl CursorPosition {
+    #[must_use]
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+
+    #[must_use]
+    pub const fn x(&self) -> f64 {
+        self.x
+    }
+
+    #[must_use]
+    pub const fn y(&self) -> f64 {
+        self.y
+    }
+}
+
+/// Keys and mouse buttons released by [`crate::input::InputSession::sweep_stuck`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct StuckReleaseReport {
+    keys: Vec<KeyCode>,
+    buttons: Vec<MouseButton>,
+}
+
+impl StuckReleaseReport {
+    #[must_use]
+    pub const fn new(keys: Vec<KeyCode>, buttons: Vec<MouseButton>) -> Self {
+        Self { keys, buttons }
+    }
+
+    #[must_use]
+    pub fn keys(&self) -> &[KeyCode] {
+        &self.keys
+    }
+
+    #[must_use]
+    pub fn buttons(&self) -> &[MouseButton] {
+        &self.buttons
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.buttons.is_empty()
+    }
+}
+
 /// Cross-platform unified foreground input event.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]

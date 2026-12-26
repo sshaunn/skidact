@@ -179,9 +179,10 @@ async fn soak_2000_cycles_bounded_fds_and_rss_plateau() {
     let fds_end = count_open_fds();
     let rss_end = current_rss_kib();
 
+    let budget_secs = if cfg!(debug_assertions) { 180 } else { 60 };
     assert!(
-        t0.elapsed() <= Duration::from_secs(60),
-        "soak exceeded 60s budget: {:?}",
+        t0.elapsed() <= Duration::from_secs(budget_secs),
+        "soak exceeded {budget_secs}s budget: {:?}",
         t0.elapsed()
     );
 

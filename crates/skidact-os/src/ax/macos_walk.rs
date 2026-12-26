@@ -119,11 +119,14 @@ pub(crate) fn handle_snapshot_subtree(
     bounds: AxBounds,
 ) -> Result<AxSnapshot, OsError> {
     let (window, elem) = {
-        let ent = state.handles.get(handle).ok_or(OsError::StaleHandle)?;
+        let ent = state
+            .handles
+            .get(handle)
+            .ok_or_else(OsError::stale_handle)?;
         let el = ent.elem.retained();
         let _ = el.set_messaging_timeout_secs(0.5);
         if read_role(&el) != ent.expected_role {
-            return Err(OsError::StaleHandle);
+            return Err(OsError::stale_handle());
         }
         (ent.window, el)
     };
@@ -143,9 +146,9 @@ fn snapshot_from_elem(
     state.epoch = state.epoch.saturating_add(1);
     let epoch = state.epoch;
     let max_visited = if active_filter.is_some() {
-        bounds.max_nodes.saturating_mul(8).min(4096)
+        bounds.max_nodes().saturating_mul(8).min(4096)
     } else {
-        bounds.max_nodes
+        bounds.max_nodes()
     };
     let cancel = Arc::clone(&state.cancel);
     let mut ctx = WalkCtx {
@@ -158,34 +161,25 @@ fn snapshot_from_elem(
         next_id: 0,
         visited: 0,
         max_visited,
-        max_handles_per_window: state.config.max_handles_per_window,
+        max_handles_per_window: state.config.max_handles_per_window(),
         table: HashMap::new(),
         truncated: false,
     };
-    let root = walk_ax(root_elem, 1, &mut ctx).unwrap_or_else(|| AxNode {
-        handle: ElementHandle::new(format!("e{epoch}:n0")),
-        role: "AXWindow".to_string(),
-        canonical_role: AxRole::Window,
-        ..AxNode::default()
-    });
+    let root = walk_ax(root_elem, 1, &mut ctx)
+        .unwrap_or_else(|| AxNode::new(ElementHandle::new(format!("e{epoch}:n0")), "AXWindow"));
     if merge_handles {
         state.handles.merge_window(
             window,
             ctx.table,
-            state.config.max_handles,
-            state.config.max_handles_per_window,
+            state.config.max_handles(),
+            state.config.max_handles_per_window(),
         );
     } else {
         state
             .handles
-            .insert_window(window, ctx.table, state.config.max_handles);
+            .insert_window(window, ctx.table, state.config.max_handles());
     }
-    Ok(AxSnapshot {
-        window,
-        epoch,
-        truncated: ctx.truncated,
-        root,
-    })
+    Ok(AxSnapshot::new(window, epoch, ctx.truncated, root))
 }
 
 fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<AxNode> {
@@ -200,7 +194,10 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         .actions()
         .map(|arr| arr.iter().map(|a| a.to_string()).collect())
         .unwrap_or_default();
-    let is_match = ctx.filter.is_none_or(|f| f.matches(&role, &actions));
+    let canonical_role = AxRole::from_platform_role(&role);
+    let is_match = ctx
+        .filter
+        .is_none_or(|f| f.matches(&canonical_role, &actions));
 
     let raw_title = read_label(elem);
     let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
@@ -208,7 +205,7 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
 
     // Pre-order handle allocation ensures root & ancestors never become phantom handles when children hit the cap.
     let handle = if depth == 1 || is_match {
-        if ctx.next_id < ctx.bounds.max_nodes && ctx.table.len() < ctx.max_handles_per_window {
+        if ctx.next_id < ctx.bounds.max_nodes() && ctx.table.len() < ctx.max_handles_per_window {
             let id = ctx.next_id;
             ctx.next_id = ctx.next_id.saturating_add(1);
             let h = format!("e{}:n{id}", ctx.epoch);
@@ -236,10 +233,10 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
     };
 
     let mut children = Vec::new();
-    if depth < ctx.bounds.max_depth {
+    if depth < ctx.bounds.max_depth() {
         if let Ok(arr) = elem.children() {
             for ch in arr.iter() {
-                if ctx.next_id >= ctx.bounds.max_nodes
+                if ctx.next_id >= ctx.bounds.max_nodes()
                     || ctx.visited >= ctx.max_visited
                     || ctx.table.len() >= ctx.max_handles_per_window
                     || ctx.cancel.load(Ordering::Relaxed)
@@ -261,22 +258,19 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         return None;
     }
 
-    let canonical_role = AxRole::from_platform_role(&role);
     if !is_match && depth > 1 {
-        return Some(AxNode {
-            handle: ElementHandle::default(),
-            role,
-            canonical_role,
-            subrole,
-            actions,
-            children,
-            ..AxNode::default()
-        });
+        return Some(
+            AxNode::new(ElementHandle::default(), role)
+                .with_subrole(subrole)
+                .with_actions(actions)
+                .with_children(children),
+        );
     }
 
-    let san = |s: &str| sanitize_text(&role, s, ctx.bounds.max_text_bytes);
+    let max_text_bytes = ctx.bounds.max_text_bytes();
+    let san = |s: &str| sanitize_text(&role, s, max_text_bytes);
     let title = raw_title.as_deref().map(san);
-    let (value, typed_value) = read_value_and_typed(elem, &role, ctx.bounds.max_text_bytes);
+    let (value, typed_value) = read_value_and_typed(elem, &role, max_text_bytes);
     let identifier = raw_identifier.as_deref().map(san);
     let enabled = read_bool_attr(elem, ax::attr::enabled());
     let selected = read_bool_attr(elem, ax::attr::selected());
@@ -288,23 +282,21 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
     let focused = read_bool_attr(elem, ax::attr::focused());
     let bounds = read_bounds(elem);
 
-    Some(AxNode {
-        handle: ElementHandle::new(handle),
-        role,
-        canonical_role,
-        title,
-        value,
-        typed_value,
-        bounds,
-        subrole,
-        identifier,
-        enabled,
-        selected,
-        placeholder,
-        help,
-        url,
-        focused,
-        actions,
-        children,
-    })
+    Some(
+        AxNode::new(ElementHandle::new(handle), role)
+            .with_title(title)
+            .with_value(value)
+            .with_typed_value(typed_value)
+            .with_bounds(bounds)
+            .with_subrole(subrole)
+            .with_identifier(identifier)
+            .with_enabled(enabled)
+            .with_selected(selected)
+            .with_placeholder(placeholder)
+            .with_help(help)
+            .with_url(url)
+            .with_focused(focused)
+            .with_actions(actions)
+            .with_children(children),
+    )
 }

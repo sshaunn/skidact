@@ -174,10 +174,10 @@ pub(crate) fn chunk_utf16_no_surrogate_split(units: &[u16], max_len: usize) -> V
 
 pub(crate) fn post_unicode_text(text: &str, user_data: Option<i64>) -> Result<(), OsError> {
     if text.contains('\0') {
-        return Err(OsError::InvalidInput("NUL byte in type_text".into()));
+        return Err(OsError::invalid_input("NUL byte in type_text"));
     }
     if text.len() > MAX_TYPE_TEXT_BYTES {
-        return Err(OsError::InvalidInput(format!(
+        return Err(OsError::invalid_input(format!(
             "type_text exceeds {MAX_TYPE_TEXT_BYTES} bytes"
         )));
     }
@@ -186,11 +186,11 @@ pub(crate) fn post_unicode_text(text: &str, user_data: Option<i64>) -> Result<()
     }
     let utf16: Vec<u16> = text.encode_utf16().collect();
     let source = CGEventSource::new(CGEventSourceStateID::Private)
-        .map_err(|()| OsError::ActionFailed("create CGEventSource".into()))?;
+        .map_err(|()| OsError::action_failed("create CGEventSource"))?;
     for chunk in chunk_utf16_no_surrogate_split(&utf16, UTF16_CHUNK_LEN) {
         for down in [true, false] {
             let ev = CGEvent::new_keyboard_event(source.clone(), 0, down)
-                .map_err(|()| OsError::ActionFailed("create unicode CGEvent".into()))?;
+                .map_err(|()| OsError::action_failed("create unicode CGEvent"))?;
             ev.set_flags(CGEventFlags::CGEventFlagNull);
             ev.set_string_from_utf16_unchecked(chunk);
             if let Some(tag) = user_data {
