@@ -7,8 +7,7 @@ use skidact_core::SharedBytes;
 use x11rb::CURRENT_TIME;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, CLIENT_MESSAGE_EVENT, ClientMessageData, ClientMessageEvent, ConnectionExt as _,
-    EventMask,
+    CLIENT_MESSAGE_EVENT, ClientMessageData, ClientMessageEvent, ConnectionExt as _, EventMask,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -260,7 +259,7 @@ impl Clipboard for LinuxClipboard {
             return Ok(ClipboardRead::new(rev, None));
         };
         validate_clipboard_len(data.len(), "clipboard payload")?;
-        Ok(ClipboardRead::new(rev, Some(SharedBytes::from_vec(data))))
+        Ok(ClipboardRead::new(rev, Some(SharedBytes::from(data))))
     }
 
     fn write_text(
@@ -269,10 +268,7 @@ impl Clipboard for LinuxClipboard {
         options: ClipboardWriteOptions,
     ) -> Result<ClipboardRevision, OsError> {
         validate_clipboard_len(text.len(), "clipboard text")?;
-        let entry = ClipboardEntry::new(
-            "text/plain",
-            SharedBytes::from_vec(text.as_bytes().to_vec()),
-        );
+        let entry = ClipboardEntry::new("text/plain", SharedBytes::from(text.as_bytes().to_vec()));
         self.write_entries_with_options(&[entry], options)
     }
 

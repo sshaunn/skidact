@@ -332,8 +332,8 @@ pub(crate) fn handle_snapshot_subtree(
     let exp_title = target.expected_title.clone();
     let exp_id = target.expected_id.clone();
 
-    let conn = state.conn()?;
-    let acc = proxy(conn, &bus, &path, IFACE_ACCESSIBLE).ok_or_else(OsError::stale_handle)?;
+    let conn = connect_atspi()?;
+    let acc = proxy(&conn, &bus, &path, IFACE_ACCESSIBLE).ok_or_else(OsError::stale_handle)?;
     let cur_role: String = acc
         .call("GetRoleName", &())
         .map_err(|_| OsError::stale_handle())?;
@@ -346,7 +346,6 @@ pub(crate) fn handle_snapshot_subtree(
         return Err(OsError::stale_handle());
     }
 
-    let conn = connect_atspi()?;
     state.epoch = state.epoch.saturating_add(1);
     let epoch = state.epoch;
     let mut ctx = WalkCtx {
