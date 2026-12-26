@@ -71,7 +71,7 @@ impl NativeAx {
         let worker = std::thread::Builder::new()
             .name("skidact-ax-worker".to_string())
             .spawn(move || worker_loop(rx, cfg, worker_cancel))
-            .map_err(|e| OsError::ActionFailed(format!("spawn ax worker: {e}")))?;
+            .map_err(|e| OsError::action_failed(format!("spawn ax worker: {e}")))?;
         Ok(Self {
             tx: Mutex::new(Some(tx)),
             worker: Mutex::new(Some(worker)),
@@ -102,30 +102,30 @@ impl NativeAx {
         build: impl FnOnce(mpsc::SyncSender<Result<T, OsError>>) -> AxCmd,
     ) -> Result<T, OsError> {
         if !ax::is_process_trusted() {
-            return Err(OsError::NotTrusted);
+            return Err(OsError::not_trusted());
         }
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         {
             let guard = self
                 .tx
                 .lock()
-                .map_err(|_| OsError::ActionFailed("ax worker lock poisoned".into()))?;
+                .map_err(|_| OsError::action_failed("ax worker lock poisoned"))?;
             let tx = guard
                 .as_ref()
-                .ok_or_else(|| OsError::ActionFailed("ax worker shutting down".into()))?;
+                .ok_or_else(|| OsError::action_failed("ax worker shutting down"))?;
             tx.try_send(build(reply_tx)).map_err(|e| match e {
-                mpsc::TrySendError::Full(_) => OsError::ActionFailed("ax worker queue full".into()),
+                mpsc::TrySendError::Full(_) => OsError::action_failed("ax worker queue full"),
                 mpsc::TrySendError::Disconnected(_) => {
-                    OsError::ActionFailed("ax worker channel closed".into())
+                    OsError::action_failed("ax worker channel closed")
                 }
             })?;
         }
         reply_rx
             .recv_timeout(WORKER_REPLY_TIMEOUT)
             .map_err(|e| match e {
-                mpsc::RecvTimeoutError::Timeout => OsError::Timeout,
+                mpsc::RecvTimeoutError::Timeout => OsError::timeout(),
                 mpsc::RecvTimeoutError::Disconnected => {
-                    OsError::ActionFailed("ax worker dropped reply".into())
+                    OsError::action_failed("ax worker dropped reply")
                 }
             })?
     }
@@ -214,7 +214,7 @@ fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig, cancel: Arc<AtomicBo
                 let _ = reply.send(if trusted {
                     cg_list_windows(pid_filter)
                 } else {
-                    Err(OsError::NotTrusted)
+                    Err(OsError::not_trusted())
                 });
             }
             AxCmd::Snapshot {
@@ -226,7 +226,7 @@ fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig, cancel: Arc<AtomicBo
                 let _ = reply.send(if trusted {
                     handle_snapshot(&mut state, window, bounds, filter.as_ref())
                 } else {
-                    Err(OsError::NotTrusted)
+                    Err(OsError::not_trusted())
                 });
             }
             AxCmd::SnapshotSubtree {
@@ -237,7 +237,7 @@ fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig, cancel: Arc<AtomicBo
                 let _ = reply.send(if trusted {
                     handle_snapshot_subtree(&mut state, &handle, bounds)
                 } else {
-                    Err(OsError::NotTrusted)
+                    Err(OsError::not_trusted())
                 });
             }
             AxCmd::Perform {
@@ -248,14 +248,14 @@ fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig, cancel: Arc<AtomicBo
                 let _ = reply.send(if trusted {
                     handle_perform(&state, &handle, action)
                 } else {
-                    Err(OsError::NotTrusted)
+                    Err(OsError::not_trusted())
                 });
             }
             AxCmd::FocusedAppPid { reply } => {
                 let _ = reply.send(if trusted {
                     handle_focused_app_pid()
                 } else {
-                    Err(OsError::NotTrusted)
+                    Err(OsError::not_trusted())
                 });
             }
         }
@@ -277,9 +277,9 @@ fn handle_focused_app_pid() -> Result<Option<i32>, OsError> {
         Ok(app) => app
             .pid()
             .map(Some)
-            .map_err(|e| OsError::ActionFailed(format!("focused_app pid: {e:?}"))),
+            .map_err(|e| OsError::action_failed(format!("focused_app pid: {e:?}"))),
         Err(err) if err == ax::err::NO_VALUE => Ok(None),
-        Err(err) => Err(OsError::ActionFailed(format!("focused_app: {err:?}"))),
+        Err(err) => Err(OsError::action_failed(format!("focused_app: {err:?}"))),
     }
 }
 

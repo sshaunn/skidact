@@ -56,12 +56,12 @@ fn dict_bounds(dict: &cf::DictionaryOf<cf::String, cf::Type>) -> WindowBounds {
         .and_then(|v| v.try_as_dictionary())
         .and_then(|d| cg::Rect::try_from(d).ok())
         .unwrap_or_else(cg::Rect::zero);
-    WindowBounds {
-        x: rect.origin.x as i32,
-        y: rect.origin.y as i32,
-        width: rect.size.width.max(0.0) as u32,
-        height: rect.size.height.max(0.0) as u32,
-    }
+    WindowBounds::new(
+        rect.origin.x as i32,
+        rect.origin.y as i32,
+        rect.size.width.max(0.0) as u32,
+        rect.size.height.max(0.0) as u32,
+    )
 }
 
 fn cg_list_windows_raw(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
@@ -83,12 +83,12 @@ fn cg_list_windows_raw(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsErr
         let Some(os_window_id) = dict_u64(entry, cg::window_keys::number()) else {
             continue;
         };
-        out.push(WindowInfo {
-            id: WindowId::new(pid, os_window_id),
-            title: dict_string(entry, cg::window_keys::name()),
-            app_name: dict_string(entry, cg::window_keys::owner_name()),
-            bounds: dict_bounds(entry),
-        });
+        out.push(WindowInfo::new(
+            WindowId::new(pid, os_window_id),
+            dict_string(entry, cg::window_keys::name()),
+            dict_string(entry, cg::window_keys::owner_name()),
+            dict_bounds(entry),
+        ));
     }
     Ok(out)
 }
@@ -99,20 +99,20 @@ pub(crate) fn read_bounds(elem: &ax::UiElement) -> Option<WindowBounds> {
     if !pt.x.is_finite() || !pt.y.is_finite() || !sz.width.is_finite() || !sz.height.is_finite() {
         return None;
     }
-    Some(WindowBounds {
-        x: pt.x.round() as i32,
-        y: pt.y.round() as i32,
-        width: sz.width.max(0.0).round() as u32,
-        height: sz.height.max(0.0).round() as u32,
-    })
+    Some(WindowBounds::new(
+        pt.x.round() as i32,
+        pt.y.round() as i32,
+        sz.width.max(0.0).round() as u32,
+        sz.height.max(0.0).round() as u32,
+    ))
 }
 
 fn bounds_match(a: WindowBounds, b: WindowBounds) -> bool {
     const TOL: i64 = 2;
-    (i64::from(a.x) - i64::from(b.x)).abs() <= TOL
-        && (i64::from(a.y) - i64::from(b.y)).abs() <= TOL
-        && (i64::from(a.width) - i64::from(b.width)).abs() <= TOL
-        && (i64::from(a.height) - i64::from(b.height)).abs() <= TOL
+    (i64::from(a.x()) - i64::from(b.x())).abs() <= TOL
+        && (i64::from(a.y()) - i64::from(b.y())).abs() <= TOL
+        && (i64::from(a.width()) - i64::from(b.width())).abs() <= TOL
+        && (i64::from(a.height()) - i64::from(b.height())).abs() <= TOL
 }
 
 pub(crate) fn select_matching_index(
@@ -134,7 +134,7 @@ pub(crate) fn select_matching_index(
         by_bounds = Some(idx);
         if !target_title.is_empty() && title == target_title {
             if exact.is_some() {
-                return Err(OsError::WindowNotFound);
+                return Err(OsError::window_not_found());
             }
             exact = Some(idx);
         }
@@ -147,31 +147,37 @@ pub(crate) fn select_matching_index(
     {
         return Ok(idx);
     }
-    Err(OsError::WindowNotFound)
+    Err(OsError::window_not_found())
 }
 
 pub(crate) fn cg_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
-    let mut list = cg_list_windows_raw(pid_filter)?;
-    for w in &mut list {
-        w.title = sanitize_text("AXWindow", &w.title, 512);
-        w.app_name = sanitize_text("AXApplication", &w.app_name, 512);
-    }
-    Ok(list)
+    let raw = cg_list_windows_raw(pid_filter)?;
+    Ok(raw
+        .into_iter()
+        .map(|w| {
+            WindowInfo::new(
+                w.id(),
+                sanitize_text("AXWindow", w.title(), 512),
+                sanitize_text("AXApplication", w.app_name(), 512),
+                w.bounds(),
+            )
+        })
+        .collect())
 }
 
 pub(crate) fn resolve_ax_window(window: WindowId) -> Result<arc::R<ax::UiElement>, OsError> {
     let candidates = cg_list_windows_raw(Some(window.pid()))?;
     let target = candidates
         .into_iter()
-        .find(|w| w.id.os_window_id() == window.os_window_id())
-        .ok_or(OsError::WindowNotFound)?;
+        .find(|w| w.id().os_window_id() == window.os_window_id())
+        .ok_or_else(OsError::window_not_found)?;
 
     let mut app = ax::UiElement::with_app_pid(window.pid());
     let _ = app.set_messaging_timeout_secs(0.5);
     let manual_attr = ax::Attr::with_string(cf::str!(c"AXManualAccessibility"));
     let _ = app.set_attr(manual_attr, cf::Boolean::value_true());
 
-    let children = app.children().map_err(|_| OsError::WindowNotFound)?;
+    let children = app.children().map_err(|_| OsError::window_not_found())?;
     let mut ax_windows = Vec::new();
     let mut meta = Vec::new();
     for ch in children.iter() {
@@ -182,11 +188,11 @@ pub(crate) fn resolve_ax_window(window: WindowId) -> Result<arc::R<ax::UiElement
             meta.push((title, bounds));
         }
     }
-    let idx = select_matching_index(&target.title, target.bounds, &meta)?;
+    let idx = select_matching_index(target.title(), target.bounds(), &meta)?;
     ax_windows
         .into_iter()
         .nth(idx)
-        .ok_or(OsError::WindowNotFound)
+        .ok_or_else(OsError::window_not_found)
 }
 
 #[cfg(test)]
@@ -196,7 +202,7 @@ mod tests {
         select_matching_index,
     };
     use crate::ax::WindowBounds;
-    use crate::error::OsError;
+    use crate::error::OsErrorKind;
     use cidre::{cf, cg};
 
     #[test]
@@ -214,55 +220,37 @@ mod tests {
         assert_eq!(dict_u64(&empty, cg::window_keys::number()), None);
         assert_eq!(dict_string(&empty, cg::window_keys::name()), "");
         let b = dict_bounds(&empty);
-        assert_eq!((b.x, b.y, b.width, b.height), (0, 0, 0, 0));
+        assert_eq!((b.x(), b.y(), b.width(), b.height()), (0, 0, 0, 0));
     }
 
     #[test]
     fn select_matching_index_fails_closed_on_unmatched_or_ambiguous() {
-        let target_bounds = WindowBounds {
-            x: 100,
-            y: 200,
-            width: 800,
-            height: 600,
-        };
+        let target_bounds = WindowBounds::new(100, 200, 800, 600);
         assert!(bounds_match(
             target_bounds,
-            WindowBounds {
-                x: 102,
-                y: 198,
-                width: 799,
-                height: 602,
-            }
+            WindowBounds::new(102, 198, 799, 602)
         ));
         assert!(!bounds_match(
             target_bounds,
-            WindowBounds {
-                x: 103,
-                y: 200,
-                width: 800,
-                height: 600,
-            }
+            WindowBounds::new(103, 200, 800, 600)
         ));
 
         let candidates = vec![
             ("Other".to_string(), Some(target_bounds)),
             (
                 "Target".to_string(),
-                Some(WindowBounds {
-                    x: 101,
-                    y: 201,
-                    width: 800,
-                    height: 600,
-                }),
+                Some(WindowBounds::new(101, 201, 800, 600)),
             ),
         ];
         assert_eq!(
-            select_matching_index("Target", target_bounds, &candidates),
-            Ok(1)
+            select_matching_index("Target", target_bounds, &candidates).unwrap(),
+            1
         );
         assert_eq!(
-            select_matching_index("Missing", target_bounds, &candidates),
-            Err(OsError::WindowNotFound)
+            select_matching_index("Missing", target_bounds, &candidates)
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::WindowNotFound
         );
 
         let ambiguous = vec![
@@ -270,18 +258,24 @@ mod tests {
             ("Same".to_string(), Some(target_bounds)),
         ];
         assert_eq!(
-            select_matching_index("Same", target_bounds, &ambiguous),
-            Err(OsError::WindowNotFound)
+            select_matching_index("Same", target_bounds, &ambiguous)
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::WindowNotFound
         );
         assert_eq!(
-            select_matching_index("", target_bounds, &ambiguous),
-            Err(OsError::WindowNotFound)
+            select_matching_index("", target_bounds, &ambiguous)
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::WindowNotFound
         );
 
         let no_bounds = vec![("Target".to_string(), None)];
         assert_eq!(
-            select_matching_index("Target", target_bounds, &no_bounds),
-            Err(OsError::WindowNotFound)
+            select_matching_index("Target", target_bounds, &no_bounds)
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::WindowNotFound
         );
     }
 }

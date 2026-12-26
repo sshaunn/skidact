@@ -1,39 +1,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::error::{OsError, PermissionKind};
-use crate::input::{ForegroundInputBackend, KeyCode, MouseButton, ScrollUnit, validate_coords};
+use crate::input::{CursorPosition, ForegroundInputBackend, InputEvent, validate_coords};
 
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
-pub enum RecordedInputEvent {
-    KeyDown(KeyCode),
-    KeyUp(KeyCode),
-    MouseMove {
-        x: f64,
-        y: f64,
-    },
-    MouseMoveRelative {
-        dx: i32,
-        dy: i32,
-    },
-    MouseDown {
-        button: MouseButton,
-        x: f64,
-        y: f64,
-        click_count: u32,
-    },
-    MouseUp {
-        button: MouseButton,
-        x: f64,
-        y: f64,
-    },
-    Scroll {
-        dx: i32,
-        dy: i32,
-        unit: ScrollUnit,
-    },
-    TypeText(String),
-}
+pub type RecordedInputEvent = InputEvent;
 
 #[derive(Debug)]
 struct State {
@@ -54,6 +24,7 @@ impl Default for MockInputBackend {
 }
 
 impl MockInputBackend {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
@@ -76,6 +47,7 @@ impl MockInputBackend {
         }
     }
 
+    #[must_use]
     pub fn events(&self) -> Vec<RecordedInputEvent> {
         self.state
             .lock()
@@ -85,16 +57,16 @@ impl MockInputBackend {
     fn lock(&self) -> Result<MutexGuard<'_, State>, OsError> {
         self.state
             .lock()
-            .map_err(|_| OsError::ActionFailed("mock input lock poisoned".into()))
+            .map_err(|_| OsError::action_failed("mock input lock poisoned"))
     }
 
     fn push(&self, ev: RecordedInputEvent) -> Result<(), OsError> {
         let mut g = self.lock()?;
         if !g.permitted {
-            return Err(OsError::PermissionDenied(PermissionKind::InputPost));
+            return Err(OsError::permission_denied(PermissionKind::InputPost));
         }
         if g.fail_events {
-            return Err(OsError::ActionFailed("injected input fault".into()));
+            return Err(OsError::action_failed("injected input fault"));
         }
         g.events.push(ev);
         Ok(())
@@ -106,77 +78,38 @@ impl ForegroundInputBackend for MockInputBackend {
         self.state.lock().is_ok_and(|g| g.permitted)
     }
 
-    fn key_down(&self, key: KeyCode) -> Result<(), OsError> {
-        self.push(RecordedInputEvent::KeyDown(key))
-    }
-
-    fn key_up(&self, key: KeyCode) -> Result<(), OsError> {
-        self.push(RecordedInputEvent::KeyUp(key))
-    }
-
-    fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
-        validate_coords(x, y)?;
-        self.push(RecordedInputEvent::MouseMove { x, y })
-    }
-
-    fn mouse_move_relative(&self, dx: i32, dy: i32) -> Result<(), OsError> {
-        self.push(RecordedInputEvent::MouseMoveRelative { dx, dy })
-    }
-
-    fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
-        self.mouse_down_with_clicks(button, x, y, 1)
-    }
-
-    fn mouse_down_with_clicks(
-        &self,
-        button: MouseButton,
-        x: f64,
-        y: f64,
-        click_count: u32,
-    ) -> Result<(), OsError> {
-        validate_coords(x, y)?;
-        self.push(RecordedInputEvent::MouseDown {
-            button,
-            x,
-            y,
-            click_count,
-        })
-    }
-
-    fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
-        validate_coords(x, y)?;
-        self.push(RecordedInputEvent::MouseUp { button, x, y })
-    }
-
-    fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError> {
-        self.scroll_with_unit(dx, dy, ScrollUnit::Pixel)
-    }
-
-    fn scroll_with_unit(&self, dx: i32, dy: i32, unit: ScrollUnit) -> Result<(), OsError> {
-        self.push(RecordedInputEvent::Scroll { dx, dy, unit })
-    }
-
-    fn type_text(&self, text: &str) -> Result<(), OsError> {
-        if text.contains('\0') || text.len() > 4096 {
-            return Err(OsError::InvalidInput("invalid type_text".into()));
+    fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
+        match &event {
+            InputEvent::MouseMove { x, y }
+            | InputEvent::MouseDown { x, y, .. }
+            | InputEvent::MouseUp { x, y, .. } => validate_coords(*x, *y)?,
+            InputEvent::TypeText(text) => {
+                if text.contains('\0') || text.len() > 4096 {
+                    return Err(OsError::invalid_input("invalid type_text"));
+                }
+            }
+            InputEvent::KeyDown(_)
+            | InputEvent::KeyUp(_)
+            | InputEvent::MouseMoveRelative { .. }
+            | InputEvent::Scroll { .. } => {}
         }
-        self.push(RecordedInputEvent::TypeText(text.to_string()))
+        self.push(event)
     }
 
-    fn cursor_position(&self) -> Result<(f64, f64), OsError> {
+    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
         let g = self.lock()?;
         let mut pos = (0.0, 0.0);
         for ev in &g.events {
             match *ev {
-                RecordedInputEvent::MouseMove { x, y }
-                | RecordedInputEvent::MouseDown { x, y, .. }
-                | RecordedInputEvent::MouseUp { x, y, .. } => pos = (x, y),
-                RecordedInputEvent::MouseMoveRelative { dx, dy } => {
+                InputEvent::MouseMove { x, y }
+                | InputEvent::MouseDown { x, y, .. }
+                | InputEvent::MouseUp { x, y, .. } => pos = (x, y),
+                InputEvent::MouseMoveRelative { dx, dy } => {
                     pos = (pos.0 + f64::from(dx), pos.1 + f64::from(dy));
                 }
                 _ => {}
             }
         }
-        Ok(pos)
+        Ok(CursorPosition::new(pos.0, pos.1))
     }
 }

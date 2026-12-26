@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use skidact_core::clock::FakeClock;
 use skidact_os::ax::{
-    AxAction, AxBounds, AxNode, BackgroundAx, WindowBounds, WindowId, WindowInfo, sanitize_text,
+    AxAction, AxBounds, AxNode, BackgroundAx, ElementHandle, WindowBounds, WindowId, WindowInfo,
+    sanitize_text,
 };
 use skidact_os::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
 use skidact_os::input::{
@@ -100,45 +101,30 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
     let mock = MockOs::new();
     let wid = WindowId::new(42, 100);
     mock.add_window(
-        WindowInfo {
-            id: wid,
-            title: "BenchWin".to_string(),
-            app_name: "BenchApp".to_string(),
-            bounds: WindowBounds {
-                x: 0,
-                y: 0,
-                width: 800,
-                height: 600,
-            },
-        },
-        AxNode {
-            handle: String::new().into(),
-            role: "AXWindow".to_string(),
-            title: Some("BenchWin".to_string()),
-            value: None,
-            actions: Vec::new(),
-            children: vec![AxNode {
-                handle: String::new().into(),
-                role: "AXButton".to_string(),
-                title: Some("OK".to_string()),
-                value: None,
-                actions: vec!["AXPress".to_string()],
-                children: Vec::new(),
-                ..AxNode::default()
-            }],
-            ..AxNode::default()
-        },
+        WindowInfo::new(
+            wid,
+            "BenchWin",
+            "BenchApp",
+            WindowBounds::new(0, 0, 800, 600),
+        ),
+        AxNode::new(ElementHandle::default(), "AXWindow")
+            .with_title(Some("BenchWin".to_string()))
+            .with_children(vec![
+                AxNode::new(ElementHandle::default(), "AXButton")
+                    .with_title(Some("OK".to_string()))
+                    .with_actions(vec!["AXPress".to_string()]),
+            ]),
     );
     bench_loop(out, "mock_ax_snapshot_perform", 500, 20_000, |_| {
         let snap = mock
             .snapshot(wid, AxBounds::default())
             .map_err(|e| format!("mock snapshot: {e}"))?;
         let btn = snap
-            .root
-            .children
+            .root()
+            .children()
             .first()
             .ok_or_else(|| "missing mock btn".to_string())?;
-        mock.perform(&btn.handle, AxAction::Press)
+        mock.perform(btn.handle(), AxAction::Press)
             .map_err(|e| format!("mock perform: {e}"))?;
         Ok(())
     })?;
@@ -189,12 +175,12 @@ mod macos_live {
     use skidact_core::clock::FakeClock;
     use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
     use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
-    use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions, MacOsClipboard};
+    use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions};
     use skidact_os::doctor::{NativeOsDoctor, OsDoctor, PermissionStatus};
     use skidact_os::input::{
         DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, InputSession, KeyCode,
-        MacOsInputBackend,
     };
+    use skidact_os::platform::macos::{MacOsClipboard, MacOsInputBackend};
 
     use super::bench_loop;
 
@@ -290,10 +276,10 @@ app.run()
 "#;
 
     fn find_handle(node: &AxNode, role: &str) -> Option<skidact_os::ax::ElementHandle> {
-        if node.role == role {
-            return Some(node.handle.clone());
+        if node.role() == role {
+            return Some(node.handle().clone());
         }
-        for ch in &node.children {
+        for ch in node.children() {
             if let Some(h) = find_handle(ch, role) {
                 return Some(h);
             }
@@ -422,7 +408,7 @@ app.run()
     pub(super) fn run_live(out: &mut impl std::io::Write) -> Result<(), String> {
         let require_tcc = std::env::var("SKIDACT_REQUIRE_LIVE_TCC").as_deref() == Ok("1");
         let report = NativeOsDoctor.check();
-        if report.accessibility != PermissionStatus::Granted {
+        if report.accessibility() != PermissionStatus::Granted {
             if require_tcc {
                 return Err("SKIDACT_REQUIRE_LIVE_TCC=1 but accessibility not granted".into());
             }
@@ -503,7 +489,7 @@ app.run()
                 let snap = ax
                     .snapshot(wid, AxBounds::default())
                     .map_err(|e| format!("snapshot: {e}"))?;
-                if snap.root.children.is_empty() {
+                if snap.root().children().is_empty() {
                     return Err("empty snapshot".into());
                 }
                 Ok(())
@@ -511,9 +497,9 @@ app.run()
             let snap = ax
                 .snapshot(wid, AxBounds::default())
                 .map_err(|e| format!("setup snapshot: {e}"))?;
-            let btn_h = find_handle(&snap.root, "AXButton")
+            let btn_h = find_handle(snap.root(), "AXButton")
                 .ok_or_else(|| "missing AXButton".to_string())?;
-            let field_h = find_handle(&snap.root, "AXTextField")
+            let field_h = find_handle(snap.root(), "AXTextField")
                 .ok_or_else(|| "missing AXTextField".to_string())?;
             bench_loop(out, "macos_ax_perform_press", 10, 200, |_| {
                 ax.perform(&btn_h, AxAction::Press)
@@ -538,8 +524,8 @@ app.run()
             }
         }
 
-        if report.input_post != PermissionStatus::Granted
-            || report.input_listen != PermissionStatus::Granted
+        if report.input_post() != PermissionStatus::Granted
+            || report.input_listen() != PermissionStatus::Granted
         {
             if require_tcc {
                 return Err("SKIDACT_REQUIRE_LIVE_TCC=1 but input TCC not granted".into());
@@ -571,7 +557,7 @@ app.run()
             })?;
         }
 
-        if report.screen_capture != PermissionStatus::Granted {
+        if report.screen_capture() != PermissionStatus::Granted {
             if require_tcc {
                 return Err("SKIDACT_REQUIRE_LIVE_TCC=1 but ScreenCapture TCC not granted".into());
             }
@@ -586,17 +572,15 @@ app.run()
                 .map_err(|e| format!("list_displays: {e}"))?;
             let primary = displays
                 .iter()
-                .find(|d| d.is_primary)
+                .find(|d| d.is_primary())
                 .or_else(|| displays.first())
                 .ok_or_else(|| "no displays found".to_string())?;
-            let opts = CaptureOptions {
-                max_width: 1280,
-                max_height: 1280,
-                ..Default::default()
-            };
+            let opts = CaptureOptions::default()
+                .with_max_width(1280)
+                .with_max_height(1280);
             bench_loop(out, "macos_capture_display", 3, 20, |_| {
                 let frame = cap
-                    .capture(CaptureTarget::Display(primary.id), opts)
+                    .capture(CaptureTarget::Display(primary.id()), opts)
                     .map_err(|e| format!("capture display: {e}"))?;
                 std::hint::black_box(frame);
                 Ok(())

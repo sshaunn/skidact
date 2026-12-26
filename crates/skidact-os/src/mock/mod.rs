@@ -97,12 +97,12 @@ impl MockOs {
         {
             let state = MockOsState {
                 #[cfg(feature = "doctor")]
-                report: DoctorReport {
-                    accessibility: PermissionStatus::Granted,
-                    screen_capture: PermissionStatus::Granted,
-                    input_post: PermissionStatus::Granted,
-                    input_listen: PermissionStatus::Granted,
-                },
+                report: DoctorReport::new(
+                    PermissionStatus::Granted,
+                    PermissionStatus::Granted,
+                    PermissionStatus::Granted,
+                    PermissionStatus::Granted,
+                ),
                 #[cfg(feature = "ax")]
                 trusted: true,
                 #[cfg(feature = "ax")]
@@ -175,7 +175,7 @@ impl MockOs {
     #[cfg(feature = "ax")]
     pub fn add_window(&self, info: WindowInfo, root: AxNode) {
         if let Ok(mut g) = self.state.lock() {
-            let id = info.id;
+            let id = info.id();
             g.windows.push(info);
             g.trees.insert(id, root);
         }
@@ -202,12 +202,12 @@ impl MockOs {
 impl OsDoctor for MockOs {
     fn check(&self) -> DoctorReport {
         self.state.lock().map_or(
-            DoctorReport {
-                accessibility: PermissionStatus::Denied,
-                screen_capture: PermissionStatus::Denied,
-                input_post: PermissionStatus::Denied,
-                input_listen: PermissionStatus::Denied,
-            },
+            DoctorReport::new(
+                PermissionStatus::Denied,
+                PermissionStatus::Denied,
+                PermissionStatus::Denied,
+                PermissionStatus::Denied,
+            ),
             |g| g.report.clone(),
         )
     }

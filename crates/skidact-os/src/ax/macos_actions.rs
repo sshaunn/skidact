@@ -19,11 +19,14 @@ fn validate_handle(
     state: &WorkerState,
     handle: &str,
 ) -> Result<cidre::arc::R<ax::UiElement>, OsError> {
-    let ent = state.handles.get(handle).ok_or(OsError::StaleHandle)?;
+    let ent = state
+        .handles
+        .get(handle)
+        .ok_or_else(OsError::stale_handle)?;
     let elem = ent.elem.retained();
     let _ = elem.set_messaging_timeout_secs(0.5);
     if read_role(&elem) != ent.expected_role {
-        return Err(OsError::StaleHandle);
+        return Err(OsError::stale_handle());
     }
     let cur_title = read_label(&elem);
     if cur_title != ent.expected_raw_title {
@@ -35,7 +38,7 @@ fn validate_handle(
             &ent.expected_identifier,
             &cur_id,
         ) {
-            return Err(OsError::StaleHandle);
+            return Err(OsError::stale_handle());
         }
     }
     Ok(elem)
@@ -77,5 +80,5 @@ fn dispatch_action(elem: &mut ax::UiElement, action: AxAction) -> Result<(), OsE
             &ax::Value::with_cg_size(&cg::Size::new(width, height)),
         ),
     };
-    res.map_err(|e| OsError::ActionFailed(format!("{e:?}")))
+    res.map_err(|e| OsError::action_failed(format!("{e:?}")))
 }

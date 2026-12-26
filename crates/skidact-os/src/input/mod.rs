@@ -1,57 +1,77 @@
 mod hid;
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 #[cfg(target_os = "macos")]
 mod macos_keys;
 mod types;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
-use skidact_core::clock::MonoClock;
+use skidact_core::clock::{MonoClock, StdMonoClock};
 
 use crate::error::{OsError, PermissionKind};
 
 #[cfg(not(target_os = "macos"))]
 pub use crate::stub::StubInputBackend as NativeInputBackend;
 #[cfg(target_os = "macos")]
-pub use macos::{MacOsInputBackend, MacOsInputBackend as NativeInputBackend};
-pub use types::{ForegroundFocusConsent, InputEvent, KeyCode, MouseButton, ScrollUnit};
+pub use macos::MacOsInputBackend as NativeInputBackend;
+pub use types::{
+    CursorPosition, ForegroundFocusConsent, InputEvent, KeyCode, MouseButton, ScrollUnit,
+    StuckReleaseReport,
+};
 
 pub const DEFAULT_STUCK_KEY_TIMEOUT_MS: u64 = 3_000;
 pub const MIN_STUCK_KEY_TIMEOUT_MS: u64 = 100;
 pub const MAX_STUCK_KEY_TIMEOUT_MS: u64 = 60_000;
 
+/// Orthogonal 3-method foreground input backend.
 pub trait ForegroundInputBackend: Send + Sync {
     fn is_permitted(&self) -> bool;
-    fn key_down(&self, key: KeyCode) -> Result<(), OsError>;
-    fn key_up(&self, key: KeyCode) -> Result<(), OsError>;
-    fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError>;
-    fn mouse_move_relative(&self, dx: i32, dy: i32) -> Result<(), OsError>;
-    fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError>;
-    fn mouse_down_with_clicks(
-        &self,
-        button: MouseButton,
-        x: f64,
-        y: f64,
-        click_count: u32,
-    ) -> Result<(), OsError> {
-        let _ = click_count;
-        self.mouse_down(button, x, y)
+    fn send_event(&self, event: InputEvent) -> Result<(), OsError>;
+    fn cursor_position(&self) -> Result<CursorPosition, OsError>;
+}
+
+impl<T: ForegroundInputBackend + ?Sized> ForegroundInputBackend for &T {
+    fn is_permitted(&self) -> bool {
+        (**self).is_permitted()
     }
-    fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError>;
-    fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError>;
-    fn scroll_with_unit(&self, dx: i32, dy: i32, unit: ScrollUnit) -> Result<(), OsError> {
-        let _ = unit;
-        self.scroll(dx, dy)
+    fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
+        (**self).send_event(event)
     }
-    fn type_text(&self, text: &str) -> Result<(), OsError>;
-    fn cursor_position(&self) -> Result<(f64, f64), OsError>;
+    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
+        (**self).cursor_position()
+    }
+}
+
+impl<T: ForegroundInputBackend + ?Sized> ForegroundInputBackend for Box<T> {
+    fn is_permitted(&self) -> bool {
+        (**self).is_permitted()
+    }
+    fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
+        (**self).send_event(event)
+    }
+    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
+        (**self).cursor_position()
+    }
+}
+
+impl<T: ForegroundInputBackend + ?Sized> ForegroundInputBackend for Arc<T> {
+    fn is_permitted(&self) -> bool {
+        (**self).is_permitted()
+    }
+    fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
+        (**self).send_event(event)
+    }
+    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
+        (**self).cursor_position()
+    }
 }
 
 pub(crate) fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
     if !x.is_finite() || !y.is_finite() {
-        return Err(OsError::InvalidInput("non-finite coordinates".into()));
+        return Err(OsError::invalid_input("non-finite coordinates"));
     }
     Ok(())
 }
@@ -63,13 +83,16 @@ pub(crate) fn canonicalize_key(key: KeyCode) -> KeyCode {
     }
 }
 
-pub struct InputSession<B: ForegroundInputBackend, C: MonoClock> {
+pub struct InputSession<
+    B: ForegroundInputBackend = Box<dyn ForegroundInputBackend>,
+    C: MonoClock = StdMonoClock,
+> {
     backend: B,
     clock: C,
     stuck_timeout_ms: u64,
     held_keys: HashMap<KeyCode, u64>,
     held_buttons: HashMap<MouseButton, u64>,
-    last_pos: (f64, f64),
+    last_pos: CursorPosition,
 }
 
 impl<B: ForegroundInputBackend, C: MonoClock> fmt::Debug for InputSession<B, C> {
@@ -83,6 +106,21 @@ impl<B: ForegroundInputBackend, C: MonoClock> fmt::Debug for InputSession<B, C> 
     }
 }
 
+impl InputSession<Box<dyn ForegroundInputBackend>, StdMonoClock> {
+    /// Opens a session using a type-erased backend, system monotonic clock, and default 3s watchdog.
+    pub fn new(
+        backend: impl ForegroundInputBackend + 'static,
+        consent: ForegroundFocusConsent,
+    ) -> Result<Self, OsError> {
+        Self::open(
+            Box::new(backend),
+            StdMonoClock::new(),
+            consent,
+            DEFAULT_STUCK_KEY_TIMEOUT_MS,
+        )
+    }
+}
+
 impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
     pub fn open(
         backend: B,
@@ -91,9 +129,11 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         stuck_timeout_ms: u64,
     ) -> Result<Self, OsError> {
         if !backend.is_permitted() {
-            return Err(OsError::PermissionDenied(PermissionKind::InputPost));
+            return Err(OsError::permission_denied(PermissionKind::InputPost));
         }
-        let last_pos = backend.cursor_position().unwrap_or((0.0, 0.0));
+        let last_pos = backend
+            .cursor_position()
+            .unwrap_or_else(|_| CursorPosition::new(0.0, 0.0));
         Ok(Self {
             backend,
             clock,
@@ -105,28 +145,29 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         })
     }
 
-    pub fn stuck_timeout_ms(&self) -> u64 {
+    #[must_use]
+    pub const fn stuck_timeout_ms(&self) -> u64 {
         self.stuck_timeout_ms
     }
 
     pub fn key_down(&mut self, key: KeyCode) -> Result<(), OsError> {
         let key = canonicalize_key(key);
-        self.backend.key_down(key)?;
+        self.backend.send_event(InputEvent::KeyDown(key))?;
         self.held_keys.entry(key).or_insert(self.clock.now_ms());
         Ok(())
     }
 
     pub fn key_up(&mut self, key: KeyCode) -> Result<(), OsError> {
         let key = canonicalize_key(key);
-        self.backend.key_up(key)?;
+        self.backend.send_event(InputEvent::KeyUp(key))?;
         self.held_keys.remove(&key);
         Ok(())
     }
 
     pub fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), OsError> {
         validate_coords(x, y)?;
-        self.backend.mouse_move(x, y)?;
-        self.last_pos = (x, y);
+        self.backend.send_event(InputEvent::MouseMove { x, y })?;
+        self.last_pos = CursorPosition::new(x, y);
         if !self.held_buttons.is_empty() {
             let now = self.clock.now_ms();
             for ts in self.held_buttons.values_mut() {
@@ -137,11 +178,14 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
     }
 
     pub fn mouse_move_relative(&mut self, dx: i32, dy: i32) -> Result<(), OsError> {
-        self.backend.mouse_move_relative(dx, dy)?;
-        self.last_pos = self.backend.cursor_position().unwrap_or((
-            self.last_pos.0 + f64::from(dx),
-            self.last_pos.1 + f64::from(dy),
-        ));
+        self.backend
+            .send_event(InputEvent::MouseMoveRelative { dx, dy })?;
+        self.last_pos = self.backend.cursor_position().unwrap_or_else(|_| {
+            CursorPosition::new(
+                self.last_pos.x() + f64::from(dx),
+                self.last_pos.y() + f64::from(dy),
+            )
+        });
         if !self.held_buttons.is_empty() {
             let now = self.clock.now_ms();
             for ts in self.held_buttons.values_mut() {
@@ -163,9 +207,13 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         click_count: u32,
     ) -> Result<(), OsError> {
         validate_coords(x, y)?;
-        self.backend
-            .mouse_down_with_clicks(button, x, y, click_count.max(1))?;
-        self.last_pos = (x, y);
+        self.backend.send_event(InputEvent::MouseDown {
+            button,
+            x,
+            y,
+            click_count: click_count.max(1),
+        })?;
+        self.last_pos = CursorPosition::new(x, y);
         self.held_buttons
             .entry(button)
             .or_insert(self.clock.now_ms());
@@ -174,93 +222,97 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
 
     pub fn mouse_up(&mut self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
         validate_coords(x, y)?;
-        self.backend.mouse_up(button, x, y)?;
-        self.last_pos = (x, y);
+        self.backend
+            .send_event(InputEvent::MouseUp { button, x, y })?;
+        self.last_pos = CursorPosition::new(x, y);
         self.held_buttons.remove(&button);
         Ok(())
     }
 
     pub fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), OsError> {
-        self.backend.scroll(dx, dy)
+        self.scroll_with_unit(dx, dy, ScrollUnit::Pixel)
     }
 
     pub fn scroll_with_unit(&mut self, dx: i32, dy: i32, unit: ScrollUnit) -> Result<(), OsError> {
-        self.backend.scroll_with_unit(dx, dy, unit)
+        self.backend.send_event(InputEvent::Scroll { dx, dy, unit })
     }
 
     pub fn type_text(&mut self, text: &str) -> Result<(), OsError> {
-        self.backend.type_text(text)
+        self.backend
+            .send_event(InputEvent::TypeText(text.to_string()))
     }
 
-    pub fn cursor_position(&self) -> Result<(f64, f64), OsError> {
+    pub fn cursor_position(&self) -> Result<CursorPosition, OsError> {
         self.backend.cursor_position()
     }
 
+    #[must_use]
     pub fn held_key_count(&self) -> usize {
         self.held_keys.len()
     }
 
+    #[must_use]
     pub fn held_button_count(&self) -> usize {
         self.held_buttons.len()
     }
 
-    pub fn sweep_stuck(&mut self) -> (Vec<KeyCode>, Vec<MouseButton>) {
+    pub fn sweep_stuck(&mut self) -> StuckReleaseReport {
         let now = self.clock.now_ms();
         let timeout = self.stuck_timeout_ms;
 
         let expired_keys: Vec<KeyCode> = self
             .held_keys
             .iter()
-            .filter_map(|(k, &down_ms)| {
-                if now.saturating_sub(down_ms) >= timeout {
-                    Some(*k)
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(k, &down_ms)| (now.saturating_sub(down_ms) >= timeout).then_some(*k))
             .collect();
         let mut released_keys = Vec::new();
         for k in expired_keys {
-            if self.backend.key_up(k).is_ok() {
+            if self.backend.send_event(InputEvent::KeyUp(k)).is_ok() {
                 self.held_keys.remove(&k);
                 released_keys.push(k);
             }
         }
 
-        let (x, y) = self.last_pos;
+        let pos = self.last_pos;
         let expired_buttons: Vec<MouseButton> = self
             .held_buttons
             .iter()
-            .filter_map(|(b, &down_ms)| {
-                if now.saturating_sub(down_ms) >= timeout {
-                    Some(*b)
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(b, &down_ms)| (now.saturating_sub(down_ms) >= timeout).then_some(*b))
             .collect();
         let mut released_buttons = Vec::new();
         for b in expired_buttons {
-            if self.backend.mouse_up(b, x, y).is_ok() {
+            if self
+                .backend
+                .send_event(InputEvent::MouseUp {
+                    button: b,
+                    x: pos.x(),
+                    y: pos.y(),
+                })
+                .is_ok()
+            {
                 self.held_buttons.remove(&b);
                 released_buttons.push(b);
             }
         }
 
-        (released_keys, released_buttons)
+        StuckReleaseReport::new(released_keys, released_buttons)
     }
 
     pub fn release_all(&mut self) {
         let keys: Vec<KeyCode> = self.held_keys.keys().copied().collect();
         for k in keys {
-            let _ = self.backend.key_up(k);
+            let _ = self.backend.send_event(InputEvent::KeyUp(k));
         }
         self.held_keys.clear();
 
-        let (x, y) = self.last_pos;
+        let pos = self.last_pos;
         let buttons: Vec<MouseButton> = self.held_buttons.keys().copied().collect();
         for b in buttons {
-            let _ = self.backend.mouse_up(b, x, y);
+            let _ = self.backend.send_event(InputEvent::MouseUp {
+                button: b,
+                x: pos.x(),
+                y: pos.y(),
+            });
         }
         self.held_buttons.clear();
     }

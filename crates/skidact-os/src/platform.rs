@@ -9,11 +9,16 @@ pub mod macos {
     pub use crate::ax::NativeAx;
 
     #[cfg(feature = "foreground-input")]
-    pub use crate::input::MacOsInputBackend;
+    pub use crate::input::macos::MacOsInputBackend;
 
     #[cfg(feature = "capture")]
     pub use crate::capture::NativeScreenCapture;
 
     #[cfg(feature = "clipboard")]
-    pub use crate::clipboard::MacOsClipboard;
+    pub use crate::clipboard::macos::MacOsClipboard;
+
+    #[cfg(feature = "clipboard")]
+    pub mod mime {
+        pub use crate::clipboard::mime::{mime_to_uti, uti_to_mime};
+    }
 }

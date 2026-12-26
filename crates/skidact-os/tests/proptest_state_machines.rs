@@ -9,7 +9,7 @@ use proptest::test_runner::{Config as ProptestConfig, TestCaseError, TestRunner}
 use skidact_core::clock::{FakeClock, MonoClock};
 #[cfg(feature = "ax")]
 use skidact_os::ax::BackgroundAx;
-use skidact_os::error::OsError;
+use skidact_os::error::OsErrorKind;
 use skidact_os::input::{
     DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, ForegroundInputBackend, InputEvent,
     InputSession, KeyCode, MouseButton, ScrollUnit,
@@ -278,7 +278,7 @@ fn verify_sequence(actions: Vec<Action>, drop_with_sweep: bool) -> Result<(), Te
                     let cur = backend
                         .cursor_position()
                         .map_err(|e| TestCaseError::fail(format!("cursor_position: {e}")))?;
-                    model.last_pos = cur;
+                    model.last_pos = (cur.x(), cur.y());
                     if !model.held_buttons.is_empty() {
                         let now = clock.now_ms();
                         for ts in model.held_buttons.values_mut() {
@@ -353,22 +353,24 @@ fn verify_sequence(actions: Vec<Action>, drop_with_sweep: bool) -> Result<(), Te
             }
             Action::InvalidMove { x, y } => {
                 let res = session.mouse_move(x, y);
-                prop_assert!(matches!(res, Err(OsError::InvalidInput(_))));
+                prop_assert!(matches!(res, Err(ref e) if e.kind() == OsErrorKind::InvalidInput));
             }
             Action::InvalidMouseDown { button, x, y } => {
                 let res = session.mouse_down(button, x, y);
-                prop_assert!(matches!(res, Err(OsError::InvalidInput(_))));
+                prop_assert!(matches!(res, Err(ref e) if e.kind() == OsErrorKind::InvalidInput));
             }
             Action::InvalidMouseUp { button, x, y } => {
                 let res = session.mouse_up(button, x, y);
-                prop_assert!(matches!(res, Err(OsError::InvalidInput(_))));
+                prop_assert!(matches!(res, Err(ref e) if e.kind() == OsErrorKind::InvalidInput));
             }
             Action::AdvanceMs(dt) => {
                 clock.advance_ms(dt);
             }
             Action::SweepStuck => {
                 let now = clock.now_ms();
-                let (released_keys, released_buttons) = session.sweep_stuck();
+                let swept = session.sweep_stuck();
+                let released_keys = swept.keys();
+                let released_buttons = swept.buttons();
                 if model.fail_events {
                     prop_assert!(released_keys.is_empty());
                     prop_assert!(released_buttons.is_empty());
@@ -381,7 +383,7 @@ fn verify_sequence(actions: Vec<Action>, drop_with_sweep: bool) -> Result<(), Te
                         })
                         .collect();
                     prop_assert_eq!(released_keys.len(), expected_expired_keys.len());
-                    for k in &released_keys {
+                    for k in released_keys {
                         prop_assert!(expected_expired_keys.contains(k));
                         model.held_keys.remove(k);
                         model.expected_events.push(RecordedInputEvent::KeyUp(*k));
@@ -396,7 +398,7 @@ fn verify_sequence(actions: Vec<Action>, drop_with_sweep: bool) -> Result<(), Te
                         .collect();
                     prop_assert_eq!(released_buttons.len(), expected_expired_buttons.len());
                     let (lx, ly) = model.last_pos;
-                    for b in &released_buttons {
+                    for b in released_buttons {
                         prop_assert!(expected_expired_buttons.contains(b));
                         model.held_buttons.remove(b);
                         model.expected_events.push(RecordedInputEvent::MouseUp {
@@ -450,7 +452,7 @@ fn verify_sequence(actions: Vec<Action>, drop_with_sweep: bool) -> Result<(), Te
 
         // MockInputBackend never touches OS window focus; MockOs stays undisturbed.
         #[cfg(feature = "ax")]
-        if mock_os.focused_app_pid() != Ok(Some(4242)) || !mock_os.action_log().is_empty() {
+        if mock_os.focused_app_pid().ok() != Some(Some(4242)) || !mock_os.action_log().is_empty() {
             model.focus_steals += 1;
         }
         prop_assert_eq!(model.focus_steals, 0);
@@ -460,15 +462,17 @@ fn verify_sequence(actions: Vec<Action>, drop_with_sweep: bool) -> Result<(), Te
         clock.advance_ms(DEFAULT_STUCK_KEY_TIMEOUT_MS);
         backend.set_fail_events(false);
         model.fail_events = false;
-        let (rk, rb) = session.sweep_stuck();
+        let swept = session.sweep_stuck();
+        let rk = swept.keys();
+        let rb = swept.buttons();
         prop_assert_eq!(rk.len(), model.held_keys.len());
         prop_assert_eq!(rb.len(), model.held_buttons.len());
-        for k in &rk {
+        for k in rk {
             model.held_keys.remove(k);
             model.expected_events.push(RecordedInputEvent::KeyUp(*k));
         }
         let (lx, ly) = model.last_pos;
-        for b in &rb {
+        for b in rb {
             model.held_buttons.remove(b);
             model.expected_events.push(RecordedInputEvent::MouseUp {
                 button: *b,
@@ -535,7 +539,7 @@ fn verify_sequence(actions: Vec<Action>, drop_with_sweep: bool) -> Result<(), Te
 
     #[cfg(feature = "ax")]
     {
-        prop_assert_eq!(mock_os.focused_app_pid(), Ok(Some(4242)));
+        prop_assert_eq!(mock_os.focused_app_pid().ok(), Some(Some(4242)));
         prop_assert!(mock_os.action_log().is_empty());
     }
 
@@ -583,10 +587,12 @@ fn proptest_input_session_stuck_key_3s_exact_boundary() {
             .map_err(|e| TestCaseError::fail(format!("mouse_down: {e}")))?;
 
         clock.advance_ms(advance_ms);
-        let (rk, rb) = session.sweep_stuck();
+        let swept = session.sweep_stuck();
+        let rk = swept.keys();
+        let rb = swept.buttons();
         if advance_ms >= DEFAULT_STUCK_KEY_TIMEOUT_MS {
-            prop_assert_eq!(rk, vec![key]);
-            prop_assert_eq!(rb, vec![button]);
+            prop_assert_eq!(rk, &[key]);
+            prop_assert_eq!(rb, &[button]);
             prop_assert_eq!(session.held_key_count(), 0);
             prop_assert_eq!(session.held_button_count(), 0);
         } else {

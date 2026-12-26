@@ -50,16 +50,16 @@ where
         timeout_ms,
     )));
     if wait_rc != 0 {
-        return Err(OsError::Timeout);
+        return Err(OsError::timeout());
     }
 
     let outcome = slot
         .lock()
-        .map_err(|_| OsError::ActionFailed(format!("{op_name}: result lock poisoned")))?
+        .map_err(|_| OsError::action_failed(format!("{op_name}: result lock poisoned")))?
         .take()
-        .ok_or_else(|| OsError::ActionFailed(format!("{op_name}: missing completion result")))?;
+        .ok_or_else(|| OsError::action_failed(format!("{op_name}: missing completion result")))?;
 
-    outcome.map_err(OsError::ActionFailed)
+    outcome.map_err(OsError::action_failed)
 }
 
 fn fetch_shareable_content(timeout_ms: u64) -> Result<arc::R<sc::ShareableContent>, OsError> {
@@ -76,11 +76,11 @@ fn build_filter(
         CaptureTarget::Display(did) => {
             let displays = content.displays();
             let raw_did = u32::try_from(did.as_raw())
-                .map_err(|_| OsError::InvalidInput(format!("display {did} not found")))?;
+                .map_err(|_| OsError::invalid_input(format!("display {did} not found")))?;
             let display = displays
                 .iter()
                 .find(|d| d.display_id().0 == raw_did)
-                .ok_or_else(|| OsError::InvalidInput(format!("display {did} not found")))?;
+                .ok_or_else(|| OsError::invalid_input(format!("display {did} not found")))?;
             let frame = display.frame();
             let filter =
                 sc::ContentFilter::with_display_excluding_windows(display, &ns::Array::new());
@@ -90,15 +90,16 @@ fn build_filter(
                 frame.origin.y.round() as i32,
             ))
         }
-        CaptureTarget::Window { pid, os_window_id } => {
+        CaptureTarget::Window(wid) => {
             let windows = content.windows();
             let win = windows
                 .iter()
                 .find(|w| {
-                    u64::from(w.id()) == os_window_id
-                        && w.owning_app().is_some_and(|app| app.process_id() == pid)
+                    u64::from(w.id()) == wid.os_window_id()
+                        && w.owning_app()
+                            .is_some_and(|app| app.process_id() == wid.pid())
                 })
-                .ok_or(OsError::WindowNotFound)?;
+                .ok_or_else(OsError::window_not_found)?;
             let frame = win.frame();
             let filter = sc::ContentFilter::with_desktop_independent_window(win);
             Ok((
@@ -130,7 +131,7 @@ fn resolve_cg_color_space(cs: ColorSpace) -> Result<arc::R<cg::ColorSpace>, OsEr
         ColorSpace::DisplayP3 => cg::color_space::names::display_p3(),
     };
     cg::ColorSpace::with_name(name)
-        .ok_or_else(|| OsError::ActionFailed("failed to create CGColorSpace".into()))
+        .ok_or_else(|| OsError::action_failed("failed to create CGColorSpace"))
 }
 
 fn bitmap_info_for(format: PixelFormat) -> cg::BitmapInfo {
@@ -153,35 +154,38 @@ fn rasterize_cg_image(
     scale_factor_milli: u32,
 ) -> Result<RawFrame, OsError> {
     let raw_w = u32::try_from(image.width())
-        .map_err(|_| OsError::ActionFailed("captured image width overflow".into()))?;
+        .map_err(|_| OsError::action_failed("captured image width overflow"))?;
     let raw_h = u32::try_from(image.height())
-        .map_err(|_| OsError::ActionFailed("captured image height overflow".into()))?;
+        .map_err(|_| OsError::action_failed("captured image height overflow"))?;
     if raw_w == 0 || raw_h == 0 {
-        return Err(OsError::ActionFailed("captured image is empty".into()));
+        return Err(OsError::action_failed("captured image is empty"));
     }
-    if raw_w > opts.max_width || raw_h > opts.max_height {
-        return Err(OsError::InvalidInput(format!(
+    if raw_w > opts.max_width() || raw_h > opts.max_height() {
+        return Err(OsError::invalid_input(format!(
             "captured image {}x{} exceeds max {}x{}",
-            raw_w, raw_h, opts.max_width, opts.max_height
+            raw_w,
+            raw_h,
+            opts.max_width(),
+            opts.max_height()
         )));
     }
 
     let bytes_per_row = raw_w
         .checked_mul(4)
-        .ok_or_else(|| OsError::ActionFailed("bytes_per_row overflow".into()))?;
+        .ok_or_else(|| OsError::action_failed("bytes_per_row overflow"))?;
     let total_bytes = (bytes_per_row as usize)
         .checked_mul(raw_h as usize)
-        .ok_or_else(|| OsError::ActionFailed("frame byte size overflow".into()))?;
-    if total_bytes > opts.max_bytes {
-        return Err(OsError::InvalidInput(format!(
+        .ok_or_else(|| OsError::action_failed("frame byte size overflow"))?;
+    if total_bytes > opts.max_bytes() {
+        return Err(OsError::invalid_input(format!(
             "frame size {total_bytes} exceeds max_bytes {}",
-            opts.max_bytes
+            opts.max_bytes()
         )));
     }
 
     let mut data = vec![0u8; total_bytes];
-    let cg_space = resolve_cg_color_space(opts.color_space)?;
-    let bitmap_info = bitmap_info_for(opts.pixel_format);
+    let cg_space = resolve_cg_color_space(opts.color_space())?;
+    let bitmap_info = bitmap_info_for(opts.pixel_format());
 
     let mut ctx = cg::Context::new_bitmap(
         data.as_mut_ptr().cast(),
@@ -192,7 +196,7 @@ fn rasterize_cg_image(
         &cg_space,
         bitmap_info,
     )
-    .ok_or_else(|| OsError::ActionFailed("CGBitmapContextCreate failed".into()))?;
+    .ok_or_else(|| OsError::action_failed("CGBitmapContextCreate failed"))?;
 
     ctx.draw_image(
         cg::Rect::new(0.0, 0.0, f64::from(raw_w), f64::from(raw_h)),
@@ -200,16 +204,16 @@ fn rasterize_cg_image(
     );
     drop(ctx);
 
-    Ok(RawFrame {
-        width: raw_w,
-        height: raw_h,
+    Ok(RawFrame::new(
+        raw_w,
+        raw_h,
         bytes_per_row,
-        pixel_format: opts.pixel_format,
-        color_space: opts.color_space,
-        content_rect_points: Some(content_rect),
-        scale_factor_milli,
-        data: skidact_core::SharedBytes::from(data),
-    })
+        opts.pixel_format(),
+        opts.color_space(),
+        skidact_core::SharedBytes::from(data),
+    )
+    .with_content_rect_points(Some(content_rect))
+    .with_scale_factor_milli(scale_factor_milli))
 }
 
 impl ScreenCapture for NativeScreenCapture {
@@ -223,12 +227,12 @@ impl ScreenCapture for NativeScreenCapture {
 
     fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError> {
         if !self.is_permitted() {
-            return Err(OsError::PermissionDenied(PermissionKind::ScreenCapture));
+            return Err(OsError::permission_denied(PermissionKind::ScreenCapture));
         }
 
         let opts = options.clamp();
-        let deadline = std::time::Instant::now() + Duration::from_millis(opts.timeout_ms);
-        let content = fetch_shareable_content(opts.timeout_ms)?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(opts.timeout_ms());
+        let content = fetch_shareable_content(opts.timeout_ms())?;
         let (filter, origin_x, origin_y) = build_filter(&content, target)?;
         let plan = compute_capture_plan(&filter, origin_x, origin_y, &opts)?;
 
@@ -236,15 +240,15 @@ impl ScreenCapture for NativeScreenCapture {
         cfg.set_width(plan.cap_w as usize);
         cfg.set_height(plan.cap_h as usize);
         cfg.set_scales_to_fit(plan.scaled_down);
-        cfg.set_shows_cursor(opts.include_cursor);
+        cfg.set_shows_cursor(opts.include_cursor());
         cfg.set_should_be_opaque(true);
         cfg.set_capture_resolution(sc::CaptureResolution::Best);
         if let Some(src) = plan.validated_crop {
             cfg.set_src_rect(cg::Rect::new(
-                f64::from(src.x),
-                f64::from(src.y),
-                f64::from(src.width),
-                f64::from(src.height),
+                f64::from(src.x()),
+                f64::from(src.y()),
+                f64::from(src.width()),
+                f64::from(src.height()),
             ));
         }
 

@@ -9,8 +9,8 @@ use crate::input::macos_keys::{
     map_drag, map_key, map_mouse, modifier_flag, mouse_button_number, post_unicode_text,
 };
 use crate::input::{
-    ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton, ScrollUnit,
-    canonicalize_key, validate_coords,
+    CursorPosition, ForegroundFocusConsent, ForegroundInputBackend, InputEvent, KeyCode,
+    MouseButton, ScrollUnit, canonicalize_key, validate_coords,
 };
 
 #[derive(Debug, Clone)]
@@ -74,10 +74,10 @@ impl MacOsInputBackend {
         ensure_permitted()?;
         let key = canonicalize_key(key);
         let cg_code = map_key(key)
-            .ok_or_else(|| OsError::InvalidInput(format!("unmapped HID key code: {key:?}")))?;
+            .ok_or_else(|| OsError::invalid_input(format!("unmapped HID key code: {key:?}")))?;
         let src = Self::private_src();
         let mut ev = cg::Event::keyboard(src.as_deref(), cg_code, down)
-            .ok_or_else(|| OsError::ActionFailed("create keyboard event".into()))?;
+            .ok_or_else(|| OsError::action_failed("create keyboard event"))?;
         if key == KeyCode::CapsLock {
             if down {
                 let prev = self.caps_lock_active.fetch_xor(true, Ordering::AcqRel);
@@ -119,7 +119,7 @@ impl MacOsInputBackend {
             |(b, _)| map_drag(b),
         );
         let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
-            .ok_or_else(|| OsError::ActionFailed("create mouse_move event".into()))?;
+            .ok_or_else(|| OsError::action_failed("create mouse_move event"))?;
         if let Some((dx, dy)) = delta {
             ev.set_field_i64(cg::EventField::MOUSE_EVENT_DELTA_X, i64::from(dx));
             ev.set_field_i64(cg::EventField::MOUSE_EVENT_DELTA_Y, i64::from(dy));
@@ -161,7 +161,7 @@ impl MacOsInputBackend {
         let src = Self::private_src();
         let (ev_type, cg_btn) = map_mouse(button, down);
         let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
-            .ok_or_else(|| OsError::ActionFailed("create mouse button event".into()))?;
+            .ok_or_else(|| OsError::action_failed("create mouse button event"))?;
         ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
         if let Some(num) = mouse_button_number(button) {
             ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
@@ -180,7 +180,7 @@ fn ensure_permitted() -> Result<(), OsError> {
     if cg::event::access::post_preflight() {
         Ok(())
     } else {
-        Err(OsError::PermissionDenied(PermissionKind::InputPost))
+        Err(OsError::permission_denied(PermissionKind::InputPost))
     }
 }
 
@@ -189,81 +189,65 @@ impl ForegroundInputBackend for MacOsInputBackend {
         cg::event::access::post_preflight()
     }
 
-    fn key_down(&self, key: KeyCode) -> Result<(), OsError> {
-        self.post_key(key, true)
+    fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
+        match event {
+            InputEvent::KeyDown(key) => self.post_key(key, true),
+            InputEvent::KeyUp(key) => self.post_key(key, false),
+            InputEvent::MouseMove { x, y } => self.post_mouse_move(x, y, None),
+            InputEvent::MouseMoveRelative { dx, dy } => {
+                ensure_permitted()?;
+                let cur = self.cursor_position()?;
+                self.post_mouse_move(
+                    cur.x() + f64::from(dx),
+                    cur.y() + f64::from(dy),
+                    Some((dx, dy)),
+                )
+            }
+            InputEvent::MouseDown {
+                button,
+                x,
+                y,
+                click_count,
+            } => self.post_mouse_button(button, x, y, Some(click_count)),
+            InputEvent::MouseUp { button, x, y } => self.post_mouse_button(button, x, y, None),
+            InputEvent::Scroll { dx, dy, unit } => {
+                ensure_permitted()?;
+                let cg_unit = match unit {
+                    ScrollUnit::Pixel => cg::ScrollEventUnit::Pixel,
+                    ScrollUnit::Line => cg::ScrollEventUnit::Line,
+                };
+                let src = Self::private_src();
+                let mut ev = cg::Event::wheel_2(src.as_deref(), cg_unit, dy, dx)
+                    .ok_or_else(|| OsError::action_failed("create scroll event"))?;
+                self.apply_flags(&mut ev);
+                self.post_event(ev);
+                Ok(())
+            }
+            InputEvent::TypeText(text) => {
+                ensure_permitted()?;
+                post_unicode_text(&text, self.user_data)
+            }
+        }
     }
 
-    fn key_up(&self, key: KeyCode) -> Result<(), OsError> {
-        self.post_key(key, false)
-    }
-
-    fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
-        self.post_mouse_move(x, y, None)
-    }
-
-    fn mouse_move_relative(&self, dx: i32, dy: i32) -> Result<(), OsError> {
-        ensure_permitted()?;
-        let (cur_x, cur_y) = self.cursor_position()?;
-        self.post_mouse_move(cur_x + f64::from(dx), cur_y + f64::from(dy), Some((dx, dy)))
-    }
-
-    fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
-        self.mouse_down_with_clicks(button, x, y, 1)
-    }
-
-    fn mouse_down_with_clicks(
-        &self,
-        button: MouseButton,
-        x: f64,
-        y: f64,
-        click_count: u32,
-    ) -> Result<(), OsError> {
-        self.post_mouse_button(button, x, y, Some(click_count))
-    }
-
-    fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
-        self.post_mouse_button(button, x, y, None)
-    }
-
-    fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError> {
-        self.scroll_with_unit(dx, dy, ScrollUnit::Pixel)
-    }
-
-    fn scroll_with_unit(&self, dx: i32, dy: i32, unit: ScrollUnit) -> Result<(), OsError> {
-        ensure_permitted()?;
-        let cg_unit = match unit {
-            ScrollUnit::Pixel => cg::ScrollEventUnit::Pixel,
-            ScrollUnit::Line => cg::ScrollEventUnit::Line,
-        };
-        let src = Self::private_src();
-        let mut ev = cg::Event::wheel_2(src.as_deref(), cg_unit, dy, dx)
-            .ok_or_else(|| OsError::ActionFailed("create scroll event".into()))?;
-        self.apply_flags(&mut ev);
-        self.post_event(ev);
-        Ok(())
-    }
-
-    fn type_text(&self, text: &str) -> Result<(), OsError> {
-        ensure_permitted()?;
-        post_unicode_text(text, self.user_data)
-    }
-
-    fn cursor_position(&self) -> Result<(f64, f64), OsError> {
+    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
         let src = cg::EventSrc::with_state(cg::EventSrcState::HidSys)
-            .ok_or_else(|| OsError::ActionFailed("create CGEventSource".into()))?;
+            .ok_or_else(|| OsError::action_failed("create CGEventSource"))?;
         let ev = cg::Event::with_src(Some(&src))
-            .ok_or_else(|| OsError::ActionFailed("create dummy CGEvent".into()))?;
+            .ok_or_else(|| OsError::action_failed("create dummy CGEvent"))?;
         let pt = ev.location();
-        Ok((pt.x, pt.y))
+        Ok(CursorPosition::new(pt.x, pt.y))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{MacOsInputBackend, canonicalize_key, map_drag, map_key, map_mouse, modifier_flag};
-    use crate::error::OsError;
+    use crate::error::OsErrorKind;
     use crate::input::macos_keys::{chunk_utf16_no_surrogate_split, mouse_button_number};
-    use crate::input::{ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton};
+    use crate::input::{
+        ForegroundFocusConsent, ForegroundInputBackend, InputEvent, KeyCode, MouseButton,
+    };
     use cidre::cg;
 
     #[test]
@@ -325,10 +309,16 @@ mod tests {
         assert_eq!(chunks[0].len(), 19);
         assert_eq!(chunks[1].len(), 2);
 
-        assert!(matches!(
-            backend.mouse_move(f64::NAN, 0.0),
-            Err(OsError::InvalidInput(_))
-        ));
+        assert_eq!(
+            backend
+                .send_event(InputEvent::MouseMove {
+                    x: f64::NAN,
+                    y: 0.0
+                })
+                .unwrap_err()
+                .kind(),
+            OsErrorKind::InvalidInput
+        );
 
         for btn in [
             MouseButton::Left,
