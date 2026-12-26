@@ -44,23 +44,26 @@ impl ScreenCapture for NativeScreenCapture {
             .map(|r| r.output);
 
         let mut displays = Vec::new();
-        if let Ok(res) = conn
+        if let Some(res) = conn
             .randr_get_screen_resources_current(root)
-            .and_then(|c| c.reply())
+            .ok()
+            .and_then(|c| c.reply().ok())
         {
             for &output in &res.outputs {
-                let Ok(info) = conn
+                let Some(info) = conn
                     .randr_get_output_info(output, res.config_timestamp)
-                    .and_then(|c| c.reply())
+                    .ok()
+                    .and_then(|c| c.reply().ok())
                 else {
                     continue;
                 };
                 if info.connection != randr::Connection::CONNECTED || info.crtc == 0 {
                     continue;
                 }
-                let Ok(crtc) = conn
+                let Some(crtc) = conn
                     .randr_get_crtc_info(info.crtc, res.config_timestamp)
-                    .and_then(|c| c.reply())
+                    .ok()
+                    .and_then(|c| c.reply().ok())
                 else {
                     continue;
                 };
@@ -134,11 +137,13 @@ impl ScreenCapture for NativeScreenCapture {
                     .ok_or_else(OsError::window_not_found)?;
                 let geom = conn
                     .get_geometry(win)
-                    .and_then(|c| c.reply())
+                    .map_err(|_| OsError::window_not_found())?
+                    .reply()
                     .map_err(|_| OsError::window_not_found())?;
                 let tr = conn
                     .translate_coordinates(win, root, 0, 0)
-                    .and_then(|c| c.reply())
+                    .map_err(|_| OsError::window_not_found())?
+                    .reply()
                     .map_err(|_| OsError::window_not_found())?;
                 let plan = plan_capture_frame(
                     i32::from(tr.dst_x),
@@ -188,7 +193,7 @@ impl ScreenCapture for NativeScreenCapture {
             bytes_per_row,
             options.pixel_format(),
             ColorSpace::Srgb,
-            SharedBytes::from_vec(buf),
+            SharedBytes::from(buf),
         )
         .with_content_rect_points(Some(plan.content_rect))
         .with_scale_factor_milli(plan.scale_factor_milli))

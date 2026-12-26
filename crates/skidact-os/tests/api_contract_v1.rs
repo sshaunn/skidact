@@ -155,7 +155,6 @@ fn non_macos_native_stubs_compile_and_return_unsupported_platform() {
     }
     #[cfg(feature = "capture")]
     {
-        use skidact_os::PhysicalSize;
         use skidact_os::capture::{NativeScreenCapture, ScreenCapture};
         let cap = NativeScreenCapture::new();
         assert_eq!(

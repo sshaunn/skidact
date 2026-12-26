@@ -118,7 +118,11 @@ fn x11_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError>
         .reply()?;
     let mut windows = Vec::new();
     for win in reply.value32().into_iter().flatten() {
-        let Ok(attrs) = conn.get_window_attributes(win).and_then(|c| c.reply()) else {
+        let Some(attrs) = conn
+            .get_window_attributes(win)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
             continue;
         };
         if attrs.map_state != MapState::VIEWABLE {
@@ -126,8 +130,8 @@ fn x11_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError>
         }
         let pid_prop = conn
             .get_property(false, win, atom_pid, AtomEnum::CARDINAL, 0, 1)
-            .and_then(|c| c.reply())
-            .ok();
+            .ok()
+            .and_then(|c| c.reply().ok());
         let pid = pid_prop
             .and_then(|p| p.value32().and_then(|mut it| it.next()))
             .and_then(|v| i32::try_from(v).ok())
