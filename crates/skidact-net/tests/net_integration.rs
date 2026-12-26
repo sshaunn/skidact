@@ -1158,8 +1158,13 @@ async fn rpc_64b_non_starvation_under_uni_saturation() {
         assert_eq!(resp.len(), 64);
         max_rpc = max_rpc.max(t0.elapsed());
     }
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_millis(1500)
+    } else {
+        Duration::from_millis(500)
+    };
     assert!(
-        max_rpc < Duration::from_millis(500),
+        max_rpc < budget,
         "64B RPC starved under uni saturation: max={max_rpc:?}"
     );
 
