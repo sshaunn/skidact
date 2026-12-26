@@ -94,7 +94,9 @@ async fn ensure_background_app(ax: &NativeAx, app_name: &str) -> Option<(AppGuar
     while Instant::now() < deadline {
         if let Some(pid) = find_app_pid(app_name)
             && let Ok(wins) = ax.list_windows(Some(pid))
-            && let Some(w) = wins.first()
+            && let Some(w) = wins
+                .iter()
+                .find(|w| ax.snapshot(w.id, AxBounds::default()).is_ok())
         {
             return Some((
                 AppGuard {
@@ -231,7 +233,11 @@ async fn dogfood_20_rounds_real_macos_app() {
         let wins = ax
             .list_windows(Some(target_win.pid()))
             .expect("list_windows");
-        if let Some(w) = wins.first() {
+        if let Some(w) = wins
+            .iter()
+            .find(|w| w.id == target_win)
+            .or_else(|| wins.first())
+        {
             target_win = w.id;
         }
         let snap = ax
