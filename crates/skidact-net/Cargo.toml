@@ -23,6 +23,7 @@ data-encoding = "2"
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros"] }
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 noq-proto = { version = "1.7", default-features = false }
+rustls-pki-types = { version = "1", default-features = false, features = ["alloc"] }
 tracing = { version = "0.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -30,6 +31,9 @@ iroh = { version = "1.7", default-features = false, features = ["tls-ring", "fas
 
 [dev-dependencies]
 proptest = { version = "1.6", default-features = false, features = ["std"] }
+iroh-relay = { version = "1.7", features = ["server"] }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [lints]
 workspace = true

@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh::endpoint::ConnectOptions;
+use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, EndpointAddr, RelayProtocolVersion, SecretKey, TransportAddr};
+use rustls_pki_types::CertificateDer;
 use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id};
 use skidact_core::{SecretBytes, SecretString};
 use tokio::sync::{Mutex as AsyncMutex, Notify, OnceCell, Semaphore, mpsc, watch};
@@ -69,6 +71,15 @@ impl NetNode {
             .alpns(vec![SKIDACT_ALPN.to_vec()])
             .relay_mode(relay_mode)
             .min_relay_protocol_version(RelayProtocolVersion::V3);
+        if !cfg.relay_ca_certs_der().is_empty() {
+            let ca_tls = CaTlsConfig::custom_roots(
+                cfg.relay_ca_certs_der()
+                    .iter()
+                    .cloned()
+                    .map(CertificateDer::from),
+            );
+            builder = builder.ca_tls_config(ca_tls);
+        }
         if cfg.transport_mode() == TransportMode::RelayOnly {
             builder = builder.clear_ip_transports();
         }
