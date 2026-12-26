@@ -116,8 +116,15 @@ fn x11_list_windows(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError>
     let reply = conn
         .get_property(false, root, atom_client_list, AtomEnum::WINDOW, 0, 4096)?
         .reply()?;
+    let mut candidate_wins: Vec<u32> = reply.value32().into_iter().flatten().collect();
+    if candidate_wins.is_empty()
+        && let Ok(c) = conn.query_tree(root)
+        && let Ok(tree) = c.reply()
+    {
+        candidate_wins = tree.children;
+    }
     let mut windows = Vec::new();
-    for win in reply.value32().into_iter().flatten() {
+    for win in candidate_wins {
         let Some(attrs) = conn
             .get_window_attributes(win)
             .ok()
