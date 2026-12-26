@@ -72,11 +72,9 @@ impl ScreenCapture for NativeScreenCapture {
                 }
                 let refresh_hz = res.modes.iter().find(|m| m.id == crtc.mode).and_then(|m| {
                     let denom = u64::from(m.htotal).saturating_mul(u64::from(m.vtotal));
-                    if denom == 0 {
-                        None
-                    } else {
-                        u32::try_from((u64::from(m.dot_clock) + denom / 2) / denom).ok()
-                    }
+                    (u64::from(m.dot_clock) + denom / 2)
+                        .checked_div(denom)
+                        .and_then(|v| u32::try_from(v).ok())
                 });
                 let is_primary = primary_out == Some(output) || displays.is_empty();
                 let w = u32::from(crtc.width);

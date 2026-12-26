@@ -231,13 +231,8 @@ pub(crate) fn parse_targets_formats(
     raw: &[u8],
 ) -> Vec<String> {
     let mut formats = Vec::new();
-    for chunk in raw.chunks_exact(4) {
-        let atom = u32::from_ne_bytes([
-            chunk.first().copied().unwrap_or(0),
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-            chunk.get(3).copied().unwrap_or(0),
-        ]);
+    for chunk in raw.as_chunks::<4>().0 {
+        let atom = u32::from_ne_bytes(*chunk);
         if atom == atoms.utf8_string || atom == atoms.text_plain {
             if !formats.iter().any(|f| f == "text/plain") {
                 formats.push("text/plain".to_string());
