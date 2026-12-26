@@ -1,8 +1,10 @@
+#[cfg(all(feature = "ax", any(target_os = "macos", feature = "mock")))]
+use skidact_os::ax::{AxAction, BackgroundAx, WindowId};
 #[cfg(feature = "ax")]
-use skidact_os::ax::{AxAction, AxBounds, BackgroundAx, WindowId, sanitize_text};
+use skidact_os::ax::{AxBounds, sanitize_text};
 #[cfg(all(feature = "ax", feature = "mock"))]
 use skidact_os::ax::{AxNode, WindowBounds, WindowInfo};
-#[cfg(feature = "doctor")]
+#[cfg(all(feature = "doctor", any(target_os = "macos", feature = "mock")))]
 use skidact_os::doctor::OsDoctor;
 #[cfg(all(feature = "doctor", feature = "mock"))]
 use skidact_os::doctor::{DoctorReport, PermissionStatus};

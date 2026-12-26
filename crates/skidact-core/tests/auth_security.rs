@@ -1,10 +1,10 @@
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::fs;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "test-util")]
@@ -20,12 +20,12 @@ use skidact_core::auth::{load_or_create_keypair, read_secret_file, write_secret_
 use skidact_core::clock::FakeClock;
 use skidact_core::clock::{MonoClock, StdMonoClock};
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 struct TempDir(PathBuf);
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl TempDir {
     fn new(tag: &str) -> Self {
         let id = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
@@ -39,7 +39,7 @@ impl TempDir {
         &self.0
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -223,7 +223,7 @@ fn ticket_decode_xorshift_fuzz_never_panics() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
     let tmp = TempDir::new("fs");
@@ -395,7 +395,7 @@ fn clock_traits_and_fake_clock_work() {
     let _ = mono_copy.now_ms();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn wal_skew_retention_online_compaction_and_large_expired_history() {
     use std::io::Write;

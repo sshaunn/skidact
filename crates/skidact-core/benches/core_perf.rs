@@ -84,10 +84,10 @@ where
     report_row(out, name, samples, total_ns)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 struct TempDir(std::path::PathBuf);
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl TempDir {
     fn new() -> Result<Self, String> {
         use std::os::unix::fs::PermissionsExt;
@@ -100,7 +100,7 @@ impl TempDir {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -205,7 +205,7 @@ fn run() -> Result<(), String> {
         Ok(())
     })?;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
         let dir = TempDir::new()?;
         let wal_rev = RevocationSet::with_wal(dir.0.join("burn.wal"))
