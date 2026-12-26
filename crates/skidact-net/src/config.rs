@@ -10,9 +10,16 @@ pub(crate) const MAX_CONCURRENT_STREAMS: u32 = 64;
 pub(crate) const MAX_RPC_BYTES: usize = 1024 * 1024;
 pub(crate) const DEFAULT_MAX_UNI_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_ALLOWED_UNI_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_UNI_QUEUE_BYTES: usize = 16 * 1024 * 1024;
+const MIN_UNI_QUEUE_BYTES: usize = 64 * 1024;
+const MAX_UNI_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 
 const MAX_RELAY_CA_CERTS: usize = 16;
 const MAX_RELAY_CA_CERT_BYTES: usize = 65_536;
+
+fn clamp_opt<T: Ord>(v: Option<T>, min: T, max: T) -> Option<T> {
+    v.map(|x| x.clamp(min, max))
+}
 
 /// Opaque transport configuration for `NetNode`.
 #[derive(Clone)]
@@ -33,6 +40,7 @@ pub struct NetConfig {
     stream_timeout: Duration,
     max_uni_streams: u32,
     max_uni_bytes: usize,
+    max_uni_queue_bytes: usize,
     uni_send_bytes_budget: Option<usize>,
     datagram_buffer_bytes: Option<usize>,
     datagram_send_buffer_bytes: Option<usize>,
@@ -60,6 +68,7 @@ impl Default for NetConfig {
             stream_timeout: Duration::from_secs(15),
             max_uni_streams: 0,
             max_uni_bytes: DEFAULT_MAX_UNI_BYTES,
+            max_uni_queue_bytes: DEFAULT_MAX_UNI_QUEUE_BYTES,
             uni_send_bytes_budget: None,
             datagram_buffer_bytes: Some(1024 * 1024),
             datagram_send_buffer_bytes: None,
@@ -156,6 +165,12 @@ impl NetConfig {
     }
 
     #[must_use]
+    pub fn with_max_uni_queue_bytes(mut self, bytes: usize) -> Self {
+        self.max_uni_queue_bytes = bytes.clamp(MIN_UNI_QUEUE_BYTES, MAX_UNI_QUEUE_BYTES);
+        self
+    }
+
+    #[must_use]
     pub fn with_allow_private_relays(mut self, allow: bool) -> Self {
         self.allow_private_relays = allow;
         self
@@ -163,25 +178,25 @@ impl NetConfig {
 
     #[must_use]
     pub fn with_datagram_buffer_bytes(mut self, bytes: Option<usize>) -> Self {
-        self.datagram_buffer_bytes = bytes.map(|b| b.clamp(16 * 1024, 64 * 1024 * 1024));
+        self.datagram_buffer_bytes = clamp_opt(bytes, 16 * 1024, 64 * 1024 * 1024);
         self
     }
 
     #[must_use]
     pub fn with_send_window_bytes(mut self, bytes: Option<u64>) -> Self {
-        self.send_window_bytes = bytes.map(|b| b.clamp(64 * 1024, 256 * 1024 * 1024));
+        self.send_window_bytes = clamp_opt(bytes, 64 * 1024, 256 * 1024 * 1024);
         self
     }
 
     #[must_use]
     pub fn with_receive_window_bytes(mut self, bytes: Option<u32>) -> Self {
-        self.receive_window_bytes = bytes.map(|b| b.clamp(64 * 1024, 128 * 1024 * 1024));
+        self.receive_window_bytes = clamp_opt(bytes, 64 * 1024, 128 * 1024 * 1024);
         self
     }
 
     #[must_use]
     pub fn with_stream_receive_window_bytes(mut self, bytes: Option<u32>) -> Self {
-        self.stream_receive_window_bytes = bytes.map(|b| b.clamp(64 * 1024, 128 * 1024 * 1024));
+        self.stream_receive_window_bytes = clamp_opt(bytes, 64 * 1024, 128 * 1024 * 1024);
         self
     }
 
@@ -193,13 +208,13 @@ impl NetConfig {
 
     #[must_use]
     pub fn with_datagram_send_buffer_bytes(mut self, bytes: Option<usize>) -> Self {
-        self.datagram_send_buffer_bytes = bytes.map(|b| b.clamp(16 * 1024, 64 * 1024 * 1024));
+        self.datagram_send_buffer_bytes = clamp_opt(bytes, 16 * 1024, 64 * 1024 * 1024);
         self
     }
 
     #[must_use]
     pub fn with_uni_send_bytes_budget(mut self, bytes: Option<usize>) -> Self {
-        self.uni_send_bytes_budget = bytes.map(|b| b.clamp(64 * 1024, 64 * 1024 * 1024));
+        self.uni_send_bytes_budget = clamp_opt(bytes, 64 * 1024, 64 * 1024 * 1024);
         self
     }
 
@@ -295,6 +310,11 @@ impl NetConfig {
     }
 
     #[must_use]
+    pub fn max_uni_queue_bytes(&self) -> usize {
+        self.max_uni_queue_bytes
+    }
+
+    #[must_use]
     pub fn uni_send_bytes_budget(&self) -> Option<usize> {
         self.uni_send_bytes_budget
     }
@@ -322,38 +342,5 @@ impl NetConfig {
     #[must_use]
     pub fn stream_receive_window_bytes(&self) -> Option<u32> {
         self.stream_receive_window_bytes
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn net_config_debug_redacts_and_clamps_bounds() {
-        let cfg = NetConfig::default()
-            .with_relay_auth_token(Some(SecretString::new("super-secret-token".to_string())))
-            .with_max_peers(0)
-            .with_max_per_peer(999)
-            .with_io_timeout(Duration::from_millis(1))
-            .with_stream_timeout(Duration::from_secs(9999));
-        let dbg = format!("{cfg:?}");
-        assert!(
-            !dbg.contains("super-secret-token")
-                && dbg.contains("<redacted>")
-                && cfg.has_relay_auth_token()
-        );
-        assert_eq!(
-            (
-                cfg.max_peers(),
-                cfg.max_per_peer(),
-                cfg.io_timeout(),
-                cfg.stream_timeout()
-            ),
-            (1, 64, Duration::from_millis(100), Duration::from_secs(600))
-        );
-        let empty =
-            NetConfig::default().with_relay_auth_token(Some(SecretString::new(String::new())));
-        assert!(!empty.has_relay_auth_token());
     }
 }

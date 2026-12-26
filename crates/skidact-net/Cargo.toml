@@ -1,6 +1,6 @@
 [package]
 name = "skidact-net"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 edition.workspace = true
 license.workspace = true
 rust-version = "1.91"
@@ -15,7 +15,7 @@ default = []
 tracing = ["dep:tracing"]
 
 [dependencies]
-skidact-core = { path = "../skidact-core", version = "1.0.0-rc.2" }
+skidact-core = { path = "../skidact-core", version = "1.0.0-rc.3" }
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

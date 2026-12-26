@@ -152,10 +152,16 @@ impl<M> ExecutionLease<M> {
         &self.approval
     }
 
-    /// Consumes the lease and returns the owned `PendingApproval`.
-    #[must_use]
-    pub fn into_approval(self) -> PendingApproval<M> {
-        self.approval
+    /// Flips the lease drop action from rolling back to `Approved` to removing the completed entry.
+    pub fn mark_burned(&mut self) {
+        self._rollback.mark_burned();
+    }
+
+    /// Atomically removes the entry from the store, disarms the rollback guard, and returns the
+    /// owned `PendingApproval`.
+    pub fn complete(mut self) -> Result<PendingApproval<M>, crate::gate::GateError> {
+        self._rollback.complete()?;
+        Ok(self.approval)
     }
 
     /// Returns the raw approved one-time `SKTK` ticket bytes.

@@ -63,12 +63,6 @@ impl AuthError {
         }
     }
 
-    /// Returns the coarse error category.
-    #[must_use]
-    pub fn kind(&self) -> AuthErrorKind {
-        self.kind
-    }
-
     /// Returns the unsupported version number if `kind() == AuthErrorKind::UnsupportedVersion`.
     #[must_use]
     pub fn unsupported_version(&self) -> Option<u8> {
@@ -88,6 +82,8 @@ impl AuthError {
     }
 }
 
+crate::error_fmt::impl_core_error!(AuthError, AuthErrorKind, source, custom_debug);
+
 impl fmt::Debug for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut ds = f.debug_struct("AuthError");
@@ -99,18 +95,6 @@ impl fmt::Debug for AuthError {
             ds.field("detail", d);
         }
         ds.finish()
-    }
-}
-
-impl fmt::Display for AuthError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::error_fmt::fmt_kind_detail(f, &self.kind, self.detail.as_deref())
-    }
-}
-
-impl Error for AuthError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.source.as_deref().map(|e| e as &(dyn Error + 'static))
     }
 }
 

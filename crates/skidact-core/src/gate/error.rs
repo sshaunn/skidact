@@ -1,4 +1,3 @@
-use core::fmt;
 use std::error::Error;
 
 use crate::auth::AuthError;
@@ -53,28 +52,6 @@ impl GateError {
             source: Some(Box::new(err)),
         }
     }
-
-    /// Returns the coarse error category.
-    #[must_use]
-    pub fn kind(&self) -> GateErrorKind {
-        self.kind
-    }
 }
 
-impl fmt::Debug for GateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::error_fmt::fmt_debug_error(f, "GateError", &self.kind, self.detail.as_deref())
-    }
-}
-
-impl fmt::Display for GateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::error_fmt::fmt_kind_detail(f, &self.kind, self.detail.as_deref())
-    }
-}
-
-impl Error for GateError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.source.as_deref().map(|e| e as &(dyn Error + 'static))
-    }
-}
+crate::error_fmt::impl_core_error!(GateError, GateErrorKind, source);

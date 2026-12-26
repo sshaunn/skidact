@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
 
-use crate::auth::crc32c::crc32c;
+use crate::auth::crc32c::{stamp_crc32c, verify_crc32c};
 use crate::auth::revocation::is_live;
 use crate::auth::{
     AuthError, AuthErrorKind, MAX_CLOCK_SKEW_S, TicketId, put_slice, take_arr, take_u8,
@@ -36,8 +36,7 @@ pub(crate) fn encode_wal_header(high_water_unix_s: u64) -> [u8; WAL_HEADER_LEN] 
     put_slice(&mut hdr, 0, WAL_MAGIC);
     put_slice(&mut hdr, 4, &[WAL_VERSION]);
     put_slice(&mut hdr, 8, &high_water_unix_s.to_le_bytes());
-    let csum = crc32c(hdr.get(0..16).unwrap_or(&[]));
-    put_slice(&mut hdr, 16, &csum.to_le_bytes());
+    stamp_crc32c(&mut hdr);
     hdr
 }
 
@@ -50,8 +49,7 @@ pub(crate) fn encode_wal_record(
     put_slice(&mut rec, 0, id);
     put_slice(&mut rec, 16, &exp_unix_s.to_le_bytes());
     put_slice(&mut rec, 24, &observed_now_unix_s.to_le_bytes());
-    let csum = crc32c(rec.get(0..32).unwrap_or(&[]));
-    put_slice(&mut rec, 32, &csum.to_le_bytes());
+    stamp_crc32c(&mut rec);
     rec
 }
 
@@ -73,7 +71,6 @@ pub(crate) fn write_wal_rec(
     let rec = encode_wal_record(id.as_bytes(), exp_unix_s, observed_now_unix_s);
     wal.file.write_all(&rec)?;
     wal.file.sync_all()?;
-    crate::auth::sync_parent_dir(&wal.path)?;
     Ok(())
 }
 
@@ -92,20 +89,12 @@ fn parse_header(hdr: &[u8; WAL_HEADER_LEN]) -> Result<u64, AuthError> {
     if take_arr::<3>(hdr, 5)? != [0u8; 3] {
         return Err(bad_fmt());
     }
-    let expected_crc = u32::from_le_bytes(take_arr(hdr, 16)?);
-    let actual_crc = crc32c(hdr.get(0..16).ok_or_else(bad_fmt)?);
-    if actual_crc != expected_crc {
-        return Err(bad_fmt());
-    }
+    verify_crc32c(hdr)?;
     Ok(u64::from_le_bytes(take_arr(hdr, 8)?))
 }
 
 fn parse_record(rec: &[u8; WAL_RECORD_LEN]) -> Result<(TicketId, u64, u64), AuthError> {
-    let expected_crc = u32::from_le_bytes(take_arr(rec, 32)?);
-    let actual_crc = crc32c(rec.get(0..32).ok_or_else(bad_fmt)?);
-    if actual_crc != expected_crc {
-        return Err(bad_fmt());
-    }
+    verify_crc32c(rec)?;
     Ok((
         TicketId::from_bytes(take_arr(rec, 0)?),
         u64::from_le_bytes(take_arr(rec, 16)?),

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ struct ChildIo {
     _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    next_id: AtomicU64,
+    next_id: u64,
     poisoned: bool,
 }
 
@@ -60,7 +60,7 @@ impl SandboxedChildMcp {
             _child: child,
             stdin,
             stdout,
-            next_id: AtomicU64::new(1),
+            next_id: 1,
             poisoned: false,
         }));
 
@@ -110,9 +110,6 @@ impl SandboxedChildMcp {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
-        if rug_pulled.load(Ordering::Acquire) {
-            return Err("child mcp locked: tools/list_changed rug pull detected".into());
-        }
         let mut g = io.lock().await;
         if rug_pulled.load(Ordering::Acquire) {
             return Err("child mcp locked: tools/list_changed rug pull detected".into());
@@ -120,7 +117,8 @@ impl SandboxedChildMcp {
         if g.poisoned {
             return Err("child mcp locked: stdio framing poisoned after prior error".into());
         }
-        let id = g.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = g.next_id;
+        g.next_id = g.next_id.saturating_add(1);
         let mut line = serde_json::to_string(&json!({
             "jsonrpc": "2.0",
             "id": id,

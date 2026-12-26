@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::Connection;
@@ -10,9 +11,60 @@ use crate::DisconnectReason;
 use crate::NetConfig;
 use crate::codec::now_unix_s;
 use crate::datagram::DatagramDemux;
+use crate::error_codes::{EXPIRED, REVOKED};
 use crate::node_access::PeerSlotGuard;
 use crate::rpc::PeerSession;
 use crate::uni_demux::UniDemux;
+
+struct SendTrueOnDrop(watch::Sender<bool>);
+
+impl Drop for SendTrueOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
+
+/// Cancel-safe one-shot shutdown barrier: once triggered, drain runs to completion on `rt`
+/// even if the initiating caller is cancelled, and all callers wait until drain finishes.
+pub(crate) struct ShutdownBarrier {
+    started: AtomicBool,
+    done_tx: watch::Sender<bool>,
+    done_rx: watch::Receiver<bool>,
+}
+
+impl ShutdownBarrier {
+    pub(crate) fn new() -> Self {
+        let (done_tx, done_rx) = watch::channel(false);
+        Self {
+            started: AtomicBool::new(false),
+            done_tx,
+            done_rx,
+        }
+    }
+
+    pub(crate) async fn run_once<F>(
+        &self,
+        rt: &tokio::runtime::Handle,
+        spawn_drain: impl FnOnce() -> F,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if self
+            .started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let fut = spawn_drain();
+            let guard = SendTrueOnDrop(self.done_tx.clone());
+            rt.spawn(async move {
+                let _guard = guard;
+                fut.await;
+            });
+        }
+        let mut rx = self.done_rx.clone();
+        let _ = rx.wait_for(|&done| done).await;
+    }
+}
 
 pub(crate) struct SessionGuards {
     pub(crate) permit: OwnedSemaphorePermit,
@@ -66,6 +118,22 @@ impl SessionState {
             return TicketCheck::UnauthorizedTopic;
         }
         TicketCheck::Ok
+    }
+
+    /// Returns `Some(true)` if allowed, `Some(false)` if unauthorized topic, `None` if session closed.
+    pub(crate) fn enforce_inbound_ticket(&self, topic: &str) -> Option<bool> {
+        match self.check_inbound_ticket(topic) {
+            TicketCheck::Ok | TicketCheck::Missing => Some(true),
+            TicketCheck::ClockAnomaly | TicketCheck::Expired => {
+                self.conn.close(EXPIRED.into(), b"expired");
+                None
+            }
+            TicketCheck::Revoked => {
+                self.conn.close(REVOKED.into(), b"revoked");
+                None
+            }
+            TicketCheck::UnauthorizedTopic => Some(false),
+        }
     }
 }
 

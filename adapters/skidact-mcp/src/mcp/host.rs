@@ -9,7 +9,6 @@ use crate::mcp::wire::{
     McpRpcReq, McpRpcRes, ToolDefWire,
 };
 use crate::now_unix_s;
-use skidact_core::SecretBytes;
 use skidact_core::auth::{NodeId, decode_hex, encode_hex};
 use skidact_core::canonical::{action_digest, action_topic, canonicalize_json_str};
 use skidact_core::gate::{
@@ -84,44 +83,42 @@ impl McpHost {
             return serde_json::to_vec(&res).map_err(|e| e.to_string());
         }
         let req: ApprovalRpcReq = decode_strict_rpc(body, "bad approval req")?;
-        let now_s = match now_unix_s() {
-            Ok(s) => s,
-            Err(message) => {
-                return serde_json::to_vec(&ApprovalRpcRes::Err { message })
-                    .map_err(|e| e.to_string());
-            }
-        };
-        let res = match req {
-            ApprovalRpcReq::ListPending => match self.pending.list_pending(now_s) {
-                Ok(items) => ApprovalRpcRes::PendingList {
+        let res = self
+            .dispatch_approval_rpc(req)
+            .unwrap_or_else(|message| ApprovalRpcRes::Err { message });
+        serde_json::to_vec(&res).map_err(|e| e.to_string())
+    }
+
+    fn dispatch_approval_rpc(&self, req: ApprovalRpcReq) -> Result<ApprovalRpcRes, String> {
+        let now_s = now_unix_s()?;
+        match req {
+            ApprovalRpcReq::ListPending => {
+                let items = self
+                    .pending
+                    .list_pending(now_s)
+                    .map_err(|e| e.to_string())?;
+                Ok(ApprovalRpcRes::PendingList {
                     items: items.into_iter().map(to_inspect).collect(),
-                },
-                Err(e) => ApprovalRpcRes::Err {
-                    message: e.to_string(),
-                },
-            },
+                })
+            }
             ApprovalRpcReq::Inspect { approval_id } => {
-                match self.pending.get(&approval_id, now_s) {
-                    Ok(Some(p)) => ApprovalRpcRes::Inspect {
-                        item: to_inspect(p),
-                    },
-                    Ok(None) => ApprovalRpcRes::Err {
-                        message: "ApprovalNotFound".into(),
-                    },
-                    Err(e) => ApprovalRpcRes::Err {
-                        message: e.to_string(),
-                    },
-                }
+                let p = self
+                    .pending
+                    .get(&approval_id, now_s)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "ApprovalNotFound".to_string())?;
+                Ok(ApprovalRpcRes::Inspect {
+                    item: to_inspect(p),
+                })
             }
             ApprovalRpcReq::SubmitDecision {
                 approval_id,
                 decision,
-            } => match self.submit_decision(&approval_id, decision, now_s) {
-                Ok(()) => ApprovalRpcRes::DecisionAccepted,
-                Err(message) => ApprovalRpcRes::Err { message },
-            },
-        };
-        serde_json::to_vec(&res).map_err(|e| e.to_string())
+            } => {
+                self.submit_decision(&approval_id, decision, now_s)?;
+                Ok(ApprovalRpcRes::DecisionAccepted)
+            }
+        }
     }
 
     fn submit_decision(
@@ -218,16 +215,11 @@ impl McpHost {
         approval_id: &str,
     ) -> Result<McpRpcRes, String> {
         let now_s = now_unix_s()?;
-        let lease = self
+        let mut lease = self
             .pending
             .try_begin_execute(approval_id, &origin, now_s)
             .map_err(|e| e.to_string())?;
         let item = lease.approval().clone();
-        let mut exec_guard = ExecutingGuard {
-            pending: &self.pending,
-            approval_id: approval_id.to_string(),
-            state: GuardState::Armed(lease.ticket_secret().clone(), lease.approver_id()),
-        };
         let handler = self
             .registry
             .get(item.action_name())
@@ -238,7 +230,12 @@ impl McpHost {
         }
         let expected_topic = approval_topic(&item)?;
         self.verifier
-            .dry_run_verify(exec_guard.ticket(), &item.peer_id(), &expected_topic, now_s)
+            .dry_run_verify(
+                lease.ticket_bytes(),
+                &item.peer_id(),
+                &expected_topic,
+                now_s,
+            )
             .map_err(|e| e.to_string())?;
         handler
             .check_preconditions(&item.meta().args_value)
@@ -247,18 +244,15 @@ impl McpHost {
         let burn_now = now_unix_s()?;
         self.verifier
             .verify_and_burn(
-                exec_guard.ticket(),
+                lease.ticket_bytes(),
                 &item.peer_id(),
                 &expected_topic,
                 burn_now,
             )
             .map_err(|e| e.to_string())?;
-        exec_guard.state = GuardState::Burned;
+        lease.mark_burned();
         let result = handler.execute(item.into_meta().args_value).await?;
-        exec_guard.state = GuardState::Disarmed;
-        self.pending
-            .remove_completed(approval_id)
-            .map_err(|e| e.to_string())?;
+        lease.complete().map_err(|e| e.to_string())?;
         Ok(McpRpcRes::Ok { result })
     }
 }
@@ -279,43 +273,6 @@ fn approval_topic(p: &PendingApproval<McpApprovalMeta>) -> Result<String, String
     )
     .map_err(|e| format!("StrictJsonError: {e}"))?;
     Ok(action_topic(&d))
-}
-
-enum GuardState {
-    Armed(SecretBytes, NodeId),
-    Burned,
-    Disarmed,
-}
-
-struct ExecutingGuard<'a> {
-    pending: &'a PendingApprovalStore<McpApprovalMeta>,
-    approval_id: String,
-    state: GuardState,
-}
-
-impl ExecutingGuard<'_> {
-    fn ticket(&self) -> &[u8] {
-        match &self.state {
-            GuardState::Armed(t, _) => t.expose_bytes(),
-            _ => &[],
-        }
-    }
-}
-
-impl Drop for ExecutingGuard<'_> {
-    fn drop(&mut self) {
-        match std::mem::replace(&mut self.state, GuardState::Disarmed) {
-            GuardState::Armed(ticket, approver_pk) => {
-                let _ = self
-                    .pending
-                    .revert_to_approved(&self.approval_id, ticket, approver_pk);
-            }
-            GuardState::Burned => {
-                let _ = self.pending.remove_completed(&self.approval_id);
-            }
-            GuardState::Disarmed => {}
-        }
-    }
 }
 
 fn to_inspect(p: PendingApproval<McpApprovalMeta>) -> ApprovalInspect {

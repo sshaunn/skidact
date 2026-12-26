@@ -550,7 +550,7 @@ fn revocation_with_capacity_and_explicit_revoke() {
     let skew_id = TicketId::from_bytes([9u8; 16]);
     let other_id = TicketId::from_bytes([8u8; 16]);
     let rev_skew = RevocationSet::with_capacity(4);
-    rev_skew.revoke(skew_id, 1000, 1000).unwrap();
+    rev_skew.revoke(skew_id, 1000, 999).unwrap();
     rev_skew.revoke(other_id, 1500, 1020).unwrap();
     assert!(rev_skew.is_revoked(&skew_id));
 
@@ -817,4 +817,73 @@ fn g02_wal_36b_all_zero_trailing_record_recovery() {
             .kind(),
         AuthErrorKind::BadFormat
     );
+}
+
+#[test]
+fn p2_20_sig_before_revocation_epoch_noop_revoke_and_0400_key() {
+    let issuer = NodeKeypair::generate().unwrap();
+    let subject = NodeKeypair::generate().unwrap();
+    let rev = RevocationSet::new();
+    let tid = TicketId::from_bytes([42u8; 16]);
+    let now = 1_000_000u64;
+
+    // 1. revoke() is a no-op if exp_unix_s <= now_s (does not bump epoch or insert).
+    assert_eq!(rev.revocation_epoch(), 0);
+    rev.revoke(tid, now, now).unwrap();
+    rev.revoke(tid, now - 1, now).unwrap();
+    assert_eq!(rev.revocation_epoch(), 0);
+    assert!(!rev.is_revoked(&tid));
+
+    // 2. New revoke() bumps revocation_epoch(); idempotent repeat does not.
+    rev.revoke(tid, now + 60, now).unwrap();
+    assert_eq!(rev.revocation_epoch(), 1);
+    assert!(rev.is_revoked(&tid));
+    rev.revoke(tid, now + 60, now).unwrap();
+    assert_eq!(rev.revocation_epoch(), 1);
+
+    // 3. Forged/corrupted signature fails with BadSignature even when ticket_id is revoked & expired.
+    let mut raw = UnverifiedTicket::issue(
+        &issuer,
+        subject.id(),
+        tid,
+        now - 10,
+        now + 60,
+        FLAG_ONE_TIME,
+        vec!["a.test".into()],
+    )
+    .unwrap()
+    .expose_bytes()
+    .to_vec();
+    let last = raw.len() - 1;
+    raw[last] ^= 0xFF;
+    let forged = UnverifiedTicket::decode(&raw).unwrap();
+    assert_eq!(
+        forged
+            .verify(
+                &issuer.id(),
+                &subject.id(),
+                now + 500,
+                &rev,
+                VerifyOptions::new().burn(true),
+            )
+            .unwrap_err()
+            .kind(),
+        AuthErrorKind::BadSignature
+    );
+
+    // 4. Owner read-only key file (0o400) is accepted, while group/world perms (0o440) are rejected.
+    let tmp = TempDir::new("ro_key_0400");
+    let key_dir = tmp.path().join("keys");
+    let kp = load_or_create_keypair(&key_dir).unwrap();
+    let key_path = key_dir.join("node.key");
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    assert_eq!(load_or_create_keypair(&key_dir).unwrap().id(), kp.id());
+
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o440)).unwrap();
+    assert_eq!(
+        load_or_create_keypair(&key_dir).unwrap_err().kind(),
+        AuthErrorKind::InsecurePermissions
+    );
+    // Restore 0o600 so TempDir cleanup succeeds cleanly.
+    let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
 }

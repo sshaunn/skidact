@@ -180,3 +180,27 @@ fn jcs_underflow_and_action_digest_bounds() {
         StrictJsonErrorKind::InputTooLarge
     );
 }
+
+#[test]
+fn rfc8785_utf16_key_order_and_es_number_formatting() {
+    // Supplementary plane U+1F600 (UTF-16 surrogate 0xD83D 0xDE00) must sort BEFORE BMP U+E000.
+    let raw = "{\"\\uE000\":1,\"\u{1F600}\":2}";
+    let canon = canonicalize_json_str(raw).unwrap();
+    assert_eq!(canon, "{\"\u{1F600}\":2,\"\u{E000}\":1}");
+
+    // ECMAScript Number.prototype.toString boundary formatting: 1e-6 (fixed), 1e-7 (sci), -0.0 -> 0.
+    assert_eq!(canonicalize_json_str("1e-6").unwrap(), "0.000001");
+    assert_eq!(canonicalize_json_str("1e-7").unwrap(), "1e-7");
+    assert_eq!(canonicalize_json_str("-1e-7").unwrap(), "-1e-7");
+    assert_eq!(canonicalize_json_str("-0.0").unwrap(), "0");
+
+    // MAX_SAFE_INT strictness remains enforced for 1e20 / 1e21 inputs.
+    assert_eq!(
+        canonicalize_json_str("1e20").unwrap_err().kind(),
+        StrictJsonErrorKind::UnsafeNumber
+    );
+    assert_eq!(
+        canonicalize_json_str("1e21").unwrap_err().kind(),
+        StrictJsonErrorKind::UnsafeNumber
+    );
+}

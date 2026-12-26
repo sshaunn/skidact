@@ -10,12 +10,12 @@ use iroh::{Endpoint, EndpointAddr, RelayProtocolVersion, SecretKey, TransportAdd
 use rustls_pki_types::CertificateDer;
 use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id};
 use skidact_core::{SecretBytes, SecretString};
-use tokio::sync::{Mutex as AsyncMutex, Notify, OnceCell, Semaphore, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::node_accept::{MAX_PENDING_HANDSHAKES, run_acceptor};
 use crate::node_access::{AcceptorCtx, AccessPolicy, acquire_peer_guards, sanitize_addr};
-use crate::rpc_state::SessionGuards;
+use crate::rpc_state::{SessionGuards, ShutdownBarrier};
 use crate::{Invite, NetConfig, NetError, NetErrorKind, PeerAddr, PeerSession, TransportMode};
 
 const SKIDACT_ALPN: &[u8] = b"skidact/net/3";
@@ -27,10 +27,11 @@ pub struct NetNode {
     access: AccessPolicy,
     peer_sem: Arc<Semaphore>,
     peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
-    accept_rx: AsyncMutex<mpsc::Receiver<Result<PeerSession, NetError>>>,
+    accept_rx: AsyncMutex<mpsc::Receiver<PeerSession>>,
     shutdown_tx: watch::Sender<bool>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
-    close_done: OnceCell<()>,
+    close_barrier: ShutdownBarrier,
+    rt_handle: tokio::runtime::Handle,
     pub(crate) cfg: NetConfig,
 }
 
@@ -87,7 +88,7 @@ impl NetNode {
             .transport_config(cfg.server_transport())
             .bind()
             .await
-            .map_err(|e| NetError::with_detail(NetErrorKind::Transport, e.to_string()))?;
+            .map_err(NetError::transport)?;
         let access = AccessPolicy::from_config(&cfg);
         let peer_sem = Arc::new(Semaphore::new(max_peers));
         let peer_counts = Arc::new(Mutex::new(HashMap::new()));
@@ -117,7 +118,8 @@ impl NetNode {
             accept_rx: AsyncMutex::new(accept_rx),
             shutdown_tx,
             accept_task: Mutex::new(Some(accept_task)),
-            close_done: OnceCell::new(),
+            close_barrier: ShutdownBarrier::new(),
+            rt_handle: tokio::runtime::Handle::current(),
             cfg,
         })
     }
@@ -233,9 +235,9 @@ impl NetNode {
             self.endpoint
                 .connect_with_opts(addr.0.clone(), SKIDACT_ALPN, opts)
                 .await
-                .map_err(|e| NetError::with_detail(NetErrorKind::Transport, e.to_string()))?
+                .map_err(NetError::transport)?
                 .await
-                .map_err(|e| NetError::with_detail(NetErrorKind::Transport, e.to_string()))
+                .map_err(NetError::transport)
         })
         .await
         .map_err(|_| NetError::new(NetErrorKind::Timeout))??;
@@ -267,22 +269,27 @@ impl NetNode {
             .await
             .recv()
             .await
-            .ok_or_else(|| NetError::new(NetErrorKind::Closed))?
+            .ok_or_else(|| NetError::new(NetErrorKind::Closed))
     }
 
     /// Deterministically closes the node and stops accepting new peers (concurrently idempotent).
     pub async fn close(&self) {
-        self.close_done
-            .get_or_init(|| async {
+        self.close_barrier
+            .run_once(&self.rt_handle, || {
                 let _ = self.shutdown_tx.send(true);
                 let task = self.accept_task.lock().ok().and_then(|mut g| g.take());
-                if let Some(t) = task {
-                    t.abort();
-                    let _ = t.await;
-                }
-                self.endpoint.close().await;
+                let endpoint = self.endpoint.clone();
                 #[cfg(feature = "tracing")]
-                tracing::info!(node_id = %self.node_id(), "NetNode closed");
+                let node_id = self.node_id();
+                async move {
+                    if let Some(t) = task {
+                        t.abort();
+                        let _ = t.await;
+                    }
+                    endpoint.close().await;
+                    #[cfg(feature = "tracing")]
+                    tracing::info!(%node_id, "NetNode closed");
+                }
             })
             .await;
     }

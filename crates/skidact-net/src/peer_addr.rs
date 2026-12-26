@@ -21,11 +21,11 @@ const ADDR_PREFIX: &str = "skaddr2_";
 pub struct PeerAddr(pub(crate) EndpointAddr);
 
 #[derive(Serialize, Deserialize)]
-struct PeerAddrWire {
-    v: u8,
-    node_id: String,
-    relays: Vec<String>,
-    addrs: Vec<String>,
+pub(crate) struct PeerAddrWire {
+    pub(crate) v: u8,
+    pub(crate) node_id: String,
+    pub(crate) relays: Vec<String>,
+    pub(crate) addrs: Vec<String>,
 }
 
 pub(crate) fn proto_err(msg: impl Into<String>) -> NetError {

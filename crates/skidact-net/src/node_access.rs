@@ -8,7 +8,8 @@ use iroh::{EndpointAddr, TransportAddr};
 use skidact_core::auth::{NodeId, RevocationSet};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
-use crate::error_codes::{CAPACITY_EXCEEDED, REPLACED, REVOKED, handshake_close_code};
+use crate::error_codes::{CAPACITY_EXCEEDED, REPLACED, REVOKED};
+use crate::rpc::close_on_handshake_err;
 use crate::{NetConfig, NetError, NetErrorKind, PeerSession};
 
 pub(crate) fn is_poisoned_ip(ip: IpAddr) -> bool {
@@ -63,31 +64,38 @@ impl AccessPolicy {
         }
     }
 
+    fn with_state<R>(&self, f: impl FnOnce(&AccessState) -> R) -> Option<R> {
+        self.inner.lock().ok().map(|g| f(&g))
+    }
+
+    fn with_state_mut<R>(&self, f: impl FnOnce(&mut AccessState) -> R) -> Option<R> {
+        self.inner.lock().ok().map(|mut g| f(&mut g))
+    }
+
     pub(crate) fn is_peer_allowed(&self, peer_id: &NodeId) -> bool {
-        self.inner
-            .lock()
-            .is_ok_and(|g| g.allow_peers.contains(peer_id))
+        self.with_state(|g| g.allow_peers.contains(peer_id))
+            .unwrap_or(false)
     }
 
     pub(crate) fn issuers(&self) -> Vec<NodeId> {
-        self.inner
-            .lock()
-            .map_or_else(|_| Vec::new(), |g| g.issuers.clone())
+        self.with_state(|g| g.issuers.clone()).unwrap_or_default()
     }
 
     pub(crate) fn allow_peer(&self, peer_id: NodeId) {
-        if let Ok(mut g) = self.inner.lock()
-            && !g.allow_peers.contains(&peer_id)
-        {
-            g.allow_peers.push(peer_id);
-        }
+        self.with_state_mut(|g| {
+            if !g.allow_peers.contains(&peer_id) {
+                g.allow_peers.push(peer_id);
+            }
+        });
     }
 
     pub(crate) fn revoke_peer_and_close(&self, peer_id: &NodeId) {
-        let conns = self.inner.lock().ok().and_then(|mut g| {
-            g.allow_peers.retain(|id| id != peer_id);
-            g.active_conns.remove(peer_id)
-        });
+        let conns = self
+            .with_state_mut(|g| {
+                g.allow_peers.retain(|id| id != peer_id);
+                g.active_conns.remove(peer_id)
+            })
+            .flatten();
         if let Some(list) = conns {
             for (_, conn) in list {
                 conn.close(REVOKED.into(), b"revoked");
@@ -100,44 +108,47 @@ impl AccessPolicy {
         peer_id: NodeId,
         conn: Connection,
     ) -> Option<u64> {
-        let mut g = self.inner.lock().ok()?;
-        if !g.allow_peers.contains(&peer_id) {
-            return None;
-        }
-        let id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
-        g.active_conns.entry(peer_id).or_default().push((id, conn));
-        Some(id)
+        self.with_state_mut(|g| {
+            if !g.allow_peers.contains(&peer_id) {
+                return None;
+            }
+            let id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
+            g.active_conns.entry(peer_id).or_default().push((id, conn));
+            Some(id)
+        })
+        .flatten()
     }
 
     pub(crate) fn unregister_conn(&self, peer_id: &NodeId, conn_id: u64) {
         if conn_id == 0 {
             return;
         }
-        if let Ok(mut g) = self.inner.lock()
-            && let Some(list) = g.active_conns.get_mut(peer_id)
-        {
-            list.retain(|(id, _)| *id != conn_id);
-            if list.is_empty() {
-                g.active_conns.remove(peer_id);
+        self.with_state_mut(|g| {
+            if let Some(list) = g.active_conns.get_mut(peer_id) {
+                list.retain(|(id, _)| *id != conn_id);
+                if list.is_empty() {
+                    g.active_conns.remove(peer_id);
+                }
             }
-        }
+        });
     }
 
     pub(crate) fn has_active_conn(&self, peer_id: &NodeId) -> bool {
-        self.inner
-            .lock()
-            .is_ok_and(|g| g.active_conns.get(peer_id).is_some_and(|v| !v.is_empty()))
+        self.with_state(|g| g.active_conns.get(peer_id).is_some_and(|v| !v.is_empty()))
+            .unwrap_or(false)
     }
 
     pub(crate) fn evict_oldest_conn(&self, peer_id: &NodeId) -> bool {
-        let evicted = self.inner.lock().ok().and_then(|mut g| {
-            let list = g.active_conns.get_mut(peer_id)?;
-            if list.is_empty() {
-                None
-            } else {
-                Some(list.remove(0).1)
-            }
-        });
+        let evicted = self
+            .with_state_mut(|g| {
+                let list = g.active_conns.get_mut(peer_id)?;
+                if list.is_empty() {
+                    None
+                } else {
+                    Some(list.remove(0).1)
+                }
+            })
+            .flatten();
         if let Some(conn) = evicted {
             conn.close(REPLACED.into(), b"replaced");
             true
@@ -147,17 +158,15 @@ impl AccessPolicy {
     }
 
     pub(crate) fn add_issuer(&self, issuer: NodeId) {
-        if let Ok(mut g) = self.inner.lock()
-            && !g.issuers.contains(&issuer)
-        {
-            g.issuers.push(issuer);
-        }
+        self.with_state_mut(|g| {
+            if !g.issuers.contains(&issuer) {
+                g.issuers.push(issuer);
+            }
+        });
     }
 
     pub(crate) fn remove_issuer(&self, issuer: &NodeId) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.issuers.retain(|id| id != issuer);
-        }
+        self.with_state_mut(|g| g.issuers.retain(|id| id != issuer));
     }
 }
 
@@ -238,7 +247,7 @@ pub(crate) struct AcceptorCtx {
     pub(crate) peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
     pub(crate) slot_freed: Arc<Notify>,
     pub(crate) cfg: NetConfig,
-    pub(crate) accept_tx: mpsc::Sender<Result<PeerSession, NetError>>,
+    pub(crate) accept_tx: mpsc::Sender<PeerSession>,
 }
 
 pub(crate) async fn accept_replacing_oldest(
@@ -259,17 +268,14 @@ pub(crate) async fn accept_replacing_oldest(
     {
         Ok(v) => v,
         Err(e) => {
-            let (code, reason) = handshake_close_code(&e);
-            conn.close(code.into(), reason);
-            let _ = ctx.accept_tx.try_send(Err(e));
+            close_on_handshake_err(&conn, &e);
+            #[cfg(feature = "tracing")]
+            tracing::debug!(%peer_id, kind = ?e.kind(), "replace-oldest handshake rejected");
             return;
         }
     };
     if !ctx.access.is_peer_allowed(&peer_id) {
         conn.close(REVOKED.into(), b"revoked");
-        let _ = ctx
-            .accept_tx
-            .try_send(Err(NetError::new(NetErrorKind::UnauthorizedPeer)));
         return;
     }
     let evicted = ctx.access.evict_oldest_conn(&peer_id);
@@ -287,9 +293,6 @@ pub(crate) async fn accept_replacing_oldest(
             peer_id,
         ) {
             if !slot.attach_or_reject(&ctx.access, &conn) {
-                let _ = ctx
-                    .accept_tx
-                    .try_send(Err(NetError::new(NetErrorKind::UnauthorizedPeer)));
                 return;
             }
             let sess = PeerSession::start_host_verified(
@@ -301,7 +304,7 @@ pub(crate) async fn accept_replacing_oldest(
                 permit,
                 slot,
             );
-            let _ = ctx.accept_tx.send(Ok(sess)).await;
+            let _ = ctx.accept_tx.send(sess).await;
             return;
         }
         if !evicted
@@ -309,9 +312,6 @@ pub(crate) async fn accept_replacing_oldest(
             || tokio::time::timeout_at(deadline, notified).await.is_err()
         {
             conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            let _ = ctx
-                .accept_tx
-                .try_send(Err(NetError::new(NetErrorKind::CapacityExceeded)));
             return;
         }
     }

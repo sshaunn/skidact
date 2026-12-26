@@ -434,3 +434,30 @@ fn execution_lease_drop_rolls_back_and_poison_propagates() {
         GateErrorKind::LockPoisoned
     );
 }
+
+#[test]
+fn execution_lease_mark_burned_and_complete_regression() {
+    let approver = NodeKeypair::generate().unwrap();
+    let peer = NodeKeypair::generate().unwrap().id();
+    let store = PendingApprovalStore::new(4);
+
+    // 1. mark_burned() flips drop action from revert-to-approved to remove-completed.
+    store.insert(mk_pending("b1", peer, 200), 100).unwrap();
+    store
+        .set_approved("b1", vec![1, 2, 3], approver.id(), 100)
+        .unwrap();
+    let mut lease_burned = store.try_begin_execute("b1", &peer, 100).unwrap();
+    lease_burned.mark_burned();
+    drop(lease_burned);
+    assert!(store.get("b1", 100).unwrap().is_none());
+
+    // 2. complete() atomically removes entry, disarms rollback, and returns owned PendingApproval.
+    store.insert(mk_pending("c1", peer, 200), 100).unwrap();
+    store
+        .set_approved("c1", vec![4, 5, 6], approver.id(), 100)
+        .unwrap();
+    let lease_complete = store.try_begin_execute("c1", &peer, 100).unwrap();
+    let owned = lease_complete.complete().unwrap();
+    assert_eq!(owned.approval_id(), "c1");
+    assert!(store.get("c1", 100).unwrap().is_none());
+}

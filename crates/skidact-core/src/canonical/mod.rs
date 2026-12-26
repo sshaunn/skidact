@@ -6,13 +6,12 @@
 //!   invalid surrogate pairs, and non-finite or unsafe numbers (`|n| > 2^53 - 1`) are rejected.
 //! - Integer-valued finite floats (including `-0.0`, `0.0`, `1.0`, `1e2`, `1e15`) normalize to
 //!   canonical integer representation (`"0"`, `"1"`, `"100"`, `"1000000000000000"`).
-//! - Non-integer finite floats serialize via Rust's deterministic shortest-roundtrip representation.
-//! - Object keys are sorted in UTF-8 / Unicode scalar byte order.
+//! - Non-integer finite floats serialize per ECMAScript `Number.prototype.toString` (RFC 8785 §3.2.2.3).
+//! - Object keys are sorted in UTF-16 code-unit order (RFC 8785 §3.2.3).
 
 mod format;
 mod parser;
 
-use core::fmt;
 use std::borrow::Cow;
 
 use crate::auth::{NodeId, encode_hex};
@@ -51,12 +50,6 @@ impl StrictJsonError {
         }
     }
 
-    /// Returns the coarse error category.
-    #[must_use]
-    pub fn kind(&self) -> StrictJsonErrorKind {
-        self.kind
-    }
-
     /// Returns the duplicate key name if `kind() == StrictJsonErrorKind::DuplicateKey`.
     #[must_use]
     pub fn duplicate_key(&self) -> Option<&str> {
@@ -66,19 +59,7 @@ impl StrictJsonError {
     }
 }
 
-impl fmt::Debug for StrictJsonError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::error_fmt::fmt_debug_error(f, "StrictJsonError", &self.kind, self.detail.as_deref())
-    }
-}
-
-impl fmt::Display for StrictJsonError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::error_fmt::fmt_kind_detail(f, &self.kind, self.detail.as_deref())
-    }
-}
-
-impl std::error::Error for StrictJsonError {}
+crate::error_fmt::impl_core_error!(StrictJsonError, StrictJsonErrorKind);
 
 pub(super) enum JsonVal<'a> {
     Null,

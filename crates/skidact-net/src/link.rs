@@ -4,13 +4,16 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use skidact_core::{SecretBytes, SharedBytes};
-use tokio::sync::{OnceCell, watch};
+use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::codec::abort_and_drain;
 use crate::datagram_rx::DatagramQueue;
 use crate::link_dial::dial_loop;
+pub use crate::link_dial::{LinkState, LinkStateWatcher};
 use crate::link_recv::RebindQueue;
 use crate::rpc::UNI_PRIORITY;
+use crate::rpc_state::ShutdownBarrier;
 use crate::uni_queue::UniQueue;
 use crate::{
     Invite, NetError, NetErrorKind, NetNode, PeerAddr, PeerSession, RpcCallError, RpcCallErrorKind,
@@ -27,70 +30,14 @@ fn close_weak_queues<Q: RebindQueue>(queues: &Mutex<Vec<Weak<Q>>>) {
     }
 }
 
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum LinkState {
-    Connecting,
-    Connected,
-    Terminal(Arc<NetError>),
-    Stopped,
-}
-
-impl LinkState {
-    #[must_use]
-    pub fn is_connecting(&self) -> bool {
-        matches!(self, Self::Connecting)
-    }
-
-    #[must_use]
-    pub fn is_connected(&self) -> bool {
-        matches!(self, Self::Connected)
-    }
-
-    #[must_use]
-    pub fn is_stopped(&self) -> bool {
-        matches!(self, Self::Stopped)
-    }
-
-    #[must_use]
-    pub fn terminal_error(&self) -> Option<&NetError> {
-        match self {
-            Self::Terminal(err) => Some(err.as_ref()),
-            _ => None,
-        }
-    }
-}
-
-/// Opaque watcher for [`LinkState`] transitions.
-#[derive(Debug, Clone)]
-pub struct LinkStateWatcher {
-    rx: watch::Receiver<LinkState>,
-}
-
-impl LinkStateWatcher {
-    /// Returns the latest observed link state.
-    #[must_use]
-    pub fn current(&self) -> LinkState {
-        self.rx.borrow().clone()
-    }
-
-    /// Waits for the next state transition and returns the new state.
-    pub async fn changed(&mut self) -> Result<LinkState, NetError> {
-        self.rx
-            .changed()
-            .await
-            .map_err(|_| NetError::new(NetErrorKind::Closed))?;
-        Ok(self.rx.borrow().clone())
-    }
-}
-
 /// Auto-reconnecting peer link with fail-closed termination on auth/expiry errors.
 pub struct PeerLink {
     pub(crate) session_rx: watch::Receiver<Option<Arc<PeerSession>>>,
     state_rx: watch::Receiver<LinkState>,
     pub(crate) shutdown_tx: watch::Sender<bool>,
-    shutdown_done: OnceCell<()>,
+    shutdown_barrier: ShutdownBarrier,
     pub(crate) rt_handle: tokio::runtime::Handle,
+    pub(crate) max_uni_queue_bytes: usize,
     task: Mutex<Option<JoinHandle<()>>>,
     pub(crate) recv_tasks: Mutex<JoinSet<()>>,
     pub(crate) uni_queues: Mutex<Vec<Weak<UniQueue>>>,
@@ -175,6 +122,7 @@ impl PeerLink {
             .cfg
             .io_timeout()
             .saturating_add(Duration::from_millis(250));
+        let max_uni_queue_bytes = node.cfg.max_uni_queue_bytes();
         let (state_tx, state_rx) = watch::channel(LinkState::Connecting);
         let (session_tx, session_rx) = watch::channel(None);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -193,8 +141,9 @@ impl PeerLink {
             session_rx,
             state_rx,
             shutdown_tx,
-            shutdown_done: OnceCell::new(),
+            shutdown_barrier: ShutdownBarrier::new(),
             rt_handle: tokio::runtime::Handle::current(),
+            max_uni_queue_bytes,
             task: Mutex::new(Some(task)),
             recv_tasks: Mutex::new(JoinSet::new()),
             uni_queues: Mutex::new(Vec::new()),
@@ -341,8 +290,8 @@ impl PeerLink {
 
     /// Deterministically shuts down the link, aborts, and drains all spawned tasks (concurrently idempotent).
     pub async fn shutdown(&self) {
-        self.shutdown_done
-            .get_or_init(|| async {
+        self.shutdown_barrier
+            .run_once(&self.rt_handle, || {
                 let _ = self.shutdown_tx.send(true);
                 self.close_queues();
                 let mut recv_tasks = self
@@ -350,11 +299,12 @@ impl PeerLink {
                     .lock()
                     .map(|mut g| std::mem::take(&mut *g))
                     .unwrap_or_default();
-                recv_tasks.abort_all();
-                while recv_tasks.join_next().await.is_some() {}
                 let task = self.task.lock().ok().and_then(|mut g| g.take());
-                if let Some(t) = task {
-                    let _ = t.await;
+                async move {
+                    abort_and_drain(&mut recv_tasks).await;
+                    if let Some(t) = task {
+                        let _ = t.await;
+                    }
                 }
             })
             .await;

@@ -67,4 +67,25 @@ fn net_api_contract_send_sync_redaction_and_errors() {
     let kp = skidact_core::auth::NodeKeypair::from_bytes(&[0x11u8; 32]);
     let paddr = PeerAddr::from_parts(kp.id(), vec![], vec![], false).unwrap();
     assert_eq!(paddr.node_id(), kp.id());
+
+    let bounded = NetConfig::default()
+        .with_max_per_peer(999)
+        .with_io_timeout(std::time::Duration::from_millis(1))
+        .with_stream_timeout(std::time::Duration::from_secs(9999))
+        .with_max_uni_queue_bytes(1);
+    assert_eq!(bounded.max_per_peer(), 64);
+    assert_eq!(bounded.io_timeout(), std::time::Duration::from_millis(100));
+    assert_eq!(
+        bounded.stream_timeout(),
+        std::time::Duration::from_secs(600)
+    );
+    assert_eq!(bounded.max_uni_queue_bytes(), 64 * 1024);
+    assert_eq!(
+        NetConfig::default()
+            .with_max_uni_queue_bytes(usize::MAX)
+            .max_uni_queue_bytes(),
+        64 * 1024 * 1024
+    );
+    let empty = NetConfig::default().with_relay_auth_token(Some(SecretString::new(String::new())));
+    assert!(!empty.has_relay_auth_token());
 }

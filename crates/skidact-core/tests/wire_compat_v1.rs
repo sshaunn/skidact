@@ -91,11 +91,8 @@ fn golden_sktk_v2_and_canonical_json_v1_and_digests() {
     assert_eq!(canonicalize_json_str("0.1").unwrap(), "0.1");
     assert_eq!(canonicalize_json_str("-0.5").unwrap(), "-0.5");
     assert_eq!(canonicalize_json_str("1.5").unwrap(), "1.5");
-    assert_eq!(canonicalize_json_str("1e-7").unwrap(), "0.0000001");
-    assert_eq!(
-        canonicalize_json_str("1e-20").unwrap(),
-        "0.00000000000000000001"
-    );
+    assert_eq!(canonicalize_json_str("1e-7").unwrap(), "1e-7");
+    assert_eq!(canonicalize_json_str("1e-20").unwrap(), "1e-20");
     assert_eq!(canonicalize_json_str("0.000001").unwrap(), "0.000001");
     assert_eq!(
         canonicalize_json_str(r#"{"z":"\/\"\b\f\n\r\t\u0001\\","a":1}"#).unwrap(),

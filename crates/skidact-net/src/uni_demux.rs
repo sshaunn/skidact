@@ -113,8 +113,9 @@ impl UniDemux {
         &self,
         bp: UniBackpressure,
         allowed: Option<HashSet<String>>,
+        max_bytes: usize,
     ) -> UniReceiver {
-        let queue = Arc::new(UniQueue::new(bp));
+        let queue = Arc::new(UniQueue::new_uni(bp, max_bytes));
         self.subscribe_queue(&queue, allowed);
         UniReceiver { queue }
     }

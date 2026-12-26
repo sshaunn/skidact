@@ -18,29 +18,42 @@ impl ApprovalClient {
         Self { link }
     }
 
-    async fn roundtrip(&self, req: &ApprovalRpcReq) -> Result<ApprovalRpcRes, String> {
-        call_json(&self.link, "skidact.approval", req).await
+    async fn roundtrip<T>(
+        &self,
+        req: &ApprovalRpcReq,
+        unexpected: &'static str,
+        extract: impl FnOnce(ApprovalRpcRes) -> Option<T>,
+    ) -> Result<T, String> {
+        match call_json(&self.link, "skidact.approval", req).await? {
+            ApprovalRpcRes::Err { message } => Err(message),
+            res => extract(res).ok_or_else(|| unexpected.to_string()),
+        }
     }
 
     pub async fn list_pending(&self) -> Result<Vec<ApprovalInspect>, String> {
-        match self.roundtrip(&ApprovalRpcReq::ListPending).await? {
-            ApprovalRpcRes::PendingList { items } => Ok(items),
-            ApprovalRpcRes::Err { message } => Err(message),
-            _ => Err("unexpected approval list response".into()),
-        }
+        self.roundtrip(
+            &ApprovalRpcReq::ListPending,
+            "unexpected approval list response",
+            |res| match res {
+                ApprovalRpcRes::PendingList { items } => Some(items),
+                _ => None,
+            },
+        )
+        .await
     }
 
     pub async fn inspect(&self, approval_id: &str) -> Result<ApprovalInspect, String> {
-        match self
-            .roundtrip(&ApprovalRpcReq::Inspect {
+        self.roundtrip(
+            &ApprovalRpcReq::Inspect {
                 approval_id: approval_id.to_string(),
-            })
-            .await?
-        {
-            ApprovalRpcRes::Inspect { item } => Ok(item),
-            ApprovalRpcRes::Err { message } => Err(message),
-            _ => Err("unexpected inspect response".into()),
-        }
+            },
+            "unexpected inspect response",
+            |res| match res {
+                ApprovalRpcRes::Inspect { item } => Some(item),
+                _ => None,
+            },
+        )
+        .await
     }
 
     pub async fn submit_decision(
@@ -48,17 +61,15 @@ impl ApprovalClient {
         approval_id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), String> {
-        match self
-            .roundtrip(&ApprovalRpcReq::SubmitDecision {
+        self.roundtrip(
+            &ApprovalRpcReq::SubmitDecision {
                 approval_id: approval_id.to_string(),
                 decision,
-            })
-            .await?
-        {
-            ApprovalRpcRes::DecisionAccepted => Ok(()),
-            ApprovalRpcRes::Err { message } => Err(message),
-            _ => Err("unexpected decision response".into()),
-        }
+            },
+            "unexpected decision response",
+            |res| matches!(res, ApprovalRpcRes::DecisionAccepted).then_some(()),
+        )
+        .await
     }
 }
 
