@@ -165,17 +165,36 @@ fn save_keypair_exclusive(dir: &Path, keypair: &NodeKeypair) -> Result<(), SaveE
     }
 }
 
+fn open_settled_keypair(path: &Path, dir_uid: u32) -> Result<Option<(File, Metadata)>, AuthError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    loop {
+        let f = match nofollow_opts().read(true).open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(AuthError::io(e)),
+        };
+        let meta = f.metadata()?;
+        if check_secure_meta(&meta, Some(dir_uid), None).is_ok() {
+            return Ok(Some((f, meta)));
+        }
+        let transient_link = meta.is_file()
+            && (meta.mode() & 0o7777) == 0o600
+            && meta.uid() == dir_uid
+            && (meta.nlink() == 2 || meta.nlink() == 0);
+        if !transient_link || std::time::Instant::now() >= deadline {
+            check_secure_meta(&meta, Some(dir_uid), None)?;
+        }
+        std::thread::yield_now();
+    }
+}
+
 fn load_keypair(dir: &Path) -> Result<Option<NodeKeypair>, AuthError> {
     let (dir_uid, dir_mode) = ensure_secure_dir_readable(dir)?;
     let path = dir.join("node.key");
-    let mut f = match nofollow_opts().read(true).open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(AuthError::io(e)),
+    let Some((mut f, meta)) = open_settled_keypair(&path, dir_uid)? else {
+        return Ok(None);
     };
-    let meta = f.metadata()?;
     let len = meta.len();
-    check_secure_meta(&meta, Some(dir_uid), None)?;
     if len == KEY_V1_LEN as u64 {
         let mut buf = Zeroizing::new([0u8; KEY_V1_LEN]);
         f.read_exact(&mut *buf)?;
