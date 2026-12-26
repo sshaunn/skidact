@@ -1,0 +1,2052 @@
+pub mod skidact_os
+pub mod skidact_os::ax
+#[non_exhaustive] pub enum skidact_os::ax::AxAction
+pub skidact_os::ax::AxAction::Cancel
+pub skidact_os::ax::AxAction::Confirm
+pub skidact_os::ax::AxAction::Custom(alloc::string::String)
+pub skidact_os::ax::AxAction::Decrement
+pub skidact_os::ax::AxAction::Increment
+pub skidact_os::ax::AxAction::Pick
+pub skidact_os::ax::AxAction::Press
+pub skidact_os::ax::AxAction::ScrollToVisible
+pub skidact_os::ax::AxAction::SetBool(bool)
+pub skidact_os::ax::AxAction::SetFloat(f64)
+pub skidact_os::ax::AxAction::SetInt(i64)
+pub skidact_os::ax::AxAction::SetPosition
+pub skidact_os::ax::AxAction::SetPosition::x: f64
+pub skidact_os::ax::AxAction::SetPosition::y: f64
+pub skidact_os::ax::AxAction::SetSize
+pub skidact_os::ax::AxAction::SetSize::height: f64
+pub skidact_os::ax::AxAction::SetSize::width: f64
+pub skidact_os::ax::AxAction::SetValue(alloc::string::String)
+pub skidact_os::ax::AxAction::ShowMenu
+impl core::clone::Clone for skidact_os::ax::AxAction
+pub fn skidact_os::ax::AxAction::clone(&self) -> Self
+impl core::cmp::PartialEq for skidact_os::ax::AxAction
+pub fn skidact_os::ax::AxAction::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::ax::AxAction
+pub fn skidact_os::ax::AxAction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxAction
+impl serde_core::ser::Serialize for skidact_os::ax::AxAction
+pub fn skidact_os::ax::AxAction::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxAction
+pub fn skidact_os::ax::AxAction::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxAction
+impl core::marker::Freeze for skidact_os::ax::AxAction
+impl core::marker::Move for skidact_os::ax::AxAction
+impl core::marker::Send for skidact_os::ax::AxAction
+impl core::marker::Sync for skidact_os::ax::AxAction
+impl core::marker::Unpin for skidact_os::ax::AxAction
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxAction
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxAction
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxAction
+#[non_exhaustive] pub enum skidact_os::ax::AxRole
+pub skidact_os::ax::AxRole::Button
+pub skidact_os::ax::AxRole::Cell
+pub skidact_os::ax::AxRole::CheckBox
+pub skidact_os::ax::AxRole::ComboBox
+pub skidact_os::ax::AxRole::Group
+pub skidact_os::ax::AxRole::Image
+pub skidact_os::ax::AxRole::Link
+pub skidact_os::ax::AxRole::List
+pub skidact_os::ax::AxRole::ListItem
+pub skidact_os::ax::AxRole::Menu
+pub skidact_os::ax::AxRole::MenuItem
+pub skidact_os::ax::AxRole::RadioButton
+pub skidact_os::ax::AxRole::ScrollArea
+pub skidact_os::ax::AxRole::Slider
+pub skidact_os::ax::AxRole::StaticText
+pub skidact_os::ax::AxRole::Tab
+pub skidact_os::ax::AxRole::TabGroup
+pub skidact_os::ax::AxRole::Table
+pub skidact_os::ax::AxRole::TextField
+pub skidact_os::ax::AxRole::Toolbar
+pub skidact_os::ax::AxRole::Unknown(alloc::string::String)
+pub skidact_os::ax::AxRole::Window
+impl skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxRole::as_canonical_str(&self) -> &str
+pub fn skidact_os::ax::AxRole::from_platform_role(&str) -> Self
+impl core::clone::Clone for skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxRole::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::ax::AxRole
+impl core::cmp::PartialEq for skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxRole::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxRole::default() -> Self
+impl core::fmt::Debug for skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxRole::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxRole
+impl serde_core::ser::Serialize for skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxRole::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxRole::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxRole
+impl core::marker::Freeze for skidact_os::ax::AxRole
+impl core::marker::Move for skidact_os::ax::AxRole
+impl core::marker::Send for skidact_os::ax::AxRole
+impl core::marker::Sync for skidact_os::ax::AxRole
+impl core::marker::Unpin for skidact_os::ax::AxRole
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxRole
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxRole
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxRole
+#[non_exhaustive] pub enum skidact_os::ax::AxValue
+pub skidact_os::ax::AxValue::Bool(bool)
+pub skidact_os::ax::AxValue::Float(f64)
+pub skidact_os::ax::AxValue::Int(i64)
+pub skidact_os::ax::AxValue::Text(alloc::string::String)
+impl core::clone::Clone for skidact_os::ax::AxValue
+pub fn skidact_os::ax::AxValue::clone(&self) -> Self
+impl core::cmp::PartialEq for skidact_os::ax::AxValue
+pub fn skidact_os::ax::AxValue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::ax::AxValue
+pub fn skidact_os::ax::AxValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxValue
+impl serde_core::ser::Serialize for skidact_os::ax::AxValue
+pub fn skidact_os::ax::AxValue::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxValue
+pub fn skidact_os::ax::AxValue::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxValue
+impl core::marker::Freeze for skidact_os::ax::AxValue
+impl core::marker::Move for skidact_os::ax::AxValue
+impl core::marker::Send for skidact_os::ax::AxValue
+impl core::marker::Sync for skidact_os::ax::AxValue
+impl core::marker::Unpin for skidact_os::ax::AxValue
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxValue
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxValue
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxValue
+pub struct skidact_os::ax::AxBounds
+impl skidact_os::ax::AxBounds
+pub fn skidact_os::ax::AxBounds::clamp(self) -> Self
+pub fn skidact_os::ax::AxBounds::clamp_with_config(self, skidact_os::ax::AxConfig) -> Self
+pub const fn skidact_os::ax::AxBounds::max_depth(&self) -> usize
+pub const fn skidact_os::ax::AxBounds::max_nodes(&self) -> usize
+pub const fn skidact_os::ax::AxBounds::max_text_bytes(&self) -> usize
+pub const fn skidact_os::ax::AxBounds::new(usize, usize, usize) -> Self
+pub const fn skidact_os::ax::AxBounds::with_max_depth(self, usize) -> Self
+pub const fn skidact_os::ax::AxBounds::with_max_nodes(self, usize) -> Self
+pub const fn skidact_os::ax::AxBounds::with_max_text_bytes(self, usize) -> Self
+impl core::clone::Clone for skidact_os::ax::AxBounds
+pub fn skidact_os::ax::AxBounds::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::ax::AxBounds
+impl core::cmp::PartialEq for skidact_os::ax::AxBounds
+pub fn skidact_os::ax::AxBounds::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::ax::AxBounds
+pub fn skidact_os::ax::AxBounds::default() -> Self
+impl core::fmt::Debug for skidact_os::ax::AxBounds
+pub fn skidact_os::ax::AxBounds::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::ax::AxBounds
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxBounds
+impl serde_core::ser::Serialize for skidact_os::ax::AxBounds
+pub fn skidact_os::ax::AxBounds::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxBounds
+pub fn skidact_os::ax::AxBounds::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxBounds
+impl core::marker::Freeze for skidact_os::ax::AxBounds
+impl core::marker::Move for skidact_os::ax::AxBounds
+impl core::marker::Send for skidact_os::ax::AxBounds
+impl core::marker::Sync for skidact_os::ax::AxBounds
+impl core::marker::Unpin for skidact_os::ax::AxBounds
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxBounds
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxBounds
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxBounds
+pub struct skidact_os::ax::AxConfig
+impl skidact_os::ax::AxConfig
+pub fn skidact_os::ax::AxConfig::clamp(self) -> Self
+pub const fn skidact_os::ax::AxConfig::max_handles(&self) -> usize
+pub const fn skidact_os::ax::AxConfig::max_handles_per_window(&self) -> usize
+pub const fn skidact_os::ax::AxConfig::new(usize, usize) -> Self
+pub const fn skidact_os::ax::AxConfig::with_max_handles(self, usize) -> Self
+pub const fn skidact_os::ax::AxConfig::with_max_handles_per_window(self, usize) -> Self
+impl core::clone::Clone for skidact_os::ax::AxConfig
+pub fn skidact_os::ax::AxConfig::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::ax::AxConfig
+impl core::cmp::PartialEq for skidact_os::ax::AxConfig
+pub fn skidact_os::ax::AxConfig::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::ax::AxConfig
+pub fn skidact_os::ax::AxConfig::default() -> Self
+impl core::fmt::Debug for skidact_os::ax::AxConfig
+pub fn skidact_os::ax::AxConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::ax::AxConfig
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxConfig
+impl serde_core::ser::Serialize for skidact_os::ax::AxConfig
+pub fn skidact_os::ax::AxConfig::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxConfig
+pub fn skidact_os::ax::AxConfig::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxConfig
+impl core::marker::Freeze for skidact_os::ax::AxConfig
+impl core::marker::Move for skidact_os::ax::AxConfig
+impl core::marker::Send for skidact_os::ax::AxConfig
+impl core::marker::Sync for skidact_os::ax::AxConfig
+impl core::marker::Unpin for skidact_os::ax::AxConfig
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxConfig
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxConfig
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxConfig
+pub struct skidact_os::ax::AxFilter
+impl skidact_os::ax::AxFilter
+pub const fn skidact_os::ax::AxFilter::interactive_only(&self) -> bool
+pub fn skidact_os::ax::AxFilter::new() -> Self
+pub fn skidact_os::ax::AxFilter::roles(&self) -> &[skidact_os::ax::AxRole]
+pub const fn skidact_os::ax::AxFilter::with_interactive_only(self, bool) -> Self
+pub fn skidact_os::ax::AxFilter::with_role(self, skidact_os::ax::AxRole) -> Self
+pub fn skidact_os::ax::AxFilter::with_roles(self, impl core::iter::traits::collect::IntoIterator<Item = skidact_os::ax::AxRole>) -> Self
+impl core::clone::Clone for skidact_os::ax::AxFilter
+pub fn skidact_os::ax::AxFilter::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::ax::AxFilter
+impl core::cmp::PartialEq for skidact_os::ax::AxFilter
+pub fn skidact_os::ax::AxFilter::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::ax::AxFilter
+pub fn skidact_os::ax::AxFilter::default() -> Self
+impl core::fmt::Debug for skidact_os::ax::AxFilter
+pub fn skidact_os::ax::AxFilter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxFilter
+impl serde_core::ser::Serialize for skidact_os::ax::AxFilter
+pub fn skidact_os::ax::AxFilter::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxFilter
+pub fn skidact_os::ax::AxFilter::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxFilter
+impl core::marker::Freeze for skidact_os::ax::AxFilter
+impl core::marker::Move for skidact_os::ax::AxFilter
+impl core::marker::Send for skidact_os::ax::AxFilter
+impl core::marker::Sync for skidact_os::ax::AxFilter
+impl core::marker::Unpin for skidact_os::ax::AxFilter
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxFilter
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxFilter
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxFilter
+pub struct skidact_os::ax::AxNode
+impl skidact_os::ax::AxNode
+pub fn skidact_os::ax::AxNode::actions(&self) -> &[alloc::string::String]
+pub const fn skidact_os::ax::AxNode::bounds(&self) -> core::option::Option<skidact_os::ax::WindowBounds>
+pub fn skidact_os::ax::AxNode::canonical_role(&self) -> skidact_os::ax::AxRole
+pub fn skidact_os::ax::AxNode::children(&self) -> &[skidact_os::ax::AxNode]
+pub const fn skidact_os::ax::AxNode::enabled(&self) -> core::option::Option<bool>
+pub const fn skidact_os::ax::AxNode::focused(&self) -> core::option::Option<bool>
+pub const fn skidact_os::ax::AxNode::handle(&self) -> &skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::AxNode::help(&self) -> core::option::Option<&str>
+pub fn skidact_os::ax::AxNode::identifier(&self) -> core::option::Option<&str>
+pub fn skidact_os::ax::AxNode::new(skidact_os::ax::ElementHandle, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::placeholder(&self) -> core::option::Option<&str>
+pub fn skidact_os::ax::AxNode::role(&self) -> &str
+pub const fn skidact_os::ax::AxNode::selected(&self) -> core::option::Option<bool>
+pub fn skidact_os::ax::AxNode::subrole(&self) -> core::option::Option<&str>
+pub fn skidact_os::ax::AxNode::title(&self) -> core::option::Option<&str>
+pub const fn skidact_os::ax::AxNode::typed_value(&self) -> core::option::Option<&skidact_os::ax::AxValue>
+pub fn skidact_os::ax::AxNode::url(&self) -> core::option::Option<&str>
+pub fn skidact_os::ax::AxNode::value(&self) -> core::option::Option<&str>
+pub fn skidact_os::ax::AxNode::with_actions(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub const fn skidact_os::ax::AxNode::with_bounds(self, core::option::Option<skidact_os::ax::WindowBounds>) -> Self
+pub fn skidact_os::ax::AxNode::with_children(self, alloc::vec::Vec<skidact_os::ax::AxNode>) -> Self
+pub const fn skidact_os::ax::AxNode::with_enabled(self, core::option::Option<bool>) -> Self
+pub const fn skidact_os::ax::AxNode::with_focused(self, core::option::Option<bool>) -> Self
+pub fn skidact_os::ax::AxNode::with_help(self, core::option::Option<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::with_identifier(self, core::option::Option<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::with_placeholder(self, core::option::Option<alloc::string::String>) -> Self
+pub const fn skidact_os::ax::AxNode::with_selected(self, core::option::Option<bool>) -> Self
+pub fn skidact_os::ax::AxNode::with_subrole(self, core::option::Option<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::with_title(self, core::option::Option<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::with_typed_value(self, core::option::Option<skidact_os::ax::AxValue>) -> Self
+pub fn skidact_os::ax::AxNode::with_url(self, core::option::Option<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::with_value(self, core::option::Option<alloc::string::String>) -> Self
+impl core::clone::Clone for skidact_os::ax::AxNode
+pub fn skidact_os::ax::AxNode::clone(&self) -> Self
+impl core::cmp::PartialEq for skidact_os::ax::AxNode
+pub fn skidact_os::ax::AxNode::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::ax::AxNode
+pub fn skidact_os::ax::AxNode::default() -> Self
+impl core::fmt::Debug for skidact_os::ax::AxNode
+pub fn skidact_os::ax::AxNode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxNode
+impl serde_core::ser::Serialize for skidact_os::ax::AxNode
+pub fn skidact_os::ax::AxNode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxNode
+pub fn skidact_os::ax::AxNode::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxNode
+impl core::marker::Freeze for skidact_os::ax::AxNode
+impl core::marker::Move for skidact_os::ax::AxNode
+impl core::marker::Send for skidact_os::ax::AxNode
+impl core::marker::Sync for skidact_os::ax::AxNode
+impl core::marker::Unpin for skidact_os::ax::AxNode
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxNode
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxNode
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxNode
+pub struct skidact_os::ax::AxSnapshot
+impl skidact_os::ax::AxSnapshot
+pub const fn skidact_os::ax::AxSnapshot::epoch(&self) -> u64
+pub fn skidact_os::ax::AxSnapshot::into_root(self) -> skidact_os::ax::AxNode
+pub const fn skidact_os::ax::AxSnapshot::new(skidact_os::WindowId, u64, bool, skidact_os::ax::AxNode) -> Self
+pub const fn skidact_os::ax::AxSnapshot::root(&self) -> &skidact_os::ax::AxNode
+pub const fn skidact_os::ax::AxSnapshot::truncated(&self) -> bool
+pub const fn skidact_os::ax::AxSnapshot::window(&self) -> skidact_os::WindowId
+impl core::clone::Clone for skidact_os::ax::AxSnapshot
+pub fn skidact_os::ax::AxSnapshot::clone(&self) -> Self
+impl core::cmp::PartialEq for skidact_os::ax::AxSnapshot
+pub fn skidact_os::ax::AxSnapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::ax::AxSnapshot
+pub fn skidact_os::ax::AxSnapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxSnapshot
+impl serde_core::ser::Serialize for skidact_os::ax::AxSnapshot
+pub fn skidact_os::ax::AxSnapshot::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxSnapshot
+pub fn skidact_os::ax::AxSnapshot::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxSnapshot
+impl core::marker::Freeze for skidact_os::ax::AxSnapshot
+impl core::marker::Move for skidact_os::ax::AxSnapshot
+impl core::marker::Send for skidact_os::ax::AxSnapshot
+impl core::marker::Sync for skidact_os::ax::AxSnapshot
+impl core::marker::Unpin for skidact_os::ax::AxSnapshot
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxSnapshot
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxSnapshot
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxSnapshot
+pub struct skidact_os::ax::ElementHandle(_)
+impl skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::as_str(&self) -> &str
+pub fn skidact_os::ax::ElementHandle::new(impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::ax::ElementHandle
+impl core::cmp::Ord for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::AsRef<str> for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::as_ref(&self) -> &str
+impl core::convert::From<&str> for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::from(alloc::string::String) -> Self
+impl core::default::Default for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::default() -> Self
+impl core::fmt::Debug for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for skidact_os::ax::ElementHandle
+impl serde_core::ser::Serialize for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::ElementHandle
+pub fn skidact_os::ax::ElementHandle::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::ElementHandle
+impl core::marker::Freeze for skidact_os::ax::ElementHandle
+impl core::marker::Move for skidact_os::ax::ElementHandle
+impl core::marker::Send for skidact_os::ax::ElementHandle
+impl core::marker::Sync for skidact_os::ax::ElementHandle
+impl core::marker::Unpin for skidact_os::ax::ElementHandle
+impl core::marker::UnsafeUnpin for skidact_os::ax::ElementHandle
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::ElementHandle
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::ElementHandle
+pub struct skidact_os::ax::NativeAx
+impl skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::new() -> core::result::Result<Self, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::shutdown(&self)
+pub fn skidact_os::ax::NativeAx::with_config(skidact_os::ax::AxConfig) -> core::result::Result<Self, skidact_os::error::OsError>
+impl core::fmt::Debug for skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::drop(&mut self)
+impl skidact_os::ax::BackgroundAx for skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::is_trusted(&self) -> bool
+pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::ax::NativeAx
+impl !core::marker::Freeze for skidact_os::ax::NativeAx
+impl core::marker::Move for skidact_os::ax::NativeAx
+impl core::marker::Send for skidact_os::ax::NativeAx
+impl core::marker::Sync for skidact_os::ax::NativeAx
+impl core::marker::Unpin for skidact_os::ax::NativeAx
+impl core::marker::UnsafeUnpin for skidact_os::ax::NativeAx
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::NativeAx
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::NativeAx
+pub struct skidact_os::ax::WindowId
+impl skidact_os::WindowId
+pub const fn skidact_os::WindowId::new(i32, u64) -> Self
+pub const fn skidact_os::WindowId::os_window_id(&self) -> u64
+pub const fn skidact_os::WindowId::pid(&self) -> i32
+impl core::clone::Clone for skidact_os::WindowId
+pub fn skidact_os::WindowId::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::WindowId
+impl core::cmp::PartialEq for skidact_os::WindowId
+pub fn skidact_os::WindowId::eq(&self, &Self) -> bool
+impl core::convert::From<skidact_os::WindowId> for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::from(skidact_os::WindowId) -> Self
+impl core::fmt::Debug for skidact_os::WindowId
+pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::WindowId
+pub fn skidact_os::WindowId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::WindowId
+impl core::marker::StructuralPartialEq for skidact_os::WindowId
+impl serde_core::ser::Serialize for skidact_os::WindowId
+pub fn skidact_os::WindowId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::WindowId
+pub fn skidact_os::WindowId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::WindowId
+impl core::marker::Freeze for skidact_os::WindowId
+impl core::marker::Move for skidact_os::WindowId
+impl core::marker::Send for skidact_os::WindowId
+impl core::marker::Sync for skidact_os::WindowId
+impl core::marker::Unpin for skidact_os::WindowId
+impl core::marker::UnsafeUnpin for skidact_os::WindowId
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::WindowId
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::WindowId
+pub struct skidact_os::ax::WindowInfo
+impl skidact_os::ax::WindowInfo
+pub fn skidact_os::ax::WindowInfo::app_name(&self) -> &str
+pub const fn skidact_os::ax::WindowInfo::bounds(&self) -> skidact_os::ax::WindowBounds
+pub const fn skidact_os::ax::WindowInfo::id(&self) -> skidact_os::WindowId
+pub fn skidact_os::ax::WindowInfo::new(skidact_os::WindowId, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, skidact_os::ax::WindowBounds) -> Self
+pub fn skidact_os::ax::WindowInfo::title(&self) -> &str
+impl core::clone::Clone for skidact_os::ax::WindowInfo
+pub fn skidact_os::ax::WindowInfo::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::ax::WindowInfo
+impl core::cmp::PartialEq for skidact_os::ax::WindowInfo
+pub fn skidact_os::ax::WindowInfo::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::ax::WindowInfo
+pub fn skidact_os::ax::WindowInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::ax::WindowInfo
+impl serde_core::ser::Serialize for skidact_os::ax::WindowInfo
+pub fn skidact_os::ax::WindowInfo::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::WindowInfo
+pub fn skidact_os::ax::WindowInfo::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::WindowInfo
+impl core::marker::Freeze for skidact_os::ax::WindowInfo
+impl core::marker::Move for skidact_os::ax::WindowInfo
+impl core::marker::Send for skidact_os::ax::WindowInfo
+impl core::marker::Sync for skidact_os::ax::WindowInfo
+impl core::marker::Unpin for skidact_os::ax::WindowInfo
+impl core::marker::UnsafeUnpin for skidact_os::ax::WindowInfo
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::WindowInfo
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::WindowInfo
+pub const skidact_os::ax::MAX_HANDLES: usize
+pub const skidact_os::ax::MAX_HANDLES_PER_WINDOW: usize
+pub trait skidact_os::ax::BackgroundAx: core::marker::Send + core::marker::Sync
+pub fn skidact_os::ax::BackgroundAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::is_trusted(&self) -> bool
+pub fn skidact_os::ax::BackgroundAx::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+impl skidact_os::ax::BackgroundAx for skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::is_trusted(&self) -> bool
+pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+impl skidact_os::ax::BackgroundAx for skidact_os::mock::MockOs
+pub fn skidact_os::mock::MockOs::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::is_trusted(&self) -> bool
+pub fn skidact_os::mock::MockOs::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+impl<T: skidact_os::ax::BackgroundAx + ?core::marker::Sized> skidact_os::ax::BackgroundAx for &T
+pub fn &T::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn &T::is_trusted(&self) -> bool
+pub fn &T::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn &T::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn &T::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn &T::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn &T::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+impl<T: skidact_os::ax::BackgroundAx + ?core::marker::Sized> skidact_os::ax::BackgroundAx for alloc::boxed::Box<T>
+pub fn alloc::boxed::Box<T>::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::is_trusted(&self) -> bool
+pub fn alloc::boxed::Box<T>::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+impl<T: skidact_os::ax::BackgroundAx + ?core::marker::Sized> skidact_os::ax::BackgroundAx for alloc::rcs::arc::Arc<T>
+pub fn alloc::rcs::arc::Arc<T>::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::is_trusted(&self) -> bool
+pub fn alloc::rcs::arc::Arc<T>::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::sanitize_text(&str, &str, usize) -> alloc::string::String
+pub type skidact_os::ax::WindowBounds = skidact_os::Rect
+pub mod skidact_os::capture
+#[non_exhaustive] pub enum skidact_os::capture::CaptureTarget
+pub skidact_os::capture::CaptureTarget::Display(skidact_os::capture::DisplayId)
+pub skidact_os::capture::CaptureTarget::Window(skidact_os::WindowId)
+impl core::clone::Clone for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::capture::CaptureTarget
+impl core::cmp::PartialEq for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::eq(&self, &Self) -> bool
+impl core::convert::From<skidact_os::WindowId> for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::from(skidact_os::WindowId) -> Self
+impl core::fmt::Debug for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::capture::CaptureTarget
+impl core::marker::StructuralPartialEq for skidact_os::capture::CaptureTarget
+impl serde_core::ser::Serialize for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::capture::CaptureTarget
+impl core::marker::Freeze for skidact_os::capture::CaptureTarget
+impl core::marker::Move for skidact_os::capture::CaptureTarget
+impl core::marker::Send for skidact_os::capture::CaptureTarget
+impl core::marker::Sync for skidact_os::capture::CaptureTarget
+impl core::marker::Unpin for skidact_os::capture::CaptureTarget
+impl core::marker::UnsafeUnpin for skidact_os::capture::CaptureTarget
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::CaptureTarget
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::CaptureTarget
+#[non_exhaustive] pub enum skidact_os::capture::ColorSpace
+pub skidact_os::capture::ColorSpace::DisplayP3
+pub skidact_os::capture::ColorSpace::Srgb
+pub skidact_os::capture::ColorSpace::Unknown
+impl core::clone::Clone for skidact_os::capture::ColorSpace
+pub fn skidact_os::capture::ColorSpace::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::capture::ColorSpace
+impl core::cmp::PartialEq for skidact_os::capture::ColorSpace
+pub fn skidact_os::capture::ColorSpace::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::capture::ColorSpace
+pub fn skidact_os::capture::ColorSpace::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::capture::ColorSpace
+impl core::marker::StructuralPartialEq for skidact_os::capture::ColorSpace
+impl serde_core::ser::Serialize for skidact_os::capture::ColorSpace
+pub fn skidact_os::capture::ColorSpace::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::capture::ColorSpace
+pub fn skidact_os::capture::ColorSpace::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::capture::ColorSpace
+impl core::marker::Freeze for skidact_os::capture::ColorSpace
+impl core::marker::Move for skidact_os::capture::ColorSpace
+impl core::marker::Send for skidact_os::capture::ColorSpace
+impl core::marker::Sync for skidact_os::capture::ColorSpace
+impl core::marker::Unpin for skidact_os::capture::ColorSpace
+impl core::marker::UnsafeUnpin for skidact_os::capture::ColorSpace
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::ColorSpace
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::ColorSpace
+#[non_exhaustive] pub enum skidact_os::capture::PixelFormat
+pub skidact_os::capture::PixelFormat::Bgra8
+pub skidact_os::capture::PixelFormat::Rgba8
+impl core::clone::Clone for skidact_os::capture::PixelFormat
+pub fn skidact_os::capture::PixelFormat::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::capture::PixelFormat
+impl core::cmp::PartialEq for skidact_os::capture::PixelFormat
+pub fn skidact_os::capture::PixelFormat::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::capture::PixelFormat
+pub fn skidact_os::capture::PixelFormat::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::capture::PixelFormat
+impl core::marker::StructuralPartialEq for skidact_os::capture::PixelFormat
+impl serde_core::ser::Serialize for skidact_os::capture::PixelFormat
+pub fn skidact_os::capture::PixelFormat::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::capture::PixelFormat
+pub fn skidact_os::capture::PixelFormat::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::capture::PixelFormat
+impl core::marker::Freeze for skidact_os::capture::PixelFormat
+impl core::marker::Move for skidact_os::capture::PixelFormat
+impl core::marker::Send for skidact_os::capture::PixelFormat
+impl core::marker::Sync for skidact_os::capture::PixelFormat
+impl core::marker::Unpin for skidact_os::capture::PixelFormat
+impl core::marker::UnsafeUnpin for skidact_os::capture::PixelFormat
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::PixelFormat
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::PixelFormat
+pub struct skidact_os::capture::CaptureOptions
+impl skidact_os::capture::CaptureOptions
+pub fn skidact_os::capture::CaptureOptions::clamp(self) -> Self
+pub const fn skidact_os::capture::CaptureOptions::color_space(&self) -> skidact_os::capture::ColorSpace
+pub const fn skidact_os::capture::CaptureOptions::include_cursor(&self) -> bool
+pub const fn skidact_os::capture::CaptureOptions::max_bytes(&self) -> usize
+pub const fn skidact_os::capture::CaptureOptions::max_height(&self) -> u32
+pub const fn skidact_os::capture::CaptureOptions::max_width(&self) -> u32
+pub const fn skidact_os::capture::CaptureOptions::pixel_format(&self) -> skidact_os::capture::PixelFormat
+pub const fn skidact_os::capture::CaptureOptions::source_rect(&self) -> core::option::Option<skidact_os::capture::DisplayBounds>
+pub const fn skidact_os::capture::CaptureOptions::timeout_ms(&self) -> u64
+pub const fn skidact_os::capture::CaptureOptions::with_color_space(self, skidact_os::capture::ColorSpace) -> Self
+pub const fn skidact_os::capture::CaptureOptions::with_include_cursor(self, bool) -> Self
+pub const fn skidact_os::capture::CaptureOptions::with_max_bytes(self, usize) -> Self
+pub const fn skidact_os::capture::CaptureOptions::with_max_height(self, u32) -> Self
+pub const fn skidact_os::capture::CaptureOptions::with_max_width(self, u32) -> Self
+pub const fn skidact_os::capture::CaptureOptions::with_pixel_format(self, skidact_os::capture::PixelFormat) -> Self
+pub const fn skidact_os::capture::CaptureOptions::with_source_rect(self, core::option::Option<skidact_os::capture::DisplayBounds>) -> Self
+pub const fn skidact_os::capture::CaptureOptions::with_timeout_ms(self, u64) -> Self
+impl core::clone::Clone for skidact_os::capture::CaptureOptions
+pub fn skidact_os::capture::CaptureOptions::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::capture::CaptureOptions
+impl core::cmp::PartialEq for skidact_os::capture::CaptureOptions
+pub fn skidact_os::capture::CaptureOptions::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::capture::CaptureOptions
+pub fn skidact_os::capture::CaptureOptions::default() -> Self
+impl core::fmt::Debug for skidact_os::capture::CaptureOptions
+pub fn skidact_os::capture::CaptureOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::capture::CaptureOptions
+impl core::marker::StructuralPartialEq for skidact_os::capture::CaptureOptions
+impl serde_core::ser::Serialize for skidact_os::capture::CaptureOptions
+pub fn skidact_os::capture::CaptureOptions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::capture::CaptureOptions
+pub fn skidact_os::capture::CaptureOptions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::capture::CaptureOptions
+impl core::marker::Freeze for skidact_os::capture::CaptureOptions
+impl core::marker::Move for skidact_os::capture::CaptureOptions
+impl core::marker::Send for skidact_os::capture::CaptureOptions
+impl core::marker::Sync for skidact_os::capture::CaptureOptions
+impl core::marker::Unpin for skidact_os::capture::CaptureOptions
+impl core::marker::UnsafeUnpin for skidact_os::capture::CaptureOptions
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::CaptureOptions
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::CaptureOptions
+pub struct skidact_os::capture::DisplayId(_)
+impl skidact_os::capture::DisplayId
+pub const fn skidact_os::capture::DisplayId::as_raw(&self) -> u64
+pub const fn skidact_os::capture::DisplayId::from_raw(u64) -> Self
+impl core::clone::Clone for skidact_os::capture::DisplayId
+pub fn skidact_os::capture::DisplayId::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::capture::DisplayId
+impl core::cmp::PartialEq for skidact_os::capture::DisplayId
+pub fn skidact_os::capture::DisplayId::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::capture::DisplayId
+pub fn skidact_os::capture::DisplayId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::capture::DisplayId
+pub fn skidact_os::capture::DisplayId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::capture::DisplayId
+pub fn skidact_os::capture::DisplayId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::capture::DisplayId
+impl core::marker::StructuralPartialEq for skidact_os::capture::DisplayId
+impl serde_core::ser::Serialize for skidact_os::capture::DisplayId
+pub fn skidact_os::capture::DisplayId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::capture::DisplayId
+pub fn skidact_os::capture::DisplayId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::capture::DisplayId
+impl core::marker::Freeze for skidact_os::capture::DisplayId
+impl core::marker::Move for skidact_os::capture::DisplayId
+impl core::marker::Send for skidact_os::capture::DisplayId
+impl core::marker::Sync for skidact_os::capture::DisplayId
+impl core::marker::Unpin for skidact_os::capture::DisplayId
+impl core::marker::UnsafeUnpin for skidact_os::capture::DisplayId
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::DisplayId
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::DisplayId
+pub struct skidact_os::capture::DisplayInfo
+impl skidact_os::capture::DisplayInfo
+pub const fn skidact_os::capture::DisplayInfo::bounds_points(&self) -> skidact_os::capture::DisplayBounds
+pub const fn skidact_os::capture::DisplayInfo::height_px(&self) -> u32
+pub const fn skidact_os::capture::DisplayInfo::id(&self) -> skidact_os::capture::DisplayId
+pub const fn skidact_os::capture::DisplayInfo::is_primary(&self) -> bool
+pub const fn skidact_os::capture::DisplayInfo::new(skidact_os::capture::DisplayId, skidact_os::capture::DisplayBounds, u32, u32, u32, core::option::Option<u32>, bool) -> Self
+pub const fn skidact_os::capture::DisplayInfo::refresh_hz(&self) -> core::option::Option<u32>
+pub fn skidact_os::capture::DisplayInfo::scale_factor(&self) -> f64
+pub const fn skidact_os::capture::DisplayInfo::scale_factor_milli(&self) -> u32
+pub const fn skidact_os::capture::DisplayInfo::width_px(&self) -> u32
+impl core::clone::Clone for skidact_os::capture::DisplayInfo
+pub fn skidact_os::capture::DisplayInfo::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::capture::DisplayInfo
+impl core::cmp::PartialEq for skidact_os::capture::DisplayInfo
+pub fn skidact_os::capture::DisplayInfo::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::capture::DisplayInfo
+pub fn skidact_os::capture::DisplayInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::capture::DisplayInfo
+impl serde_core::ser::Serialize for skidact_os::capture::DisplayInfo
+pub fn skidact_os::capture::DisplayInfo::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::capture::DisplayInfo
+pub fn skidact_os::capture::DisplayInfo::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::capture::DisplayInfo
+impl core::marker::Freeze for skidact_os::capture::DisplayInfo
+impl core::marker::Move for skidact_os::capture::DisplayInfo
+impl core::marker::Send for skidact_os::capture::DisplayInfo
+impl core::marker::Sync for skidact_os::capture::DisplayInfo
+impl core::marker::Unpin for skidact_os::capture::DisplayInfo
+impl core::marker::UnsafeUnpin for skidact_os::capture::DisplayInfo
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::DisplayInfo
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::DisplayInfo
+pub struct skidact_os::capture::NativeScreenCapture
+impl skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::new() -> Self
+impl core::clone::Clone for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::clone(&self) -> Self
+impl core::default::Default for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::default() -> Self
+impl core::fmt::Debug for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::capture::ScreenCapture for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn skidact_os::capture::NativeScreenCapture::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn skidact_os::capture::NativeScreenCapture::is_permitted(&self) -> bool
+pub fn skidact_os::capture::NativeScreenCapture::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::capture::NativeScreenCapture
+impl core::marker::Freeze for skidact_os::capture::NativeScreenCapture
+impl core::marker::Move for skidact_os::capture::NativeScreenCapture
+impl core::marker::Send for skidact_os::capture::NativeScreenCapture
+impl core::marker::Sync for skidact_os::capture::NativeScreenCapture
+impl core::marker::Unpin for skidact_os::capture::NativeScreenCapture
+impl core::marker::UnsafeUnpin for skidact_os::capture::NativeScreenCapture
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::NativeScreenCapture
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::NativeScreenCapture
+pub struct skidact_os::capture::RawFrame
+impl skidact_os::capture::RawFrame
+pub const fn skidact_os::capture::RawFrame::bytes_per_row(&self) -> u32
+pub const fn skidact_os::capture::RawFrame::color_space(&self) -> skidact_os::capture::ColorSpace
+pub const fn skidact_os::capture::RawFrame::content_rect_points(&self) -> core::option::Option<skidact_os::capture::DisplayBounds>
+pub const fn skidact_os::capture::RawFrame::data(&self) -> &skidact_core::bytes::SharedBytes
+pub const fn skidact_os::capture::RawFrame::height(&self) -> u32
+pub fn skidact_os::capture::RawFrame::into_data(self) -> skidact_core::bytes::SharedBytes
+pub const fn skidact_os::capture::RawFrame::new(u32, u32, u32, skidact_os::capture::PixelFormat, skidact_os::capture::ColorSpace, skidact_core::bytes::SharedBytes) -> Self
+pub const fn skidact_os::capture::RawFrame::pixel_format(&self) -> skidact_os::capture::PixelFormat
+pub fn skidact_os::capture::RawFrame::scale_factor(&self) -> f64
+pub const fn skidact_os::capture::RawFrame::scale_factor_milli(&self) -> u32
+pub const fn skidact_os::capture::RawFrame::width(&self) -> u32
+pub const fn skidact_os::capture::RawFrame::with_content_rect_points(self, core::option::Option<skidact_os::capture::DisplayBounds>) -> Self
+pub const fn skidact_os::capture::RawFrame::with_scale_factor_milli(self, u32) -> Self
+impl core::clone::Clone for skidact_os::capture::RawFrame
+pub fn skidact_os::capture::RawFrame::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::capture::RawFrame
+impl core::cmp::PartialEq for skidact_os::capture::RawFrame
+pub fn skidact_os::capture::RawFrame::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::capture::RawFrame
+pub fn skidact_os::capture::RawFrame::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::capture::RawFrame
+impl serde_core::ser::Serialize for skidact_os::capture::RawFrame
+pub fn skidact_os::capture::RawFrame::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::capture::RawFrame
+pub fn skidact_os::capture::RawFrame::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::capture::RawFrame
+impl core::marker::Freeze for skidact_os::capture::RawFrame
+impl core::marker::Move for skidact_os::capture::RawFrame
+impl core::marker::Send for skidact_os::capture::RawFrame
+impl core::marker::Sync for skidact_os::capture::RawFrame
+impl core::marker::Unpin for skidact_os::capture::RawFrame
+impl core::marker::UnsafeUnpin for skidact_os::capture::RawFrame
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::RawFrame
+impl !core::panic::unwind_safe::UnwindSafe for skidact_os::capture::RawFrame
+pub struct skidact_os::capture::WindowId
+impl skidact_os::WindowId
+pub const fn skidact_os::WindowId::new(i32, u64) -> Self
+pub const fn skidact_os::WindowId::os_window_id(&self) -> u64
+pub const fn skidact_os::WindowId::pid(&self) -> i32
+impl core::clone::Clone for skidact_os::WindowId
+pub fn skidact_os::WindowId::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::WindowId
+impl core::cmp::PartialEq for skidact_os::WindowId
+pub fn skidact_os::WindowId::eq(&self, &Self) -> bool
+impl core::convert::From<skidact_os::WindowId> for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::from(skidact_os::WindowId) -> Self
+impl core::fmt::Debug for skidact_os::WindowId
+pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::WindowId
+pub fn skidact_os::WindowId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::WindowId
+impl core::marker::StructuralPartialEq for skidact_os::WindowId
+impl serde_core::ser::Serialize for skidact_os::WindowId
+pub fn skidact_os::WindowId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::WindowId
+pub fn skidact_os::WindowId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::WindowId
+impl core::marker::Freeze for skidact_os::WindowId
+impl core::marker::Move for skidact_os::WindowId
+impl core::marker::Send for skidact_os::WindowId
+impl core::marker::Sync for skidact_os::WindowId
+impl core::marker::Unpin for skidact_os::WindowId
+impl core::marker::UnsafeUnpin for skidact_os::WindowId
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::WindowId
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::WindowId
+pub const skidact_os::capture::DEFAULT_CAPTURE_TIMEOUT_MS: u64
+pub const skidact_os::capture::DEFAULT_MAX_CAPTURE_BYTES: usize
+pub const skidact_os::capture::DEFAULT_MAX_CAPTURE_HEIGHT: u32
+pub const skidact_os::capture::DEFAULT_MAX_CAPTURE_WIDTH: u32
+pub trait skidact_os::capture::ScreenCapture: core::marker::Send + core::marker::Sync
+pub fn skidact_os::capture::ScreenCapture::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn skidact_os::capture::ScreenCapture::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn skidact_os::capture::ScreenCapture::is_permitted(&self) -> bool
+pub fn skidact_os::capture::ScreenCapture::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+impl skidact_os::capture::ScreenCapture for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn skidact_os::capture::NativeScreenCapture::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn skidact_os::capture::NativeScreenCapture::is_permitted(&self) -> bool
+pub fn skidact_os::capture::NativeScreenCapture::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+impl skidact_os::capture::ScreenCapture for skidact_os::mock::MockCapture
+pub fn skidact_os::mock::MockCapture::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockCapture::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockCapture::is_permitted(&self) -> bool
+pub fn skidact_os::mock::MockCapture::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+impl<T: skidact_os::capture::ScreenCapture + ?core::marker::Sized> skidact_os::capture::ScreenCapture for &T
+pub fn &T::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn &T::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn &T::is_permitted(&self) -> bool
+pub fn &T::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+impl<T: skidact_os::capture::ScreenCapture + ?core::marker::Sized> skidact_os::capture::ScreenCapture for alloc::boxed::Box<T>
+pub fn alloc::boxed::Box<T>::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::is_permitted(&self) -> bool
+pub fn alloc::boxed::Box<T>::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+impl<T: skidact_os::capture::ScreenCapture + ?core::marker::Sized> skidact_os::capture::ScreenCapture for alloc::rcs::arc::Arc<T>
+pub fn alloc::rcs::arc::Arc<T>::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::is_permitted(&self) -> bool
+pub fn alloc::rcs::arc::Arc<T>::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub type skidact_os::capture::DisplayBounds = skidact_os::Rect
+pub mod skidact_os::clipboard
+#[non_exhaustive] pub enum skidact_os::clipboard::ClipboardSensitivity
+pub skidact_os::clipboard::ClipboardSensitivity::Concealed
+pub skidact_os::clipboard::ClipboardSensitivity::Normal
+pub skidact_os::clipboard::ClipboardSensitivity::Transient
+impl core::clone::Clone for skidact_os::clipboard::ClipboardSensitivity
+pub fn skidact_os::clipboard::ClipboardSensitivity::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::clipboard::ClipboardSensitivity
+impl core::cmp::PartialEq for skidact_os::clipboard::ClipboardSensitivity
+pub fn skidact_os::clipboard::ClipboardSensitivity::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::clipboard::ClipboardSensitivity
+pub fn skidact_os::clipboard::ClipboardSensitivity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::clipboard::ClipboardSensitivity
+impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardSensitivity
+impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardSensitivity
+pub fn skidact_os::clipboard::ClipboardSensitivity::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::clipboard::ClipboardSensitivity
+pub fn skidact_os::clipboard::ClipboardSensitivity::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::clipboard::ClipboardSensitivity
+impl core::marker::Freeze for skidact_os::clipboard::ClipboardSensitivity
+impl core::marker::Move for skidact_os::clipboard::ClipboardSensitivity
+impl core::marker::Send for skidact_os::clipboard::ClipboardSensitivity
+impl core::marker::Sync for skidact_os::clipboard::ClipboardSensitivity
+impl core::marker::Unpin for skidact_os::clipboard::ClipboardSensitivity
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::ClipboardSensitivity
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::ClipboardSensitivity
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::ClipboardSensitivity
+pub struct skidact_os::clipboard::ClipboardEntry
+impl skidact_os::clipboard::ClipboardEntry
+pub const fn skidact_os::clipboard::ClipboardEntry::data(&self) -> &skidact_core::bytes::SharedBytes
+pub fn skidact_os::clipboard::ClipboardEntry::into_data(self) -> skidact_core::bytes::SharedBytes
+pub fn skidact_os::clipboard::ClipboardEntry::mime(&self) -> &str
+pub fn skidact_os::clipboard::ClipboardEntry::new(impl core::convert::Into<alloc::string::String>, skidact_core::bytes::SharedBytes) -> Self
+impl core::clone::Clone for skidact_os::clipboard::ClipboardEntry
+pub fn skidact_os::clipboard::ClipboardEntry::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::clipboard::ClipboardEntry
+impl core::cmp::PartialEq for skidact_os::clipboard::ClipboardEntry
+pub fn skidact_os::clipboard::ClipboardEntry::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::clipboard::ClipboardEntry
+pub fn skidact_os::clipboard::ClipboardEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardEntry
+impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardEntry
+pub fn skidact_os::clipboard::ClipboardEntry::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::clipboard::ClipboardEntry
+pub fn skidact_os::clipboard::ClipboardEntry::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::clipboard::ClipboardEntry
+impl core::marker::Freeze for skidact_os::clipboard::ClipboardEntry
+impl core::marker::Move for skidact_os::clipboard::ClipboardEntry
+impl core::marker::Send for skidact_os::clipboard::ClipboardEntry
+impl core::marker::Sync for skidact_os::clipboard::ClipboardEntry
+impl core::marker::Unpin for skidact_os::clipboard::ClipboardEntry
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::ClipboardEntry
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::ClipboardEntry
+impl !core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::ClipboardEntry
+pub struct skidact_os::clipboard::ClipboardFormats
+impl skidact_os::clipboard::ClipboardFormats
+pub fn skidact_os::clipboard::ClipboardFormats::formats(&self) -> &[alloc::string::String]
+pub fn skidact_os::clipboard::ClipboardFormats::into_formats(self) -> alloc::vec::Vec<alloc::string::String>
+pub const fn skidact_os::clipboard::ClipboardFormats::new(skidact_os::clipboard::ClipboardRevision, alloc::vec::Vec<alloc::string::String>) -> Self
+pub const fn skidact_os::clipboard::ClipboardFormats::revision(&self) -> skidact_os::clipboard::ClipboardRevision
+impl core::clone::Clone for skidact_os::clipboard::ClipboardFormats
+pub fn skidact_os::clipboard::ClipboardFormats::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::clipboard::ClipboardFormats
+impl core::cmp::PartialEq for skidact_os::clipboard::ClipboardFormats
+pub fn skidact_os::clipboard::ClipboardFormats::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::clipboard::ClipboardFormats
+pub fn skidact_os::clipboard::ClipboardFormats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardFormats
+impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardFormats
+pub fn skidact_os::clipboard::ClipboardFormats::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::clipboard::ClipboardFormats
+pub fn skidact_os::clipboard::ClipboardFormats::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::clipboard::ClipboardFormats
+impl core::marker::Freeze for skidact_os::clipboard::ClipboardFormats
+impl core::marker::Move for skidact_os::clipboard::ClipboardFormats
+impl core::marker::Send for skidact_os::clipboard::ClipboardFormats
+impl core::marker::Sync for skidact_os::clipboard::ClipboardFormats
+impl core::marker::Unpin for skidact_os::clipboard::ClipboardFormats
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::ClipboardFormats
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::ClipboardFormats
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::ClipboardFormats
+pub struct skidact_os::clipboard::ClipboardRead
+impl skidact_os::clipboard::ClipboardRead
+pub const fn skidact_os::clipboard::ClipboardRead::data(&self) -> core::option::Option<&skidact_core::bytes::SharedBytes>
+pub fn skidact_os::clipboard::ClipboardRead::into_data(self) -> core::option::Option<skidact_core::bytes::SharedBytes>
+pub const fn skidact_os::clipboard::ClipboardRead::new(skidact_os::clipboard::ClipboardRevision, core::option::Option<skidact_core::bytes::SharedBytes>) -> Self
+pub const fn skidact_os::clipboard::ClipboardRead::revision(&self) -> skidact_os::clipboard::ClipboardRevision
+impl core::clone::Clone for skidact_os::clipboard::ClipboardRead
+pub fn skidact_os::clipboard::ClipboardRead::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::clipboard::ClipboardRead
+impl core::cmp::PartialEq for skidact_os::clipboard::ClipboardRead
+pub fn skidact_os::clipboard::ClipboardRead::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::clipboard::ClipboardRead
+pub fn skidact_os::clipboard::ClipboardRead::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardRead
+impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardRead
+pub fn skidact_os::clipboard::ClipboardRead::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::clipboard::ClipboardRead
+pub fn skidact_os::clipboard::ClipboardRead::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::clipboard::ClipboardRead
+impl core::marker::Freeze for skidact_os::clipboard::ClipboardRead
+impl core::marker::Move for skidact_os::clipboard::ClipboardRead
+impl core::marker::Send for skidact_os::clipboard::ClipboardRead
+impl core::marker::Sync for skidact_os::clipboard::ClipboardRead
+impl core::marker::Unpin for skidact_os::clipboard::ClipboardRead
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::ClipboardRead
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::ClipboardRead
+impl !core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::ClipboardRead
+pub struct skidact_os::clipboard::ClipboardRevision(_)
+impl skidact_os::clipboard::ClipboardRevision
+pub const fn skidact_os::clipboard::ClipboardRevision::as_raw(&self) -> u64
+pub const fn skidact_os::clipboard::ClipboardRevision::from_raw(u64) -> Self
+impl core::clone::Clone for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::clipboard::ClipboardRevision
+impl core::cmp::Ord for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::default() -> Self
+impl core::fmt::Debug for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::clipboard::ClipboardRevision
+impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardRevision
+impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardRevision::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::clipboard::ClipboardRevision
+impl core::marker::Freeze for skidact_os::clipboard::ClipboardRevision
+impl core::marker::Move for skidact_os::clipboard::ClipboardRevision
+impl core::marker::Send for skidact_os::clipboard::ClipboardRevision
+impl core::marker::Sync for skidact_os::clipboard::ClipboardRevision
+impl core::marker::Unpin for skidact_os::clipboard::ClipboardRevision
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::ClipboardRevision
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::ClipboardRevision
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::ClipboardRevision
+pub struct skidact_os::clipboard::ClipboardSnapshot
+impl skidact_os::clipboard::ClipboardSnapshot
+pub const fn skidact_os::clipboard::ClipboardSnapshot::complete(&self) -> bool
+pub fn skidact_os::clipboard::ClipboardSnapshot::entries(&self) -> &[skidact_os::clipboard::ClipboardEntry]
+pub const fn skidact_os::clipboard::ClipboardSnapshot::new(skidact_os::clipboard::ClipboardRevision, alloc::vec::Vec<skidact_os::clipboard::ClipboardEntry>, bool) -> Self
+pub const fn skidact_os::clipboard::ClipboardSnapshot::revision(&self) -> skidact_os::clipboard::ClipboardRevision
+impl core::clone::Clone for skidact_os::clipboard::ClipboardSnapshot
+pub fn skidact_os::clipboard::ClipboardSnapshot::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::clipboard::ClipboardSnapshot
+impl core::cmp::PartialEq for skidact_os::clipboard::ClipboardSnapshot
+pub fn skidact_os::clipboard::ClipboardSnapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::clipboard::ClipboardSnapshot
+pub fn skidact_os::clipboard::ClipboardSnapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardSnapshot
+impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardSnapshot
+pub fn skidact_os::clipboard::ClipboardSnapshot::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::clipboard::ClipboardSnapshot
+pub fn skidact_os::clipboard::ClipboardSnapshot::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::clipboard::ClipboardSnapshot
+impl core::marker::Freeze for skidact_os::clipboard::ClipboardSnapshot
+impl core::marker::Move for skidact_os::clipboard::ClipboardSnapshot
+impl core::marker::Send for skidact_os::clipboard::ClipboardSnapshot
+impl core::marker::Sync for skidact_os::clipboard::ClipboardSnapshot
+impl core::marker::Unpin for skidact_os::clipboard::ClipboardSnapshot
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::ClipboardSnapshot
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::ClipboardSnapshot
+impl !core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::ClipboardSnapshot
+pub struct skidact_os::clipboard::ClipboardText
+impl skidact_os::clipboard::ClipboardText
+pub fn skidact_os::clipboard::ClipboardText::into_text(self) -> core::option::Option<alloc::string::String>
+pub const fn skidact_os::clipboard::ClipboardText::new(skidact_os::clipboard::ClipboardRevision, core::option::Option<alloc::string::String>) -> Self
+pub const fn skidact_os::clipboard::ClipboardText::revision(&self) -> skidact_os::clipboard::ClipboardRevision
+pub fn skidact_os::clipboard::ClipboardText::text(&self) -> core::option::Option<&str>
+impl core::clone::Clone for skidact_os::clipboard::ClipboardText
+pub fn skidact_os::clipboard::ClipboardText::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::clipboard::ClipboardText
+impl core::cmp::PartialEq for skidact_os::clipboard::ClipboardText
+pub fn skidact_os::clipboard::ClipboardText::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::clipboard::ClipboardText
+pub fn skidact_os::clipboard::ClipboardText::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardText
+impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardText
+pub fn skidact_os::clipboard::ClipboardText::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::clipboard::ClipboardText
+pub fn skidact_os::clipboard::ClipboardText::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::clipboard::ClipboardText
+impl core::marker::Freeze for skidact_os::clipboard::ClipboardText
+impl core::marker::Move for skidact_os::clipboard::ClipboardText
+impl core::marker::Send for skidact_os::clipboard::ClipboardText
+impl core::marker::Sync for skidact_os::clipboard::ClipboardText
+impl core::marker::Unpin for skidact_os::clipboard::ClipboardText
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::ClipboardText
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::ClipboardText
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::ClipboardText
+pub struct skidact_os::clipboard::ClipboardWriteOptions
+impl skidact_os::clipboard::ClipboardWriteOptions
+pub const fn skidact_os::clipboard::ClipboardWriteOptions::new(skidact_os::clipboard::ClipboardSensitivity) -> Self
+pub const fn skidact_os::clipboard::ClipboardWriteOptions::sensitivity(&self) -> skidact_os::clipboard::ClipboardSensitivity
+pub const fn skidact_os::clipboard::ClipboardWriteOptions::with_sensitivity(self, skidact_os::clipboard::ClipboardSensitivity) -> Self
+impl core::clone::Clone for skidact_os::clipboard::ClipboardWriteOptions
+pub fn skidact_os::clipboard::ClipboardWriteOptions::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::clipboard::ClipboardWriteOptions
+impl core::cmp::PartialEq for skidact_os::clipboard::ClipboardWriteOptions
+pub fn skidact_os::clipboard::ClipboardWriteOptions::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::clipboard::ClipboardWriteOptions
+pub fn skidact_os::clipboard::ClipboardWriteOptions::default() -> Self
+impl core::fmt::Debug for skidact_os::clipboard::ClipboardWriteOptions
+pub fn skidact_os::clipboard::ClipboardWriteOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::clipboard::ClipboardWriteOptions
+impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardWriteOptions
+impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardWriteOptions
+pub fn skidact_os::clipboard::ClipboardWriteOptions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::clipboard::ClipboardWriteOptions
+pub fn skidact_os::clipboard::ClipboardWriteOptions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::clipboard::ClipboardWriteOptions
+impl core::marker::Freeze for skidact_os::clipboard::ClipboardWriteOptions
+impl core::marker::Move for skidact_os::clipboard::ClipboardWriteOptions
+impl core::marker::Send for skidact_os::clipboard::ClipboardWriteOptions
+impl core::marker::Sync for skidact_os::clipboard::ClipboardWriteOptions
+impl core::marker::Unpin for skidact_os::clipboard::ClipboardWriteOptions
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::ClipboardWriteOptions
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::ClipboardWriteOptions
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::ClipboardWriteOptions
+pub struct skidact_os::clipboard::NativeClipboard
+impl skidact_os::clipboard::NativeClipboard
+pub fn skidact_os::clipboard::NativeClipboard::general() -> Self
+pub fn skidact_os::clipboard::NativeClipboard::shutdown(&self)
+impl core::fmt::Debug for skidact_os::clipboard::NativeClipboard
+pub fn skidact_os::clipboard::NativeClipboard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::clipboard::Clipboard for skidact_os::clipboard::NativeClipboard
+pub fn skidact_os::clipboard::NativeClipboard::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::clipboard::NativeClipboard
+impl !core::marker::Freeze for skidact_os::clipboard::NativeClipboard
+impl core::marker::Move for skidact_os::clipboard::NativeClipboard
+impl core::marker::Send for skidact_os::clipboard::NativeClipboard
+impl core::marker::Sync for skidact_os::clipboard::NativeClipboard
+impl core::marker::Unpin for skidact_os::clipboard::NativeClipboard
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::NativeClipboard
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::NativeClipboard
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::NativeClipboard
+pub const skidact_os::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES: usize
+pub trait skidact_os::clipboard::Clipboard: core::marker::Send + core::marker::Sync
+pub fn skidact_os::clipboard::Clipboard::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::Clipboard::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+impl skidact_os::clipboard::Clipboard for skidact_os::clipboard::NativeClipboard
+pub fn skidact_os::clipboard::NativeClipboard::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+impl skidact_os::clipboard::Clipboard for skidact_os::mock::MockClipboard
+pub fn skidact_os::mock::MockClipboard::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+impl<T: skidact_os::clipboard::Clipboard + ?core::marker::Sized> skidact_os::clipboard::Clipboard for &T
+pub fn &T::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn &T::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn &T::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn &T::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn &T::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn &T::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn &T::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn &T::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn &T::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn &T::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn &T::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn &T::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn &T::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+impl<T: skidact_os::clipboard::Clipboard + ?core::marker::Sized> skidact_os::clipboard::Clipboard for alloc::boxed::Box<T>
+pub fn alloc::boxed::Box<T>::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+impl<T: skidact_os::clipboard::Clipboard + ?core::marker::Sized> skidact_os::clipboard::Clipboard for alloc::rcs::arc::Arc<T>
+pub fn alloc::rcs::arc::Arc<T>::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub mod skidact_os::doctor
+#[non_exhaustive] pub enum skidact_os::doctor::PermissionStatus
+pub skidact_os::doctor::PermissionStatus::Denied
+pub skidact_os::doctor::PermissionStatus::Granted
+pub skidact_os::doctor::PermissionStatus::NotApplicable
+impl core::clone::Clone for skidact_os::doctor::PermissionStatus
+pub fn skidact_os::doctor::PermissionStatus::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::doctor::PermissionStatus
+impl core::cmp::PartialEq for skidact_os::doctor::PermissionStatus
+pub fn skidact_os::doctor::PermissionStatus::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::doctor::PermissionStatus
+pub fn skidact_os::doctor::PermissionStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::doctor::PermissionStatus
+impl core::marker::StructuralPartialEq for skidact_os::doctor::PermissionStatus
+impl serde_core::ser::Serialize for skidact_os::doctor::PermissionStatus
+pub fn skidact_os::doctor::PermissionStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::doctor::PermissionStatus
+pub fn skidact_os::doctor::PermissionStatus::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::doctor::PermissionStatus
+impl core::marker::Freeze for skidact_os::doctor::PermissionStatus
+impl core::marker::Move for skidact_os::doctor::PermissionStatus
+impl core::marker::Send for skidact_os::doctor::PermissionStatus
+impl core::marker::Sync for skidact_os::doctor::PermissionStatus
+impl core::marker::Unpin for skidact_os::doctor::PermissionStatus
+impl core::marker::UnsafeUnpin for skidact_os::doctor::PermissionStatus
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::doctor::PermissionStatus
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::doctor::PermissionStatus
+pub struct skidact_os::doctor::DoctorReport
+impl skidact_os::doctor::DoctorReport
+pub const fn skidact_os::doctor::DoctorReport::accessibility(&self) -> skidact_os::doctor::PermissionStatus
+pub fn skidact_os::doctor::DoctorReport::can_ax(&self) -> bool
+pub fn skidact_os::doctor::DoctorReport::can_capture(&self) -> bool
+pub fn skidact_os::doctor::DoctorReport::can_input(&self) -> bool
+pub const fn skidact_os::doctor::DoctorReport::input_listen(&self) -> skidact_os::doctor::PermissionStatus
+pub const fn skidact_os::doctor::DoctorReport::input_post(&self) -> skidact_os::doctor::PermissionStatus
+pub const fn skidact_os::doctor::DoctorReport::new(skidact_os::doctor::PermissionStatus, skidact_os::doctor::PermissionStatus, skidact_os::doctor::PermissionStatus, skidact_os::doctor::PermissionStatus) -> Self
+pub const fn skidact_os::doctor::DoctorReport::screen_capture(&self) -> skidact_os::doctor::PermissionStatus
+impl core::clone::Clone for skidact_os::doctor::DoctorReport
+pub fn skidact_os::doctor::DoctorReport::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::doctor::DoctorReport
+impl core::cmp::PartialEq for skidact_os::doctor::DoctorReport
+pub fn skidact_os::doctor::DoctorReport::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::doctor::DoctorReport
+pub fn skidact_os::doctor::DoctorReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::doctor::DoctorReport
+impl serde_core::ser::Serialize for skidact_os::doctor::DoctorReport
+pub fn skidact_os::doctor::DoctorReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::doctor::DoctorReport
+pub fn skidact_os::doctor::DoctorReport::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::doctor::DoctorReport
+impl core::marker::Freeze for skidact_os::doctor::DoctorReport
+impl core::marker::Move for skidact_os::doctor::DoctorReport
+impl core::marker::Send for skidact_os::doctor::DoctorReport
+impl core::marker::Sync for skidact_os::doctor::DoctorReport
+impl core::marker::Unpin for skidact_os::doctor::DoctorReport
+impl core::marker::UnsafeUnpin for skidact_os::doctor::DoctorReport
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::doctor::DoctorReport
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::doctor::DoctorReport
+pub struct skidact_os::doctor::NativeOsDoctor
+impl core::clone::Clone for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::clone(&self) -> Self
+impl core::default::Default for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::default() -> Self
+impl core::fmt::Debug for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::doctor::NativeOsDoctor
+impl skidact_os::doctor::OsDoctor for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::check(&self) -> skidact_os::doctor::DoctorReport
+impl core::marker::Forget for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Freeze for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Move for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Send for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Sync for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Unpin for skidact_os::doctor::NativeOsDoctor
+impl core::marker::UnsafeUnpin for skidact_os::doctor::NativeOsDoctor
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::doctor::NativeOsDoctor
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::doctor::NativeOsDoctor
+pub trait skidact_os::doctor::OsDoctor: core::marker::Send + core::marker::Sync
+pub fn skidact_os::doctor::OsDoctor::check(&self) -> skidact_os::doctor::DoctorReport
+impl skidact_os::doctor::OsDoctor for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::check(&self) -> skidact_os::doctor::DoctorReport
+impl skidact_os::doctor::OsDoctor for skidact_os::mock::MockOs
+pub fn skidact_os::mock::MockOs::check(&self) -> skidact_os::doctor::DoctorReport
+impl<T: skidact_os::doctor::OsDoctor + ?core::marker::Sized> skidact_os::doctor::OsDoctor for &T
+pub fn &T::check(&self) -> skidact_os::doctor::DoctorReport
+impl<T: skidact_os::doctor::OsDoctor + ?core::marker::Sized> skidact_os::doctor::OsDoctor for alloc::boxed::Box<T>
+pub fn alloc::boxed::Box<T>::check(&self) -> skidact_os::doctor::DoctorReport
+impl<T: skidact_os::doctor::OsDoctor + ?core::marker::Sized> skidact_os::doctor::OsDoctor for alloc::rcs::arc::Arc<T>
+pub fn alloc::rcs::arc::Arc<T>::check(&self) -> skidact_os::doctor::DoctorReport
+pub mod skidact_os::error
+#[non_exhaustive] pub enum skidact_os::error::OsErrorKind
+pub skidact_os::error::OsErrorKind::ActionFailed
+pub skidact_os::error::OsErrorKind::InvalidInput
+pub skidact_os::error::OsErrorKind::NotTrusted
+pub skidact_os::error::OsErrorKind::PermissionDenied(skidact_os::error::PermissionKind)
+pub skidact_os::error::OsErrorKind::StaleHandle
+pub skidact_os::error::OsErrorKind::Timeout
+pub skidact_os::error::OsErrorKind::UnsupportedPlatform
+pub skidact_os::error::OsErrorKind::WatchdogTriggered
+pub skidact_os::error::OsErrorKind::WindowNotFound
+impl core::clone::Clone for skidact_os::error::OsErrorKind
+pub fn skidact_os::error::OsErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::error::OsErrorKind
+impl core::cmp::PartialEq for skidact_os::error::OsErrorKind
+pub fn skidact_os::error::OsErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::error::OsErrorKind
+pub fn skidact_os::error::OsErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::error::OsErrorKind
+pub fn skidact_os::error::OsErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::error::OsErrorKind
+pub fn skidact_os::error::OsErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::error::OsErrorKind
+impl core::marker::StructuralPartialEq for skidact_os::error::OsErrorKind
+impl serde_core::ser::Serialize for skidact_os::error::OsErrorKind
+pub fn skidact_os::error::OsErrorKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::error::OsErrorKind
+pub fn skidact_os::error::OsErrorKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::error::OsErrorKind
+impl core::marker::Freeze for skidact_os::error::OsErrorKind
+impl core::marker::Move for skidact_os::error::OsErrorKind
+impl core::marker::Send for skidact_os::error::OsErrorKind
+impl core::marker::Sync for skidact_os::error::OsErrorKind
+impl core::marker::Unpin for skidact_os::error::OsErrorKind
+impl core::marker::UnsafeUnpin for skidact_os::error::OsErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::error::OsErrorKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::error::OsErrorKind
+#[non_exhaustive] pub enum skidact_os::error::PermissionKind
+pub skidact_os::error::PermissionKind::Accessibility
+pub skidact_os::error::PermissionKind::InputListen
+pub skidact_os::error::PermissionKind::InputPost
+pub skidact_os::error::PermissionKind::ScreenCapture
+impl core::clone::Clone for skidact_os::error::PermissionKind
+pub fn skidact_os::error::PermissionKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::error::PermissionKind
+impl core::cmp::PartialEq for skidact_os::error::PermissionKind
+pub fn skidact_os::error::PermissionKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::error::PermissionKind
+pub fn skidact_os::error::PermissionKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::error::PermissionKind
+pub fn skidact_os::error::PermissionKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::error::PermissionKind
+pub fn skidact_os::error::PermissionKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::error::PermissionKind
+impl core::marker::StructuralPartialEq for skidact_os::error::PermissionKind
+impl serde_core::ser::Serialize for skidact_os::error::PermissionKind
+pub fn skidact_os::error::PermissionKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::error::PermissionKind
+pub fn skidact_os::error::PermissionKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::error::PermissionKind
+impl core::marker::Freeze for skidact_os::error::PermissionKind
+impl core::marker::Move for skidact_os::error::PermissionKind
+impl core::marker::Send for skidact_os::error::PermissionKind
+impl core::marker::Sync for skidact_os::error::PermissionKind
+impl core::marker::Unpin for skidact_os::error::PermissionKind
+impl core::marker::UnsafeUnpin for skidact_os::error::PermissionKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::error::PermissionKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::error::PermissionKind
+pub struct skidact_os::error::OsError
+impl skidact_os::error::OsError
+pub fn skidact_os::error::OsError::action_failed(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn skidact_os::error::OsError::invalid_input(impl core::convert::Into<alloc::string::String>) -> Self
+pub const fn skidact_os::error::OsError::kind(&self) -> skidact_os::error::OsErrorKind
+pub const fn skidact_os::error::OsError::new(skidact_os::error::OsErrorKind) -> Self
+pub const fn skidact_os::error::OsError::not_trusted() -> Self
+pub const fn skidact_os::error::OsError::permission_denied(skidact_os::error::PermissionKind) -> Self
+pub const fn skidact_os::error::OsError::stale_handle() -> Self
+pub const fn skidact_os::error::OsError::timeout() -> Self
+pub const fn skidact_os::error::OsError::unsupported_platform() -> Self
+pub const fn skidact_os::error::OsError::watchdog_triggered() -> Self
+pub const fn skidact_os::error::OsError::window_not_found() -> Self
+pub fn skidact_os::error::OsError::with_message(skidact_os::error::OsErrorKind, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn skidact_os::error::OsError::with_source(skidact_os::error::OsErrorKind, impl core::convert::Into<alloc::string::String>, impl core::error::Error + core::marker::Send + core::marker::Sync + 'static) -> Self
+impl core::convert::From<x11rb::errors::ConnectionError> for skidact_os::error::OsError
+pub fn skidact_os::error::OsError::from(x11rb::errors::ConnectionError) -> Self
+impl core::convert::From<x11rb::errors::ReplyError> for skidact_os::error::OsError
+pub fn skidact_os::error::OsError::from(x11rb::errors::ReplyError) -> Self
+impl core::error::Error for skidact_os::error::OsError
+pub fn skidact_os::error::OsError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for skidact_os::error::OsError
+pub fn skidact_os::error::OsError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::error::OsError
+pub fn skidact_os::error::OsError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_os::error::OsError
+impl core::marker::Freeze for skidact_os::error::OsError
+impl core::marker::Move for skidact_os::error::OsError
+impl core::marker::Send for skidact_os::error::OsError
+impl core::marker::Sync for skidact_os::error::OsError
+impl core::marker::Unpin for skidact_os::error::OsError
+impl core::marker::UnsafeUnpin for skidact_os::error::OsError
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_os::error::OsError
+impl !core::panic::unwind_safe::UnwindSafe for skidact_os::error::OsError
+pub mod skidact_os::input
+#[non_exhaustive] pub enum skidact_os::input::InputEvent
+pub skidact_os::input::InputEvent::KeyDown(skidact_os::input::KeyCode)
+pub skidact_os::input::InputEvent::KeyUp(skidact_os::input::KeyCode)
+pub skidact_os::input::InputEvent::MouseDown
+pub skidact_os::input::InputEvent::MouseDown::button: skidact_os::input::MouseButton
+pub skidact_os::input::InputEvent::MouseDown::click_count: u32
+pub skidact_os::input::InputEvent::MouseDown::x: f64
+pub skidact_os::input::InputEvent::MouseDown::y: f64
+pub skidact_os::input::InputEvent::MouseMove
+pub skidact_os::input::InputEvent::MouseMove::x: f64
+pub skidact_os::input::InputEvent::MouseMove::y: f64
+pub skidact_os::input::InputEvent::MouseMoveRelative
+pub skidact_os::input::InputEvent::MouseMoveRelative::dx: i32
+pub skidact_os::input::InputEvent::MouseMoveRelative::dy: i32
+pub skidact_os::input::InputEvent::MouseUp
+pub skidact_os::input::InputEvent::MouseUp::button: skidact_os::input::MouseButton
+pub skidact_os::input::InputEvent::MouseUp::x: f64
+pub skidact_os::input::InputEvent::MouseUp::y: f64
+pub skidact_os::input::InputEvent::Scroll
+pub skidact_os::input::InputEvent::Scroll::dx: i32
+pub skidact_os::input::InputEvent::Scroll::dy: i32
+pub skidact_os::input::InputEvent::Scroll::unit: skidact_os::input::ScrollUnit
+pub skidact_os::input::InputEvent::TypeText(alloc::string::String)
+impl core::clone::Clone for skidact_os::input::InputEvent
+pub fn skidact_os::input::InputEvent::clone(&self) -> Self
+impl core::cmp::PartialEq for skidact_os::input::InputEvent
+pub fn skidact_os::input::InputEvent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::input::InputEvent
+pub fn skidact_os::input::InputEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::input::InputEvent
+impl serde_core::ser::Serialize for skidact_os::input::InputEvent
+pub fn skidact_os::input::InputEvent::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::input::InputEvent
+pub fn skidact_os::input::InputEvent::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::input::InputEvent
+impl core::marker::Freeze for skidact_os::input::InputEvent
+impl core::marker::Move for skidact_os::input::InputEvent
+impl core::marker::Send for skidact_os::input::InputEvent
+impl core::marker::Sync for skidact_os::input::InputEvent
+impl core::marker::Unpin for skidact_os::input::InputEvent
+impl core::marker::UnsafeUnpin for skidact_os::input::InputEvent
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::InputEvent
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::InputEvent
+#[non_exhaustive] pub enum skidact_os::input::KeyCode
+pub skidact_os::input::KeyCode::A
+pub skidact_os::input::KeyCode::Alt
+pub skidact_os::input::KeyCode::B
+pub skidact_os::input::KeyCode::Backslash
+pub skidact_os::input::KeyCode::Backspace
+pub skidact_os::input::KeyCode::C
+pub skidact_os::input::KeyCode::CapsLock
+pub skidact_os::input::KeyCode::Comma
+pub skidact_os::input::KeyCode::Control
+pub skidact_os::input::KeyCode::D
+pub skidact_os::input::KeyCode::Down
+pub skidact_os::input::KeyCode::E
+pub skidact_os::input::KeyCode::End
+pub skidact_os::input::KeyCode::Equal
+pub skidact_os::input::KeyCode::Escape
+pub skidact_os::input::KeyCode::F
+pub skidact_os::input::KeyCode::F1
+pub skidact_os::input::KeyCode::F10
+pub skidact_os::input::KeyCode::F11
+pub skidact_os::input::KeyCode::F12
+pub skidact_os::input::KeyCode::F2
+pub skidact_os::input::KeyCode::F3
+pub skidact_os::input::KeyCode::F4
+pub skidact_os::input::KeyCode::F5
+pub skidact_os::input::KeyCode::F6
+pub skidact_os::input::KeyCode::F7
+pub skidact_os::input::KeyCode::F8
+pub skidact_os::input::KeyCode::F9
+pub skidact_os::input::KeyCode::ForwardDelete
+pub skidact_os::input::KeyCode::G
+pub skidact_os::input::KeyCode::Grave
+pub skidact_os::input::KeyCode::H
+pub skidact_os::input::KeyCode::Home
+pub skidact_os::input::KeyCode::I
+pub skidact_os::input::KeyCode::J
+pub skidact_os::input::KeyCode::K
+pub skidact_os::input::KeyCode::L
+pub skidact_os::input::KeyCode::Left
+pub skidact_os::input::KeyCode::LeftBracket
+pub skidact_os::input::KeyCode::M
+pub skidact_os::input::KeyCode::Meta
+pub skidact_os::input::KeyCode::Minus
+pub skidact_os::input::KeyCode::N
+pub skidact_os::input::KeyCode::Num0
+pub skidact_os::input::KeyCode::Num1
+pub skidact_os::input::KeyCode::Num2
+pub skidact_os::input::KeyCode::Num3
+pub skidact_os::input::KeyCode::Num4
+pub skidact_os::input::KeyCode::Num5
+pub skidact_os::input::KeyCode::Num6
+pub skidact_os::input::KeyCode::Num7
+pub skidact_os::input::KeyCode::Num8
+pub skidact_os::input::KeyCode::Num9
+pub skidact_os::input::KeyCode::O
+pub skidact_os::input::KeyCode::P
+pub skidact_os::input::KeyCode::PageDown
+pub skidact_os::input::KeyCode::PageUp
+pub skidact_os::input::KeyCode::Period
+pub skidact_os::input::KeyCode::Q
+pub skidact_os::input::KeyCode::Quote
+pub skidact_os::input::KeyCode::R
+pub skidact_os::input::KeyCode::Raw(u16)
+pub skidact_os::input::KeyCode::Return
+pub skidact_os::input::KeyCode::Right
+pub skidact_os::input::KeyCode::RightAlt
+pub skidact_os::input::KeyCode::RightBracket
+pub skidact_os::input::KeyCode::RightControl
+pub skidact_os::input::KeyCode::RightMeta
+pub skidact_os::input::KeyCode::RightShift
+pub skidact_os::input::KeyCode::S
+pub skidact_os::input::KeyCode::Semicolon
+pub skidact_os::input::KeyCode::Shift
+pub skidact_os::input::KeyCode::Slash
+pub skidact_os::input::KeyCode::Space
+pub skidact_os::input::KeyCode::T
+pub skidact_os::input::KeyCode::Tab
+pub skidact_os::input::KeyCode::U
+pub skidact_os::input::KeyCode::Up
+pub skidact_os::input::KeyCode::V
+pub skidact_os::input::KeyCode::W
+pub skidact_os::input::KeyCode::X
+pub skidact_os::input::KeyCode::Y
+pub skidact_os::input::KeyCode::Z
+impl skidact_os::input::KeyCode
+pub fn skidact_os::input::KeyCode::from_hid_usage(u16) -> Self
+pub fn skidact_os::input::KeyCode::to_hid_usage(&self) -> core::option::Option<u16>
+impl core::clone::Clone for skidact_os::input::KeyCode
+pub fn skidact_os::input::KeyCode::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::input::KeyCode
+impl core::cmp::PartialEq for skidact_os::input::KeyCode
+pub fn skidact_os::input::KeyCode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::input::KeyCode
+pub fn skidact_os::input::KeyCode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::input::KeyCode
+pub fn skidact_os::input::KeyCode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::input::KeyCode
+impl core::marker::StructuralPartialEq for skidact_os::input::KeyCode
+impl serde_core::ser::Serialize for skidact_os::input::KeyCode
+pub fn skidact_os::input::KeyCode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::input::KeyCode
+pub fn skidact_os::input::KeyCode::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::input::KeyCode
+impl core::marker::Freeze for skidact_os::input::KeyCode
+impl core::marker::Move for skidact_os::input::KeyCode
+impl core::marker::Send for skidact_os::input::KeyCode
+impl core::marker::Sync for skidact_os::input::KeyCode
+impl core::marker::Unpin for skidact_os::input::KeyCode
+impl core::marker::UnsafeUnpin for skidact_os::input::KeyCode
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::KeyCode
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::KeyCode
+#[non_exhaustive] pub enum skidact_os::input::MouseButton
+pub skidact_os::input::MouseButton::Back
+pub skidact_os::input::MouseButton::Forward
+pub skidact_os::input::MouseButton::Left
+pub skidact_os::input::MouseButton::Middle
+pub skidact_os::input::MouseButton::Other(u32)
+pub skidact_os::input::MouseButton::Right
+impl core::clone::Clone for skidact_os::input::MouseButton
+pub fn skidact_os::input::MouseButton::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::input::MouseButton
+impl core::cmp::PartialEq for skidact_os::input::MouseButton
+pub fn skidact_os::input::MouseButton::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::input::MouseButton
+pub fn skidact_os::input::MouseButton::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::input::MouseButton
+pub fn skidact_os::input::MouseButton::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::input::MouseButton
+impl core::marker::StructuralPartialEq for skidact_os::input::MouseButton
+impl serde_core::ser::Serialize for skidact_os::input::MouseButton
+pub fn skidact_os::input::MouseButton::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::input::MouseButton
+pub fn skidact_os::input::MouseButton::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::input::MouseButton
+impl core::marker::Freeze for skidact_os::input::MouseButton
+impl core::marker::Move for skidact_os::input::MouseButton
+impl core::marker::Send for skidact_os::input::MouseButton
+impl core::marker::Sync for skidact_os::input::MouseButton
+impl core::marker::Unpin for skidact_os::input::MouseButton
+impl core::marker::UnsafeUnpin for skidact_os::input::MouseButton
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::MouseButton
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::MouseButton
+#[non_exhaustive] pub enum skidact_os::input::ScrollUnit
+pub skidact_os::input::ScrollUnit::Line
+pub skidact_os::input::ScrollUnit::Pixel
+impl core::clone::Clone for skidact_os::input::ScrollUnit
+pub fn skidact_os::input::ScrollUnit::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::input::ScrollUnit
+impl core::cmp::PartialEq for skidact_os::input::ScrollUnit
+pub fn skidact_os::input::ScrollUnit::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::input::ScrollUnit
+pub fn skidact_os::input::ScrollUnit::default() -> Self
+impl core::fmt::Debug for skidact_os::input::ScrollUnit
+pub fn skidact_os::input::ScrollUnit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::input::ScrollUnit
+pub fn skidact_os::input::ScrollUnit::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::input::ScrollUnit
+impl core::marker::StructuralPartialEq for skidact_os::input::ScrollUnit
+impl serde_core::ser::Serialize for skidact_os::input::ScrollUnit
+pub fn skidact_os::input::ScrollUnit::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::input::ScrollUnit
+pub fn skidact_os::input::ScrollUnit::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::input::ScrollUnit
+impl core::marker::Freeze for skidact_os::input::ScrollUnit
+impl core::marker::Move for skidact_os::input::ScrollUnit
+impl core::marker::Send for skidact_os::input::ScrollUnit
+impl core::marker::Sync for skidact_os::input::ScrollUnit
+impl core::marker::Unpin for skidact_os::input::ScrollUnit
+impl core::marker::UnsafeUnpin for skidact_os::input::ScrollUnit
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::ScrollUnit
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::ScrollUnit
+pub struct skidact_os::input::CursorPosition
+impl skidact_os::input::CursorPosition
+pub const fn skidact_os::input::CursorPosition::new(f64, f64) -> Self
+pub const fn skidact_os::input::CursorPosition::x(&self) -> f64
+pub const fn skidact_os::input::CursorPosition::y(&self) -> f64
+impl core::clone::Clone for skidact_os::input::CursorPosition
+pub fn skidact_os::input::CursorPosition::clone(&self) -> Self
+impl core::cmp::PartialEq for skidact_os::input::CursorPosition
+pub fn skidact_os::input::CursorPosition::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::input::CursorPosition
+pub fn skidact_os::input::CursorPosition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::input::CursorPosition
+impl core::marker::StructuralPartialEq for skidact_os::input::CursorPosition
+impl serde_core::ser::Serialize for skidact_os::input::CursorPosition
+pub fn skidact_os::input::CursorPosition::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::input::CursorPosition
+pub fn skidact_os::input::CursorPosition::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::input::CursorPosition
+impl core::marker::Freeze for skidact_os::input::CursorPosition
+impl core::marker::Move for skidact_os::input::CursorPosition
+impl core::marker::Send for skidact_os::input::CursorPosition
+impl core::marker::Sync for skidact_os::input::CursorPosition
+impl core::marker::Unpin for skidact_os::input::CursorPosition
+impl core::marker::UnsafeUnpin for skidact_os::input::CursorPosition
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::CursorPosition
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::CursorPosition
+pub struct skidact_os::input::ForegroundFocusConsent(_)
+impl skidact_os::input::ForegroundFocusConsent
+pub fn skidact_os::input::ForegroundFocusConsent::acknowledge_focus_steal() -> Self
+impl core::fmt::Debug for skidact_os::input::ForegroundFocusConsent
+pub fn skidact_os::input::ForegroundFocusConsent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_os::input::ForegroundFocusConsent
+impl core::marker::Freeze for skidact_os::input::ForegroundFocusConsent
+impl core::marker::Move for skidact_os::input::ForegroundFocusConsent
+impl core::marker::Send for skidact_os::input::ForegroundFocusConsent
+impl core::marker::Sync for skidact_os::input::ForegroundFocusConsent
+impl core::marker::Unpin for skidact_os::input::ForegroundFocusConsent
+impl core::marker::UnsafeUnpin for skidact_os::input::ForegroundFocusConsent
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::ForegroundFocusConsent
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::ForegroundFocusConsent
+pub struct skidact_os::input::InputSession<B: skidact_os::input::ForegroundInputBackend, C: skidact_core::clock::MonoClock>
+impl skidact_os::input::InputSession<alloc::boxed::Box<dyn skidact_os::input::ForegroundInputBackend>, skidact_core::clock::StdMonoClock>
+pub fn skidact_os::input::InputSession<alloc::boxed::Box<dyn skidact_os::input::ForegroundInputBackend>, skidact_core::clock::StdMonoClock>::new(impl skidact_os::input::ForegroundInputBackend + 'static, skidact_os::input::ForegroundFocusConsent) -> core::result::Result<Self, skidact_os::error::OsError>
+impl<B: skidact_os::input::ForegroundInputBackend, C: skidact_core::clock::MonoClock> skidact_os::input::InputSession<B, C>
+pub fn skidact_os::input::InputSession<B, C>::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::held_button_count(&self) -> usize
+pub fn skidact_os::input::InputSession<B, C>::held_key_count(&self) -> usize
+pub fn skidact_os::input::InputSession<B, C>::key_down(&mut self, skidact_os::input::KeyCode) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::key_up(&mut self, skidact_os::input::KeyCode) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::mouse_down(&mut self, skidact_os::input::MouseButton, f64, f64) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::mouse_down_with_clicks(&mut self, skidact_os::input::MouseButton, f64, f64, u32) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::mouse_move(&mut self, f64, f64) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::mouse_move_relative(&mut self, i32, i32) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::mouse_up(&mut self, skidact_os::input::MouseButton, f64, f64) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::open(B, C, skidact_os::input::ForegroundFocusConsent, u64) -> core::result::Result<Self, skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::release_all(&mut self)
+pub fn skidact_os::input::InputSession<B, C>::scroll(&mut self, i32, i32) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::scroll_with_unit(&mut self, i32, i32, skidact_os::input::ScrollUnit) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::input::InputSession<B, C>::send_event(&mut self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+pub const fn skidact_os::input::InputSession<B, C>::stuck_timeout_ms(&self) -> u64
+pub fn skidact_os::input::InputSession<B, C>::sweep_stuck(&mut self) -> skidact_os::input::StuckReleaseReport
+pub fn skidact_os::input::InputSession<B, C>::type_text(&mut self, &str) -> core::result::Result<(), skidact_os::error::OsError>
+impl<B: skidact_os::input::ForegroundInputBackend, C: skidact_core::clock::MonoClock> core::fmt::Debug for skidact_os::input::InputSession<B, C>
+pub fn skidact_os::input::InputSession<B, C>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<B: skidact_os::input::ForegroundInputBackend, C: skidact_core::clock::MonoClock> core::ops::drop::Drop for skidact_os::input::InputSession<B, C>
+pub fn skidact_os::input::InputSession<B, C>::drop(&mut self)
+impl<B, C> core::marker::Forget for skidact_os::input::InputSession<B, C>
+impl<B, C> core::marker::Freeze for skidact_os::input::InputSession<B, C> where B: core::marker::Freeze, C: core::marker::Freeze
+impl<B, C> core::marker::Move for skidact_os::input::InputSession<B, C>
+impl<B, C> core::marker::Send for skidact_os::input::InputSession<B, C>
+impl<B, C> core::marker::Sync for skidact_os::input::InputSession<B, C>
+impl<B, C> core::marker::Unpin for skidact_os::input::InputSession<B, C> where C: core::marker::Unpin, B: core::marker::Unpin
+impl<B, C> core::marker::UnsafeUnpin for skidact_os::input::InputSession<B, C> where B: core::marker::UnsafeUnpin, C: core::marker::UnsafeUnpin
+impl<B, C> core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::InputSession<B, C> where B: core::panic::unwind_safe::RefUnwindSafe, C: core::panic::unwind_safe::RefUnwindSafe
+impl<B, C> core::panic::unwind_safe::UnwindSafe for skidact_os::input::InputSession<B, C> where B: core::panic::unwind_safe::UnwindSafe, C: core::panic::unwind_safe::UnwindSafe
+pub struct skidact_os::input::NativeInputBackend
+impl skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::new(&skidact_os::input::ForegroundFocusConsent) -> Self
+impl core::clone::Clone for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::clone(&self) -> Self
+impl core::default::Default for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::default() -> Self
+impl core::fmt::Debug for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::input::ForegroundInputBackend for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn skidact_os::input::NativeInputBackend::is_permitted(&self) -> bool
+pub fn skidact_os::input::NativeInputBackend::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::input::NativeInputBackend
+impl core::marker::Freeze for skidact_os::input::NativeInputBackend
+impl core::marker::Move for skidact_os::input::NativeInputBackend
+impl core::marker::Send for skidact_os::input::NativeInputBackend
+impl core::marker::Sync for skidact_os::input::NativeInputBackend
+impl core::marker::Unpin for skidact_os::input::NativeInputBackend
+impl core::marker::UnsafeUnpin for skidact_os::input::NativeInputBackend
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::NativeInputBackend
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::NativeInputBackend
+pub struct skidact_os::input::StuckReleaseReport
+impl skidact_os::input::StuckReleaseReport
+pub fn skidact_os::input::StuckReleaseReport::buttons(&self) -> &[skidact_os::input::MouseButton]
+pub fn skidact_os::input::StuckReleaseReport::is_empty(&self) -> bool
+pub fn skidact_os::input::StuckReleaseReport::keys(&self) -> &[skidact_os::input::KeyCode]
+pub const fn skidact_os::input::StuckReleaseReport::new(alloc::vec::Vec<skidact_os::input::KeyCode>, alloc::vec::Vec<skidact_os::input::MouseButton>) -> Self
+impl core::clone::Clone for skidact_os::input::StuckReleaseReport
+pub fn skidact_os::input::StuckReleaseReport::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::input::StuckReleaseReport
+impl core::cmp::PartialEq for skidact_os::input::StuckReleaseReport
+pub fn skidact_os::input::StuckReleaseReport::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_os::input::StuckReleaseReport
+pub fn skidact_os::input::StuckReleaseReport::default() -> Self
+impl core::fmt::Debug for skidact_os::input::StuckReleaseReport
+pub fn skidact_os::input::StuckReleaseReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::input::StuckReleaseReport
+impl serde_core::ser::Serialize for skidact_os::input::StuckReleaseReport
+pub fn skidact_os::input::StuckReleaseReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::input::StuckReleaseReport
+pub fn skidact_os::input::StuckReleaseReport::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::input::StuckReleaseReport
+impl core::marker::Freeze for skidact_os::input::StuckReleaseReport
+impl core::marker::Move for skidact_os::input::StuckReleaseReport
+impl core::marker::Send for skidact_os::input::StuckReleaseReport
+impl core::marker::Sync for skidact_os::input::StuckReleaseReport
+impl core::marker::Unpin for skidact_os::input::StuckReleaseReport
+impl core::marker::UnsafeUnpin for skidact_os::input::StuckReleaseReport
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::StuckReleaseReport
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::StuckReleaseReport
+pub const skidact_os::input::DEFAULT_STUCK_KEY_TIMEOUT_MS: u64
+pub const skidact_os::input::MAX_STUCK_KEY_TIMEOUT_MS: u64
+pub const skidact_os::input::MIN_STUCK_KEY_TIMEOUT_MS: u64
+pub trait skidact_os::input::ForegroundInputBackend: core::marker::Send + core::marker::Sync
+pub fn skidact_os::input::ForegroundInputBackend::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn skidact_os::input::ForegroundInputBackend::is_permitted(&self) -> bool
+pub fn skidact_os::input::ForegroundInputBackend::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+impl skidact_os::input::ForegroundInputBackend for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn skidact_os::input::NativeInputBackend::is_permitted(&self) -> bool
+pub fn skidact_os::input::NativeInputBackend::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+impl skidact_os::input::ForegroundInputBackend for skidact_os::mock::MockInputBackend
+pub fn skidact_os::mock::MockInputBackend::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockInputBackend::is_permitted(&self) -> bool
+pub fn skidact_os::mock::MockInputBackend::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+impl<T: skidact_os::input::ForegroundInputBackend + ?core::marker::Sized> skidact_os::input::ForegroundInputBackend for &T
+pub fn &T::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn &T::is_permitted(&self) -> bool
+pub fn &T::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+impl<T: skidact_os::input::ForegroundInputBackend + ?core::marker::Sized> skidact_os::input::ForegroundInputBackend for alloc::boxed::Box<T>
+pub fn alloc::boxed::Box<T>::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::is_permitted(&self) -> bool
+pub fn alloc::boxed::Box<T>::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+impl<T: skidact_os::input::ForegroundInputBackend + ?core::marker::Sized> skidact_os::input::ForegroundInputBackend for alloc::rcs::arc::Arc<T>
+pub fn alloc::rcs::arc::Arc<T>::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::is_permitted(&self) -> bool
+pub fn alloc::rcs::arc::Arc<T>::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+pub mod skidact_os::mock
+#[non_exhaustive] pub enum skidact_os::mock::RecordedAxAction
+pub skidact_os::mock::RecordedAxAction::Other
+pub skidact_os::mock::RecordedAxAction::Other::action: alloc::string::String
+pub skidact_os::mock::RecordedAxAction::Other::handle: alloc::string::String
+pub skidact_os::mock::RecordedAxAction::Press
+pub skidact_os::mock::RecordedAxAction::Press::handle: alloc::string::String
+pub skidact_os::mock::RecordedAxAction::SetValue
+pub skidact_os::mock::RecordedAxAction::SetValue::handle: alloc::string::String
+pub skidact_os::mock::RecordedAxAction::SetValue::value: alloc::string::String
+impl core::clone::Clone for skidact_os::mock::RecordedAxAction
+pub fn skidact_os::mock::RecordedAxAction::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::mock::RecordedAxAction
+impl core::cmp::PartialEq for skidact_os::mock::RecordedAxAction
+pub fn skidact_os::mock::RecordedAxAction::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::mock::RecordedAxAction
+pub fn skidact_os::mock::RecordedAxAction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_os::mock::RecordedAxAction
+impl core::marker::Forget for skidact_os::mock::RecordedAxAction
+impl core::marker::Freeze for skidact_os::mock::RecordedAxAction
+impl core::marker::Move for skidact_os::mock::RecordedAxAction
+impl core::marker::Send for skidact_os::mock::RecordedAxAction
+impl core::marker::Sync for skidact_os::mock::RecordedAxAction
+impl core::marker::Unpin for skidact_os::mock::RecordedAxAction
+impl core::marker::UnsafeUnpin for skidact_os::mock::RecordedAxAction
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::mock::RecordedAxAction
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::mock::RecordedAxAction
+pub struct skidact_os::mock::MockCapture
+impl skidact_os::mock::MockCapture
+pub fn skidact_os::mock::MockCapture::add_window(&self, i32, u64, u32, u32)
+pub fn skidact_os::mock::MockCapture::new() -> Self
+pub fn skidact_os::mock::MockCapture::set_displays(&self, alloc::vec::Vec<skidact_os::capture::DisplayInfo>)
+pub fn skidact_os::mock::MockCapture::set_fault(&self, core::option::Option<skidact_os::error::OsError>)
+pub fn skidact_os::mock::MockCapture::set_fill_byte(&self, u8)
+pub fn skidact_os::mock::MockCapture::set_permitted(&self, bool)
+impl core::clone::Clone for skidact_os::mock::MockCapture
+pub fn skidact_os::mock::MockCapture::clone(&self) -> Self
+impl core::default::Default for skidact_os::mock::MockCapture
+pub fn skidact_os::mock::MockCapture::default() -> Self
+impl core::fmt::Debug for skidact_os::mock::MockCapture
+pub fn skidact_os::mock::MockCapture::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::capture::ScreenCapture for skidact_os::mock::MockCapture
+pub fn skidact_os::mock::MockCapture::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockCapture::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockCapture::is_permitted(&self) -> bool
+pub fn skidact_os::mock::MockCapture::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::mock::MockCapture
+impl core::marker::Freeze for skidact_os::mock::MockCapture
+impl core::marker::Move for skidact_os::mock::MockCapture
+impl core::marker::Send for skidact_os::mock::MockCapture
+impl core::marker::Sync for skidact_os::mock::MockCapture
+impl core::marker::Unpin for skidact_os::mock::MockCapture
+impl core::marker::UnsafeUnpin for skidact_os::mock::MockCapture
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::mock::MockCapture
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::mock::MockCapture
+pub struct skidact_os::mock::MockClipboard
+impl skidact_os::mock::MockClipboard
+pub fn skidact_os::mock::MockClipboard::current_formats(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn skidact_os::mock::MockClipboard::current_utis(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn skidact_os::mock::MockClipboard::new() -> Self
+pub fn skidact_os::mock::MockClipboard::set_has_promise(&self, bool)
+impl core::clone::Clone for skidact_os::mock::MockClipboard
+pub fn skidact_os::mock::MockClipboard::clone(&self) -> Self
+impl core::default::Default for skidact_os::mock::MockClipboard
+pub fn skidact_os::mock::MockClipboard::default() -> Self
+impl core::fmt::Debug for skidact_os::mock::MockClipboard
+pub fn skidact_os::mock::MockClipboard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::clipboard::Clipboard for skidact_os::mock::MockClipboard
+pub fn skidact_os::mock::MockClipboard::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockClipboard::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::mock::MockClipboard
+impl core::marker::Freeze for skidact_os::mock::MockClipboard
+impl core::marker::Move for skidact_os::mock::MockClipboard
+impl core::marker::Send for skidact_os::mock::MockClipboard
+impl core::marker::Sync for skidact_os::mock::MockClipboard
+impl core::marker::Unpin for skidact_os::mock::MockClipboard
+impl core::marker::UnsafeUnpin for skidact_os::mock::MockClipboard
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::mock::MockClipboard
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::mock::MockClipboard
+pub struct skidact_os::mock::MockInputBackend
+impl skidact_os::mock::MockInputBackend
+pub fn skidact_os::mock::MockInputBackend::events(&self) -> alloc::vec::Vec<skidact_os::mock::RecordedInputEvent>
+pub fn skidact_os::mock::MockInputBackend::new() -> Self
+pub fn skidact_os::mock::MockInputBackend::set_fail_events(&self, bool)
+pub fn skidact_os::mock::MockInputBackend::set_permitted(&self, bool)
+impl core::clone::Clone for skidact_os::mock::MockInputBackend
+pub fn skidact_os::mock::MockInputBackend::clone(&self) -> Self
+impl core::default::Default for skidact_os::mock::MockInputBackend
+pub fn skidact_os::mock::MockInputBackend::default() -> Self
+impl core::fmt::Debug for skidact_os::mock::MockInputBackend
+pub fn skidact_os::mock::MockInputBackend::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::input::ForegroundInputBackend for skidact_os::mock::MockInputBackend
+pub fn skidact_os::mock::MockInputBackend::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockInputBackend::is_permitted(&self) -> bool
+pub fn skidact_os::mock::MockInputBackend::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::mock::MockInputBackend
+impl core::marker::Freeze for skidact_os::mock::MockInputBackend
+impl core::marker::Move for skidact_os::mock::MockInputBackend
+impl core::marker::Send for skidact_os::mock::MockInputBackend
+impl core::marker::Sync for skidact_os::mock::MockInputBackend
+impl core::marker::Unpin for skidact_os::mock::MockInputBackend
+impl core::marker::UnsafeUnpin for skidact_os::mock::MockInputBackend
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::mock::MockInputBackend
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::mock::MockInputBackend
+pub struct skidact_os::mock::MockOs
+impl skidact_os::mock::MockOs
+pub fn skidact_os::mock::MockOs::action_log(&self) -> alloc::vec::Vec<skidact_os::mock::RecordedAxAction>
+pub fn skidact_os::mock::MockOs::add_window(&self, skidact_os::ax::WindowInfo, skidact_os::ax::AxNode)
+pub fn skidact_os::mock::MockOs::mutate_live_title(&self, &str, core::option::Option<alloc::string::String>)
+pub fn skidact_os::mock::MockOs::new() -> Self
+pub fn skidact_os::mock::MockOs::set_doctor_report(&self, skidact_os::doctor::DoctorReport)
+pub fn skidact_os::mock::MockOs::set_fault_flags(&self, bool, bool)
+pub fn skidact_os::mock::MockOs::set_focused_pid(&self, core::option::Option<i32>)
+pub fn skidact_os::mock::MockOs::set_trusted(&self, bool)
+pub fn skidact_os::mock::MockOs::with_ax_config(skidact_os::ax::AxConfig) -> Self
+impl core::clone::Clone for skidact_os::mock::MockOs
+pub fn skidact_os::mock::MockOs::clone(&self) -> Self
+impl core::default::Default for skidact_os::mock::MockOs
+pub fn skidact_os::mock::MockOs::default() -> Self
+impl core::fmt::Debug for skidact_os::mock::MockOs
+pub fn skidact_os::mock::MockOs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::ax::BackgroundAx for skidact_os::mock::MockOs
+pub fn skidact_os::mock::MockOs::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::is_trusted(&self) -> bool
+pub fn skidact_os::mock::MockOs::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+impl skidact_os::doctor::OsDoctor for skidact_os::mock::MockOs
+pub fn skidact_os::mock::MockOs::check(&self) -> skidact_os::doctor::DoctorReport
+impl core::marker::Forget for skidact_os::mock::MockOs
+impl core::marker::Freeze for skidact_os::mock::MockOs
+impl core::marker::Move for skidact_os::mock::MockOs
+impl core::marker::Send for skidact_os::mock::MockOs
+impl core::marker::Sync for skidact_os::mock::MockOs
+impl core::marker::Unpin for skidact_os::mock::MockOs
+impl core::marker::UnsafeUnpin for skidact_os::mock::MockOs
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::mock::MockOs
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::mock::MockOs
+pub type skidact_os::mock::RecordedInputEvent = skidact_os::input::InputEvent
+pub mod skidact_os::platform
+pub mod skidact_os::platform::linux
+pub struct skidact_os::platform::linux::LinuxClipboard
+impl skidact_os::clipboard::NativeClipboard
+pub fn skidact_os::clipboard::NativeClipboard::general() -> Self
+pub fn skidact_os::clipboard::NativeClipboard::shutdown(&self)
+impl core::fmt::Debug for skidact_os::clipboard::NativeClipboard
+pub fn skidact_os::clipboard::NativeClipboard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::clipboard::Clipboard for skidact_os::clipboard::NativeClipboard
+pub fn skidact_os::clipboard::NativeClipboard::available_formats(&self) -> core::result::Result<skidact_os::clipboard::ClipboardFormats, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::clear(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_format(&self, &str) -> core::result::Result<core::option::Option<skidact_core::bytes::SharedBytes>, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_format_with_revision(&self, &str) -> core::result::Result<skidact_os::clipboard::ClipboardRead, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_text(&self) -> core::result::Result<core::option::Option<alloc::string::String>, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::read_text_with_revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardText, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::restore_if_revision(&self, &skidact_os::clipboard::ClipboardSnapshot, skidact_os::clipboard::ClipboardRevision) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::restore_if_unchanged(&self, &skidact_os::clipboard::ClipboardSnapshot) -> core::result::Result<bool, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::revision(&self) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::snapshot(&self, usize) -> core::result::Result<skidact_os::clipboard::ClipboardSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_entries(&self, &[skidact_os::clipboard::ClipboardEntry]) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_entries_with_options(&self, &[skidact_os::clipboard::ClipboardEntry], skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+pub fn skidact_os::clipboard::NativeClipboard::write_text(&self, &str, skidact_os::clipboard::ClipboardWriteOptions) -> core::result::Result<skidact_os::clipboard::ClipboardRevision, skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::clipboard::NativeClipboard
+impl !core::marker::Freeze for skidact_os::clipboard::NativeClipboard
+impl core::marker::Move for skidact_os::clipboard::NativeClipboard
+impl core::marker::Send for skidact_os::clipboard::NativeClipboard
+impl core::marker::Sync for skidact_os::clipboard::NativeClipboard
+impl core::marker::Unpin for skidact_os::clipboard::NativeClipboard
+impl core::marker::UnsafeUnpin for skidact_os::clipboard::NativeClipboard
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::clipboard::NativeClipboard
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::clipboard::NativeClipboard
+pub struct skidact_os::platform::linux::LinuxInputBackend
+impl skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::new(&skidact_os::input::ForegroundFocusConsent) -> Self
+impl core::clone::Clone for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::clone(&self) -> Self
+impl core::default::Default for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::default() -> Self
+impl core::fmt::Debug for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::input::ForegroundInputBackend for skidact_os::input::NativeInputBackend
+pub fn skidact_os::input::NativeInputBackend::cursor_position(&self) -> core::result::Result<skidact_os::input::CursorPosition, skidact_os::error::OsError>
+pub fn skidact_os::input::NativeInputBackend::is_permitted(&self) -> bool
+pub fn skidact_os::input::NativeInputBackend::send_event(&self, skidact_os::input::InputEvent) -> core::result::Result<(), skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::input::NativeInputBackend
+impl core::marker::Freeze for skidact_os::input::NativeInputBackend
+impl core::marker::Move for skidact_os::input::NativeInputBackend
+impl core::marker::Send for skidact_os::input::NativeInputBackend
+impl core::marker::Sync for skidact_os::input::NativeInputBackend
+impl core::marker::Unpin for skidact_os::input::NativeInputBackend
+impl core::marker::UnsafeUnpin for skidact_os::input::NativeInputBackend
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::NativeInputBackend
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::NativeInputBackend
+pub struct skidact_os::platform::linux::NativeAx
+impl skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::new() -> core::result::Result<Self, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::shutdown(&self)
+pub fn skidact_os::ax::NativeAx::with_config(skidact_os::ax::AxConfig) -> core::result::Result<Self, skidact_os::error::OsError>
+impl core::fmt::Debug for skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::drop(&mut self)
+impl skidact_os::ax::BackgroundAx for skidact_os::ax::NativeAx
+pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::is_trusted(&self) -> bool
+pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::ax::NativeAx
+impl !core::marker::Freeze for skidact_os::ax::NativeAx
+impl core::marker::Move for skidact_os::ax::NativeAx
+impl core::marker::Send for skidact_os::ax::NativeAx
+impl core::marker::Sync for skidact_os::ax::NativeAx
+impl core::marker::Unpin for skidact_os::ax::NativeAx
+impl core::marker::UnsafeUnpin for skidact_os::ax::NativeAx
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::NativeAx
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::NativeAx
+pub struct skidact_os::platform::linux::NativeOsDoctor
+impl core::clone::Clone for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::clone(&self) -> Self
+impl core::default::Default for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::default() -> Self
+impl core::fmt::Debug for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::doctor::NativeOsDoctor
+impl skidact_os::doctor::OsDoctor for skidact_os::doctor::NativeOsDoctor
+pub fn skidact_os::doctor::NativeOsDoctor::check(&self) -> skidact_os::doctor::DoctorReport
+impl core::marker::Forget for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Freeze for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Move for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Send for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Sync for skidact_os::doctor::NativeOsDoctor
+impl core::marker::Unpin for skidact_os::doctor::NativeOsDoctor
+impl core::marker::UnsafeUnpin for skidact_os::doctor::NativeOsDoctor
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::doctor::NativeOsDoctor
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::doctor::NativeOsDoctor
+pub struct skidact_os::platform::linux::NativeScreenCapture
+impl skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::new() -> Self
+impl core::clone::Clone for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::clone(&self) -> Self
+impl core::default::Default for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::default() -> Self
+impl core::fmt::Debug for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_os::capture::ScreenCapture for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::capture::NativeScreenCapture::active_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+pub fn skidact_os::capture::NativeScreenCapture::capture(&self, skidact_os::capture::CaptureTarget, skidact_os::capture::CaptureOptions) -> core::result::Result<skidact_os::capture::RawFrame, skidact_os::error::OsError>
+pub fn skidact_os::capture::NativeScreenCapture::is_permitted(&self) -> bool
+pub fn skidact_os::capture::NativeScreenCapture::list_displays(&self) -> core::result::Result<alloc::vec::Vec<skidact_os::capture::DisplayInfo>, skidact_os::error::OsError>
+impl core::marker::Forget for skidact_os::capture::NativeScreenCapture
+impl core::marker::Freeze for skidact_os::capture::NativeScreenCapture
+impl core::marker::Move for skidact_os::capture::NativeScreenCapture
+impl core::marker::Send for skidact_os::capture::NativeScreenCapture
+impl core::marker::Sync for skidact_os::capture::NativeScreenCapture
+impl core::marker::Unpin for skidact_os::capture::NativeScreenCapture
+impl core::marker::UnsafeUnpin for skidact_os::capture::NativeScreenCapture
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::NativeScreenCapture
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::NativeScreenCapture
+pub struct skidact_os::PhysicalSize
+impl skidact_os::PhysicalSize
+pub const fn skidact_os::PhysicalSize::height(&self) -> u32
+pub const fn skidact_os::PhysicalSize::new(u32, u32) -> Self
+pub const fn skidact_os::PhysicalSize::width(&self) -> u32
+impl core::clone::Clone for skidact_os::PhysicalSize
+pub fn skidact_os::PhysicalSize::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::PhysicalSize
+impl core::cmp::PartialEq for skidact_os::PhysicalSize
+pub fn skidact_os::PhysicalSize::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::PhysicalSize
+pub fn skidact_os::PhysicalSize::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::PhysicalSize
+pub fn skidact_os::PhysicalSize::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::PhysicalSize
+impl core::marker::StructuralPartialEq for skidact_os::PhysicalSize
+impl serde_core::ser::Serialize for skidact_os::PhysicalSize
+pub fn skidact_os::PhysicalSize::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::PhysicalSize
+pub fn skidact_os::PhysicalSize::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::PhysicalSize
+impl core::marker::Freeze for skidact_os::PhysicalSize
+impl core::marker::Move for skidact_os::PhysicalSize
+impl core::marker::Send for skidact_os::PhysicalSize
+impl core::marker::Sync for skidact_os::PhysicalSize
+impl core::marker::Unpin for skidact_os::PhysicalSize
+impl core::marker::UnsafeUnpin for skidact_os::PhysicalSize
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::PhysicalSize
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::PhysicalSize
+pub struct skidact_os::Rect
+impl skidact_os::Rect
+pub const fn skidact_os::Rect::height(&self) -> u32
+pub const fn skidact_os::Rect::new(i32, i32, u32, u32) -> Self
+pub fn skidact_os::Rect::to_physical_px(&self, u32) -> skidact_os::PhysicalSize
+pub const fn skidact_os::Rect::width(&self) -> u32
+pub const fn skidact_os::Rect::x(&self) -> i32
+pub const fn skidact_os::Rect::y(&self) -> i32
+impl core::clone::Clone for skidact_os::Rect
+pub fn skidact_os::Rect::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::Rect
+impl core::cmp::PartialEq for skidact_os::Rect
+pub fn skidact_os::Rect::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::Rect
+pub fn skidact_os::Rect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_os::Rect
+impl core::marker::StructuralPartialEq for skidact_os::Rect
+impl serde_core::ser::Serialize for skidact_os::Rect
+pub fn skidact_os::Rect::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::Rect
+pub fn skidact_os::Rect::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::Rect
+impl core::marker::Freeze for skidact_os::Rect
+impl core::marker::Move for skidact_os::Rect
+impl core::marker::Send for skidact_os::Rect
+impl core::marker::Sync for skidact_os::Rect
+impl core::marker::Unpin for skidact_os::Rect
+impl core::marker::UnsafeUnpin for skidact_os::Rect
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::Rect
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::Rect
+pub struct skidact_os::WindowId
+impl skidact_os::WindowId
+pub const fn skidact_os::WindowId::new(i32, u64) -> Self
+pub const fn skidact_os::WindowId::os_window_id(&self) -> u64
+pub const fn skidact_os::WindowId::pid(&self) -> i32
+impl core::clone::Clone for skidact_os::WindowId
+pub fn skidact_os::WindowId::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::WindowId
+impl core::cmp::PartialEq for skidact_os::WindowId
+pub fn skidact_os::WindowId::eq(&self, &Self) -> bool
+impl core::convert::From<skidact_os::WindowId> for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::from(skidact_os::WindowId) -> Self
+impl core::fmt::Debug for skidact_os::WindowId
+pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::WindowId
+pub fn skidact_os::WindowId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::WindowId
+impl core::marker::StructuralPartialEq for skidact_os::WindowId
+impl serde_core::ser::Serialize for skidact_os::WindowId
+pub fn skidact_os::WindowId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::WindowId
+pub fn skidact_os::WindowId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::WindowId
+impl core::marker::Freeze for skidact_os::WindowId
+impl core::marker::Move for skidact_os::WindowId
+impl core::marker::Send for skidact_os::WindowId
+impl core::marker::Sync for skidact_os::WindowId
+impl core::marker::Unpin for skidact_os::WindowId
+impl core::marker::UnsafeUnpin for skidact_os::WindowId
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::WindowId
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::WindowId

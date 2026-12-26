@@ -45,11 +45,12 @@ async fn skip_bounded_bytes(recv: &mut RecvStream, mut len: usize) -> Result<(),
     Ok(())
 }
 
+fn proto_err(msg: &str) -> NetError {
+    NetError::with_detail(NetErrorKind::Protocol, msg)
+}
+
 fn rej_proto(msg: &str) -> (u8, NetError) {
-    (
-        ACK_REJECTED,
-        NetError::with_detail(NetErrorKind::Protocol, msg),
-    )
+    (ACK_REJECTED, proto_err(msg))
 }
 
 async fn read_exact_rej(r0: &mut RecvStream, buf: &mut [u8]) -> Result<(), (u8, NetError)> {
@@ -66,10 +67,7 @@ pub(crate) async fn client_handshake(
 ) -> Result<(), NetError> {
     let ticket_bytes = ticket.expose_bytes();
     if ticket_bytes.is_empty() || ticket_bytes.len() > MAX_TICKET_BYTES {
-        return Err(NetError::with_detail(
-            NetErrorKind::Protocol,
-            "invalid ticket length",
-        ));
+        return Err(proto_err("invalid ticket length"));
     }
     timeout(io_timeout, async {
         let (mut s0, mut r0) = conn.open_bi().await.map_err(NetError::transport)?;
@@ -87,57 +85,50 @@ pub(crate) async fn client_handshake(
         match r0.read_exact(&mut ack).await {
             Ok(()) => {
                 if ack[0] != HANDSHAKE_VER {
-                    return Err(NetError::with_detail(
-                        NetErrorKind::Protocol,
-                        "unsupported handshake ack version",
-                    ));
+                    return Err(proto_err("unsupported handshake ack version"));
                 }
                 match ack[1] {
                     ACK_OK => Ok(()),
                     ACK_EXPIRED => Err(NetError::auth_kind(AuthErrorKind::Expired)),
-                    ACK_UNSUPPORTED_VERSION => Err(NetError::with_detail(
-                        NetErrorKind::Protocol,
-                        "unsupported handshake version",
-                    )),
-                    ACK_UNSUPPORTED_CRITICAL_TLV => Err(NetError::with_detail(
-                        NetErrorKind::Protocol,
-                        "unsupported critical handshake TLV",
-                    )),
+                    ACK_UNSUPPORTED_VERSION => Err(proto_err("unsupported handshake version")),
+                    ACK_UNSUPPORTED_CRITICAL_TLV => {
+                        Err(proto_err("unsupported critical handshake TLV"))
+                    }
                     _ => Err(NetError::with_detail(
                         NetErrorKind::Rejected,
                         "handshake rejected",
                     )),
                 }
             }
-            Err(e) => match conn.close_reason() {
-                Some(ConnectionError::ApplicationClosed(ApplicationClose {
-                    error_code, ..
-                })) => match u32::try_from(error_code.into_inner()).ok() {
-                    Some(CAPACITY_EXCEEDED) => Err(NetError::new(NetErrorKind::CapacityExceeded)),
-                    Some(EXPIRED) => Err(NetError::auth_kind(AuthErrorKind::Expired)),
-                    Some(REVOKED) => Err(NetError::with_detail(
-                        NetErrorKind::Rejected,
-                        format!("handshake rejected: {e}"),
-                    )),
-                    Some(BAD_REQUEST) => Err(NetError::with_detail(
-                        NetErrorKind::Protocol,
-                        format!("handshake protocol error: {e}"),
-                    )),
-                    Some(TIMEOUT_OR_CANCEL) => Err(NetError::new(NetErrorKind::Timeout)),
-                    _ => Err(NetError::with_detail(
-                        NetErrorKind::Transport,
-                        format!("handshake read failed: {e}"),
-                    )),
-                },
-                _ => Err(NetError::with_detail(
-                    NetErrorKind::Transport,
-                    format!("handshake read failed: {e}"),
-                )),
-            },
+            Err(e) => Err(map_read_err(conn, e)),
         }
     })
     .await
     .map_err(|_| NetError::new(NetErrorKind::Timeout))?
+}
+
+fn map_read_err(conn: &Connection, e: impl std::fmt::Display) -> NetError {
+    if let Some(ConnectionError::ApplicationClosed(ApplicationClose { error_code, .. })) =
+        conn.close_reason()
+    {
+        match u32::try_from(error_code.into_inner()).ok() {
+            Some(CAPACITY_EXCEEDED) => return NetError::new(NetErrorKind::CapacityExceeded),
+            Some(EXPIRED) => return NetError::auth_kind(AuthErrorKind::Expired),
+            Some(REVOKED) => {
+                return NetError::with_detail(
+                    NetErrorKind::Rejected,
+                    format!("handshake rejected: {e}"),
+                );
+            }
+            Some(BAD_REQUEST) => return proto_err(&format!("handshake protocol error: {e}")),
+            Some(TIMEOUT_OR_CANCEL) => return NetError::new(NetErrorKind::Timeout),
+            _ => {}
+        }
+    }
+    NetError::with_detail(
+        NetErrorKind::Transport,
+        format!("handshake read failed: {e}"),
+    )
 }
 
 async fn read_handshake_ticket(r0: &mut RecvStream) -> Result<Vec<u8>, (u8, NetError)> {

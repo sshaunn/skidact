@@ -9,6 +9,11 @@ repository = "https://github.com/sshaunn/skidact"
 readme = "../../README.md"
 keywords = ["ed25519", "capabilities", "security", "canonical-json", "zero-trust"]
 categories = ["authentication", "cryptography"]
+exclude = ["tests/arch_invariants.rs"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
@@ -34,4 +39,8 @@ workspace = true
 [[bench]]
 name = "core_perf"
 harness = false
+required-features = ["canonical"]
+
+[[example]]
+name = "ticket_gate"
 required-features = ["canonical"]

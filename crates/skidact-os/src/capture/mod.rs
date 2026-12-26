@@ -1,6 +1,8 @@
 mod frame;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_pixel;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

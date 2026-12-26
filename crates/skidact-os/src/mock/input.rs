@@ -36,15 +36,11 @@ impl MockInputBackend {
     }
 
     pub fn set_permitted(&self, permitted: bool) {
-        if let Ok(mut g) = self.state.lock() {
-            g.permitted = permitted;
-        }
+        self.set_state(|g| g.permitted = permitted);
     }
 
     pub fn set_fail_events(&self, fail: bool) {
-        if let Ok(mut g) = self.state.lock() {
-            g.fail_events = fail;
-        }
+        self.set_state(|g| g.fail_events = fail);
     }
 
     #[must_use]

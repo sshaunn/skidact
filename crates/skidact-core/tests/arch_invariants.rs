@@ -489,3 +489,57 @@ fn invariant_10_forbid_expect_used_in_crate_libs() {
         );
     }
 }
+
+#[test]
+fn invariant_11_crate_licenses_and_fixtures_match_root() {
+    let Ok(root) = workspace_root() else {
+        panic!("workspace_root failed");
+    };
+
+    for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
+        let root_bytes = fs::read(root.join(license))
+            .unwrap_or_else(|e| panic!("failed to read root {license}: {e}"));
+        for crate_name in ["skidact-core", "skidact-net", "skidact-os"] {
+            let crate_license = root.join("crates").join(crate_name).join(license);
+            let crate_bytes = fs::read(&crate_license)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", crate_license.display()));
+            assert_eq!(
+                crate_bytes,
+                root_bytes,
+                "{} must be byte-identical to root {}",
+                crate_license.display(),
+                license
+            );
+        }
+    }
+
+    let compat_dir = root.join("compat/v1.0");
+    let fixtures_dir = root.join("crates/skidact-core/tests/fixtures/v1.0");
+    let compat_entries = fs::read_dir(&compat_dir)
+        .unwrap_or_else(|e| panic!("failed to read_dir {}: {e}", compat_dir.display()));
+    let mut checked = 0usize;
+    for entry in compat_entries {
+        let entry = entry.unwrap_or_else(|e| panic!("read_dir entry error: {e}"));
+        let src = entry.path();
+        if src.is_file() {
+            let name = entry.file_name();
+            let dst = fixtures_dir.join(&name);
+            let src_bytes =
+                fs::read(&src).unwrap_or_else(|e| panic!("failed to read {}: {e}", src.display()));
+            let dst_bytes =
+                fs::read(&dst).unwrap_or_else(|e| panic!("failed to read {}: {e}", dst.display()));
+            assert_eq!(
+                dst_bytes,
+                src_bytes,
+                "{} must be byte-identical to {}",
+                dst.display(),
+                src.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 3,
+        "expected at least 3 compat/v1.0 fixture files, found {checked}"
+    );
+}

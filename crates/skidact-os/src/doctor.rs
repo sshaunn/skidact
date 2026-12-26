@@ -178,26 +178,15 @@ fn probe_atspi_bus() -> bool {
 
 #[cfg(target_os = "linux")]
 fn probe_x11() -> Option<X11Probe> {
-    use x11rb::connection::Connection as _;
+    use crate::platform::linux_x11::{connect_x11_root, query_ext};
     use x11rb::protocol::randr::ConnectionExt as _;
-    use x11rb::protocol::xproto::ConnectionExt as _;
 
-    let (conn, screen_num) = x11rb::connect(None).ok()?;
-    let xtest_present = conn
-        .query_extension(b"XTEST")
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .is_some_and(|r| r.present);
-    let xwayland_ext = conn
-        .query_extension(b"XWAYLAND")
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .is_some_and(|r| r.present);
+    let (conn, _, root) = connect_x11_root().ok()?;
+    let xtest_present = query_ext(&conn, b"XTEST");
+    let xwayland_ext = query_ext(&conn, b"XWAYLAND");
     let xwayland_randr = conn
-        .setup()
-        .roots
-        .get(screen_num)
-        .and_then(|s| conn.randr_get_screen_resources_current(s.root).ok())
+        .randr_get_screen_resources_current(root)
+        .ok()
         .and_then(|c| c.reply().ok())
         .is_some_and(|res| {
             res.outputs.into_iter().any(|output| {

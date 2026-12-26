@@ -58,3 +58,47 @@ pub(crate) fn connect_atspi() -> Result<zbus::blocking::Connection, crate::error
         .and_then(zbus::blocking::connection::Builder::build)
         .map_err(|_| crate::error::OsError::not_trusted())
 }
+
+#[cfg(all(
+    target_os = "linux",
+    any(
+        feature = "ax",
+        feature = "capture",
+        feature = "clipboard",
+        feature = "foreground-input",
+        feature = "doctor"
+    )
+))]
+pub(crate) mod linux_x11 {
+    use x11rb::connection::Connection as _;
+    use x11rb::rust_connection::RustConnection;
+
+    use crate::error::OsError;
+
+    pub(crate) fn connect_x11_root() -> Result<(RustConnection, usize, u32), OsError> {
+        let (conn, screen_num) = x11rb::connect(None)
+            .map_err(|e| OsError::action_failed(format!("x11 connect: {e}")))?;
+        let root = conn
+            .setup()
+            .roots
+            .get(screen_num)
+            .ok_or_else(|| OsError::action_failed("missing x11 screen"))?
+            .root;
+        Ok((conn, screen_num, root))
+    }
+
+    #[cfg(any(feature = "ax", feature = "clipboard"))]
+    pub(crate) fn intern_atom(conn: &RustConnection, name: &[u8]) -> Result<u32, OsError> {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        Ok(conn.intern_atom(false, name)?.reply()?.atom)
+    }
+
+    #[cfg(any(feature = "capture", feature = "foreground-input", feature = "doctor"))]
+    pub(crate) fn query_ext(conn: &RustConnection, name: &[u8]) -> bool {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        conn.query_extension(name)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| r.present)
+    }
+}

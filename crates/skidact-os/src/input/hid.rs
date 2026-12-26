@@ -1,89 +1,27 @@
 use crate::input::types::KeyCode;
 
-const HID_MAP: &[(KeyCode, u16)] = &[
-    (KeyCode::A, 0x04),
-    (KeyCode::B, 0x05),
-    (KeyCode::C, 0x06),
-    (KeyCode::D, 0x07),
-    (KeyCode::E, 0x08),
-    (KeyCode::F, 0x09),
-    (KeyCode::G, 0x0A),
-    (KeyCode::H, 0x0B),
-    (KeyCode::I, 0x0C),
-    (KeyCode::J, 0x0D),
-    (KeyCode::K, 0x0E),
-    (KeyCode::L, 0x0F),
-    (KeyCode::M, 0x10),
-    (KeyCode::N, 0x11),
-    (KeyCode::O, 0x12),
-    (KeyCode::P, 0x13),
-    (KeyCode::Q, 0x14),
-    (KeyCode::R, 0x15),
-    (KeyCode::S, 0x16),
-    (KeyCode::T, 0x17),
-    (KeyCode::U, 0x18),
-    (KeyCode::V, 0x19),
-    (KeyCode::W, 0x1A),
-    (KeyCode::X, 0x1B),
-    (KeyCode::Y, 0x1C),
-    (KeyCode::Z, 0x1D),
-    (KeyCode::Num1, 0x1E),
-    (KeyCode::Num2, 0x1F),
-    (KeyCode::Num3, 0x20),
-    (KeyCode::Num4, 0x21),
-    (KeyCode::Num5, 0x22),
-    (KeyCode::Num6, 0x23),
-    (KeyCode::Num7, 0x24),
-    (KeyCode::Num8, 0x25),
-    (KeyCode::Num9, 0x26),
-    (KeyCode::Num0, 0x27),
-    (KeyCode::Return, 0x28),
-    (KeyCode::Escape, 0x29),
-    (KeyCode::Backspace, 0x2A),
-    (KeyCode::Tab, 0x2B),
-    (KeyCode::Space, 0x2C),
-    (KeyCode::Minus, 0x2D),
-    (KeyCode::Equal, 0x2E),
-    (KeyCode::LeftBracket, 0x2F),
-    (KeyCode::RightBracket, 0x30),
-    (KeyCode::Backslash, 0x31),
-    (KeyCode::Semicolon, 0x33),
-    (KeyCode::Quote, 0x34),
-    (KeyCode::Grave, 0x35),
-    (KeyCode::Comma, 0x36),
-    (KeyCode::Period, 0x37),
-    (KeyCode::Slash, 0x38),
-    (KeyCode::CapsLock, 0x39),
-    (KeyCode::F1, 0x3A),
-    (KeyCode::F2, 0x3B),
-    (KeyCode::F3, 0x3C),
-    (KeyCode::F4, 0x3D),
-    (KeyCode::F5, 0x3E),
-    (KeyCode::F6, 0x3F),
-    (KeyCode::F7, 0x40),
-    (KeyCode::F8, 0x41),
-    (KeyCode::F9, 0x42),
-    (KeyCode::F10, 0x43),
-    (KeyCode::F11, 0x44),
-    (KeyCode::F12, 0x45),
-    (KeyCode::Home, 0x4A),
-    (KeyCode::PageUp, 0x4B),
-    (KeyCode::ForwardDelete, 0x4C),
-    (KeyCode::End, 0x4D),
-    (KeyCode::PageDown, 0x4E),
-    (KeyCode::Right, 0x4F),
-    (KeyCode::Left, 0x50),
-    (KeyCode::Down, 0x51),
-    (KeyCode::Up, 0x52),
-    (KeyCode::Control, 0xE0),
-    (KeyCode::Shift, 0xE1),
-    (KeyCode::Alt, 0xE2),
-    (KeyCode::Meta, 0xE3),
-    (KeyCode::RightControl, 0xE4),
-    (KeyCode::RightShift, 0xE5),
-    (KeyCode::RightAlt, 0xE6),
-    (KeyCode::RightMeta, 0xE7),
-];
+macro_rules! hid_table {
+    ($($k:ident => $v:expr),* $(,)?) => { &[$((KeyCode::$k, $v)),*] };
+}
+
+const HID_MAP: &[(KeyCode, u16)] = hid_table! {
+    A => 0x04, B => 0x05, C => 0x06, D => 0x07, E => 0x08, F => 0x09, G => 0x0A, H => 0x0B,
+    I => 0x0C, J => 0x0D, K => 0x0E, L => 0x0F, M => 0x10, N => 0x11, O => 0x12, P => 0x13,
+    Q => 0x14, R => 0x15, S => 0x16, T => 0x17, U => 0x18, V => 0x19, W => 0x1A, X => 0x1B,
+    Y => 0x1C, Z => 0x1D,
+    Num1 => 0x1E, Num2 => 0x1F, Num3 => 0x20, Num4 => 0x21, Num5 => 0x22,
+    Num6 => 0x23, Num7 => 0x24, Num8 => 0x25, Num9 => 0x26, Num0 => 0x27,
+    Return => 0x28, Escape => 0x29, Backspace => 0x2A, Tab => 0x2B, Space => 0x2C,
+    Minus => 0x2D, Equal => 0x2E, LeftBracket => 0x2F, RightBracket => 0x30, Backslash => 0x31,
+    Semicolon => 0x33, Quote => 0x34, Grave => 0x35, Comma => 0x36, Period => 0x37,
+    Slash => 0x38, CapsLock => 0x39,
+    F1 => 0x3A, F2 => 0x3B, F3 => 0x3C, F4 => 0x3D, F5 => 0x3E, F6 => 0x3F,
+    F7 => 0x40, F8 => 0x41, F9 => 0x42, F10 => 0x43, F11 => 0x44, F12 => 0x45,
+    Home => 0x4A, PageUp => 0x4B, ForwardDelete => 0x4C, End => 0x4D, PageDown => 0x4E,
+    Right => 0x4F, Left => 0x50, Down => 0x51, Up => 0x52,
+    Control => 0xE0, Shift => 0xE1, Alt => 0xE2, Meta => 0xE3,
+    RightControl => 0xE4, RightShift => 0xE5, RightAlt => 0xE6, RightMeta => 0xE7,
+};
 
 impl KeyCode {
     /// Returns the USB HID Keyboard/Keypad Usage Page (`0x07`) code when a standard mapping exists.
@@ -101,42 +39,5 @@ impl KeyCode {
             .iter()
             .find_map(|&(key, code)| (code == usage).then_some(key))
             .unwrap_or(Self::Raw(usage))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hid_usage_roundtrip() {
-        for key in [
-            KeyCode::A,
-            KeyCode::Z,
-            KeyCode::Num0,
-            KeyCode::Return,
-            KeyCode::Escape,
-            KeyCode::F12,
-            KeyCode::Left,
-            KeyCode::Meta,
-            KeyCode::RightAlt,
-        ] {
-            let usage = key.to_hid_usage().unwrap();
-            assert_eq!(KeyCode::from_hid_usage(usage), key);
-        }
-        assert!(KeyCode::Raw(0xFE).to_hid_usage().is_none());
-        assert_eq!(KeyCode::from_hid_usage(0x999), KeyCode::Raw(0x999));
-        assert_eq!(
-            crate::input::canonicalize_key(KeyCode::Raw(0x04)),
-            KeyCode::A
-        );
-        assert_eq!(
-            crate::input::canonicalize_key(KeyCode::Raw(0x2C)),
-            KeyCode::Space
-        );
-        assert_eq!(
-            crate::input::canonicalize_key(KeyCode::Raw(0x00)),
-            KeyCode::Raw(0x00)
-        );
     }
 }

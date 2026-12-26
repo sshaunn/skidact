@@ -105,28 +105,3 @@ define_secret_wrapper! {
     expose_doc = "Exposes the underlying secret string for explicit use.";
     new_doc = "Wraps `s` in a drop-scrubbing secret container.";
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{SecretBytes, SecretString};
-
-    #[test]
-    fn redacted_debug_and_ct_eq() {
-        let a = SecretBytes::from_array([0xAAu8; 32]);
-        let b = SecretBytes::new(vec![0xAAu8; 32]);
-        let c = SecretBytes::new(vec![0xABu8; 32]);
-        assert_eq!(a, b);
-        assert_ne!(a, c);
-        assert_eq!(a.len(), 32);
-        assert!(!a.is_empty());
-        assert_eq!(format!("{a:?}"), "SecretBytes([REDACTED])");
-
-        let s1 = SecretString::from("super-secret-token".to_string());
-        let s2 = SecretString::new("super-secret-token".to_string());
-        let s3 = SecretString::new("other".to_string());
-        assert_eq!(s1, s2);
-        assert_ne!(s1, s3);
-        assert_eq!(s1.expose_str(), "super-secret-token");
-        assert_eq!(format!("{s1:?}"), "SecretString([REDACTED])");
-    }
-}

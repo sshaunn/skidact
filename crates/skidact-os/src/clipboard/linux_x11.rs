@@ -21,6 +21,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::clipboard::ClipboardEntry;
 use crate::error::OsError;
+use crate::platform::linux_x11::intern_atom;
 
 pub(super) const READ_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const INCR_TIMEOUT: Duration = Duration::from_secs(5);
@@ -42,19 +43,17 @@ pub(crate) struct Atoms {
 
 impl Atoms {
     pub(crate) fn intern(conn: &RustConnection) -> Result<Self, OsError> {
-        let atom =
-            |n: &[u8]| -> Result<Atom, OsError> { Ok(conn.intern_atom(false, n)?.reply()?.atom) };
         Ok(Self {
-            clipboard: atom(b"CLIPBOARD")?,
-            targets: atom(b"TARGETS")?,
-            timestamp: atom(b"TIMESTAMP")?,
-            incr: atom(b"INCR")?,
-            utf8_string: atom(b"UTF8_STRING")?,
-            text: atom(b"TEXT")?,
-            text_plain: atom(b"text/plain")?,
-            text_plain_utf8: atom(b"text/plain;charset=utf-8")?,
-            prop: atom(b"SKIDACT_CLIP_PROP")?,
-            stop: atom(b"SKIDACT_CLIP_STOP")?,
+            clipboard: intern_atom(conn, b"CLIPBOARD")?,
+            targets: intern_atom(conn, b"TARGETS")?,
+            timestamp: intern_atom(conn, b"TIMESTAMP")?,
+            incr: intern_atom(conn, b"INCR")?,
+            utf8_string: intern_atom(conn, b"UTF8_STRING")?,
+            text: intern_atom(conn, b"TEXT")?,
+            text_plain: intern_atom(conn, b"text/plain")?,
+            text_plain_utf8: intern_atom(conn, b"text/plain;charset=utf-8")?,
+            prop: intern_atom(conn, b"SKIDACT_CLIP_PROP")?,
+            stop: intern_atom(conn, b"SKIDACT_CLIP_STOP")?,
         })
     }
 }
@@ -68,16 +67,7 @@ struct IncrTransfer {
     deadline: Instant,
 }
 
-pub(crate) fn create_hidden_window(
-    conn: &RustConnection,
-    screen_num: usize,
-) -> Result<u32, OsError> {
-    let root = conn
-        .setup()
-        .roots
-        .get(screen_num)
-        .ok_or_else(|| OsError::action_failed("missing x11 screen"))?
-        .root;
+pub(crate) fn create_hidden_window(conn: &RustConnection, root: u32) -> Result<u32, OsError> {
     let win = conn
         .generate_id()
         .map_err(|e| OsError::action_failed(format!("x11 generate_id: {e}")))?;

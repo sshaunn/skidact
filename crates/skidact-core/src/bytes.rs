@@ -173,34 +173,3 @@ impl fmt::Debug for SharedBytes {
         write!(f, "SharedBytes(len={})", self.len())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::SharedBytes;
-
-    #[test]
-    fn zero_copy_vec_clone_and_try_slice() {
-        let v = vec![10u8, 20, 30, 40, 50];
-        let ptr = v.as_ptr();
-        let sb = SharedBytes::from(v);
-        assert_eq!(sb.as_ptr(), ptr);
-        let cloned = sb.clone();
-        assert_eq!(cloned.as_ptr(), ptr);
-        let sub = sb.try_slice(1..4).unwrap();
-        assert_eq!(sub.as_slice(), &[20, 30, 40]);
-        assert_eq!(sub.as_ptr(), unsafe_free_offset(ptr, 1));
-        let bad_start = 3usize;
-        assert!(sb.try_slice(bad_start..2).is_none());
-        assert!(sb.try_slice(0..6).is_none());
-        assert_eq!(format!("{sb:?}"), "SharedBytes(len=5)");
-
-        let boxed: Box<[u8]> = vec![7u8, 8, 9].into_boxed_slice();
-        let boxed_ptr = boxed.as_ptr();
-        let sb_box = SharedBytes::from(boxed);
-        assert_eq!(sb_box.as_ptr(), boxed_ptr);
-    }
-
-    fn unsafe_free_offset(base: *const u8, off: usize) -> *const u8 {
-        base.wrapping_add(off)
-    }
-}

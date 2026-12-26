@@ -46,8 +46,11 @@ check_snapshot "net_all.txt" -p skidact-net --all-features
 if [[ "$(uname -s)" == "Darwin" ]]; then
     check_snapshot "os_all.txt" -p skidact-os --all-features
     check_snapshot "os_default.txt" -p skidact-os
+elif [[ "$(uname -s)" == "Linux" ]]; then
+    check_snapshot "os_linux_all.txt" -p skidact-os --all-features
+    check_snapshot "os_linux_default.txt" -p skidact-os
 else
-    echo "Skipping os_all.txt and os_default.txt on $(uname -s) (skidact_os::platform::macos is macOS-only; verified in verify-macos)."
+    echo "Skipping os_*.txt on $(uname -s) (platform-specific OS bindings verified in verify-macos and verify-linux)."
 fi
 
 if [[ "$DRIFT" -ne 0 ]]; then

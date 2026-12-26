@@ -223,14 +223,13 @@ mod tests {
         assert!(q.push(mk_frame("topic.a", 1)));
         assert_eq!(rx.dropped_count(), 1);
 
-        let f1 = rx.try_recv();
-        let f2 = rx.try_recv();
+        let (f1, f2) = (rx.try_recv(), rx.try_recv());
         assert_eq!(
-            f1.as_ref().map(|f| (f.topic.as_str(), f.seq)),
+            f1.as_ref().map(|f| (&*f.topic, f.seq)),
             Some(("topic.b", 2))
         );
         assert_eq!(
-            f2.as_ref().map(|f| (f.topic.as_str(), f.seq)),
+            f2.as_ref().map(|f| (&*f.topic, f.seq)),
             Some(("topic.a", 1))
         );
         assert!(rx.try_recv().is_none());

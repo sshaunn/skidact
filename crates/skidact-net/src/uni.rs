@@ -51,18 +51,16 @@ impl Drop for ResetOnDrop {
     }
 }
 
+fn not_sent(msg: impl Into<String>) -> UniSendError {
+    UniSendError::with_detail(UniSendErrorKind::NotSent, msg)
+}
+
 fn validate_send_args(st: &SessionState, topic: &str, payload: &[u8]) -> Result<u32, UniSendError> {
     if !validate_topic_name(topic) {
-        return Err(UniSendError::with_detail(
-            UniSendErrorKind::NotSent,
-            "invalid topic name",
-        ));
+        return Err(not_sent("invalid topic name"));
     }
     if st.cfg.max_uni_streams() == 0 {
-        return Err(UniSendError::with_detail(
-            UniSendErrorKind::NotSent,
-            "uni streams disabled",
-        ));
+        return Err(not_sent("uni streams disabled"));
     }
     if payload.len() > st.cfg.max_uni_bytes() {
         return Err(UniSendError::new(UniSendErrorKind::PayloadTooLarge));
@@ -126,9 +124,7 @@ async fn send_uni_with_permits(
             Err(UniSendError::with_detail(kind, format!("stopped: {code}")))
         }
         Ok(Err(UniWriteError::Closed)) => Err(UniSendError::new(UniSendErrorKind::Closed)),
-        Ok(Err(UniWriteError::Other(msg))) => {
-            Err(UniSendError::with_detail(UniSendErrorKind::NotSent, msg))
-        }
+        Ok(Err(UniWriteError::Other(msg))) => Err(not_sent(msg)),
         Err(_) => Err(UniSendError::new(UniSendErrorKind::Timeout)),
     }
 }

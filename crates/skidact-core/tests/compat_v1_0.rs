@@ -4,12 +4,13 @@ use std::path::PathBuf;
 
 use skidact_core::auth::NodeKeypair;
 
-const NODE_V0_BYTES: &[u8] = include_bytes!("../../../compat/v1.0/node_v0.key");
-const NODE_V1_BYTES: &[u8] = include_bytes!("../../../compat/v1.0/node_v1.key");
-const WAL_V1_BYTES: &[u8] = include_bytes!("../../../compat/v1.0/revocation_v1.wal");
+const NODE_V0_BYTES: &[u8] = include_bytes!("fixtures/v1.0/node_v0.key");
+const NODE_V1_BYTES: &[u8] = include_bytes!("fixtures/v1.0/node_v1.key");
+const WAL_V1_BYTES: &[u8] = include_bytes!("fixtures/v1.0/revocation_v1.wal");
+const VECTORS_JSON: &str = include_str!("fixtures/v1.0/vectors.json");
 
 fn compat_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../compat/v1.0")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.0")
 }
 
 #[test]
@@ -49,6 +50,71 @@ fn compat_v1_0_fixture_headers_and_lengths_are_frozen() {
 
     let v1_seed: [u8; 32] = core::array::from_fn(|i| 0x20 + i as u8);
     assert_eq!(&NODE_V1_BYTES[6..38], &v1_seed);
+    assert!(!VECTORS_JSON.is_empty());
+}
+
+#[cfg(feature = "canonical")]
+#[test]
+fn compat_v1_0_vectors_json_canonical_and_schema_hash() {
+    use skidact_core::auth::encode_hex;
+    use skidact_core::canonical::{StrictJsonErrorKind, canonicalize_json_str, schema_hash};
+
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(VECTORS_JSON) else {
+        panic!("vectors.json must be valid JSON");
+    };
+
+    let Some(valid_arr) = doc["canonical_json"]["valid"].as_array() else {
+        panic!("vectors.json missing canonical_json.valid array");
+    };
+    assert!(!valid_arr.is_empty());
+    for item in valid_arr {
+        let Some(input) = item["input"].as_str() else {
+            panic!("vector missing input");
+        };
+        let Some(expected) = item["expected"].as_str() else {
+            panic!("vector missing expected");
+        };
+        let Ok(got) = canonicalize_json_str(input) else {
+            panic!("canonicalize_json_str failed for {input:?}");
+        };
+        assert_eq!(got, expected, "mismatch for {input:?}");
+    }
+
+    let Some(invalid_arr) = doc["canonical_json"]["invalid"].as_array() else {
+        panic!("vectors.json missing canonical_json.invalid array");
+    };
+    assert!(!invalid_arr.is_empty());
+    for item in invalid_arr {
+        let Some(input) = item["input"].as_str() else {
+            panic!("invalid vector missing input");
+        };
+        let Some(expected_err) = item["error"].as_str() else {
+            panic!("invalid vector missing error");
+        };
+        let Err(err) = canonicalize_json_str(input) else {
+            panic!("expected error {expected_err} for {input:?}");
+        };
+        let expected_kind = match expected_err {
+            "DuplicateKey" => StrictJsonErrorKind::DuplicateKey,
+            "UnsafeNumber" => StrictJsonErrorKind::UnsafeNumber,
+            "DepthExceeded" => StrictJsonErrorKind::DepthExceeded,
+            "InvalidJson" => StrictJsonErrorKind::InvalidJson,
+            "InputTooLarge" => StrictJsonErrorKind::InputTooLarge,
+            other => panic!("unknown error kind in vectors.json: {other}"),
+        };
+        assert_eq!(err.kind(), expected_kind, "for {input:?}");
+    }
+
+    let Some(sh_input) = doc["blake3_schema_hash"]["input"].as_str() else {
+        panic!("vectors.json missing blake3_schema_hash.input");
+    };
+    let Some(sh_expected) = doc["blake3_schema_hash"]["expected_hex"].as_str() else {
+        panic!("vectors.json missing blake3_schema_hash.expected_hex");
+    };
+    let Ok(sh_bytes) = schema_hash(sh_input) else {
+        panic!("schema_hash failed");
+    };
+    assert_eq!(encode_hex(&sh_bytes), sh_expected);
 }
 
 #[cfg(unix)]

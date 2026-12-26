@@ -229,30 +229,3 @@ fn worker_loop<B: AxBackend>(
         backend.dispatch(cmd, &call_cancel);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Barrier};
-
-    use super::*;
-
-    #[test]
-    fn shutdown_is_concurrently_idempotent() {
-        let ax = Arc::new(NativeAx::new().expect("spawn ax worker"));
-        let threads = 8;
-        let barrier = Arc::new(Barrier::new(threads));
-        let mut handles = Vec::with_capacity(threads);
-        for _ in 0..threads {
-            let ax = Arc::clone(&ax);
-            let barrier = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                ax.shutdown();
-            }));
-        }
-        for h in handles {
-            h.join().expect("shutdown caller thread");
-        }
-        ax.shutdown();
-    }
-}

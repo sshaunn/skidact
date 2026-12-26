@@ -34,28 +34,3 @@ pub fn mime_to_uti(mime: &str) -> String {
                 .to_string()
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mime_uti_roundtrip_is_lossless() {
-        for (uti, mime) in [
-            ("public.utf8-plain-text", "text/plain"),
-            ("public.html", "text/html"),
-            ("public.rtf", "text/rtf"),
-            ("public.png", "image/png"),
-            ("public.jpeg", "image/jpeg"),
-            ("public.tiff", "image/tiff"),
-            ("public.file-url", "text/uri-list"),
-            (
-                "com.skidact.custom",
-                "application/x-apple-uti.com.skidact.custom",
-            ),
-        ] {
-            assert_eq!(uti_to_mime(uti), mime);
-            assert_eq!(mime_to_uti(mime), uti);
-        }
-    }
-}

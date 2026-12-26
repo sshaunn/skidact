@@ -1,7 +1,6 @@
 use std::cmp::Reverse;
 
-use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, MapState};
 use x11rb::rust_connection::RustConnection;
 use zbus::blocking::Connection;
 
@@ -11,6 +10,7 @@ use super::linux_walk::{
 };
 use crate::ax::{WindowBounds, WindowId, WindowInfo};
 use crate::error::OsError;
+use crate::platform::linux_x11::{connect_x11_root, intern_atom};
 
 const TREE_FALLBACK_MAX_DEPTH: usize = 3;
 const TREE_FALLBACK_MAX_WINDOWS: usize = 4096;
@@ -19,7 +19,6 @@ pub(crate) struct X11WindowMeta {
     pub(crate) title: String,
     pub(crate) bounds: crate::Rect,
     pub(crate) same_pid_index: usize,
-    pub(crate) same_pid_count: usize,
 }
 
 struct X11Atoms {
@@ -32,18 +31,16 @@ struct X11Atoms {
 impl X11Atoms {
     fn intern(conn: &RustConnection) -> Result<Self, OsError> {
         Ok(Self {
-            client_list: conn.intern_atom(false, b"_NET_CLIENT_LIST")?.reply()?.atom,
-            pid: conn.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom,
-            net_name: conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom,
-            utf8: conn.intern_atom(false, b"UTF8_STRING")?.reply()?.atom,
+            client_list: intern_atom(conn, b"_NET_CLIENT_LIST")?,
+            pid: intern_atom(conn, b"_NET_WM_PID")?,
+            net_name: intern_atom(conn, b"_NET_WM_NAME")?,
+            utf8: intern_atom(conn, b"UTF8_STRING")?,
         })
     }
 }
 
 pub(crate) fn list_windows_impl(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
-    let (conn, screen_num) =
-        x11rb::connect(None).map_err(|e| OsError::action_failed(format!("x11 connect: {e}")))?;
-    let root = x11_root(&conn, screen_num)?;
+    let (conn, _, root) = connect_x11_root()?;
     let atoms = X11Atoms::intern(&conn)?;
     let candidate_wins = enumerate_candidate_windows(&conn, root, atoms.client_list)?;
 
@@ -77,9 +74,7 @@ pub(crate) fn lookup_x11_window(window: WindowId) -> Result<Option<X11WindowMeta
     if xwin == 0 {
         return Ok(None);
     }
-    let (conn, screen_num) =
-        x11rb::connect(None).map_err(|e| OsError::action_failed(format!("x11 connect: {e}")))?;
-    let root = x11_root(&conn, screen_num)?;
+    let (conn, _, root) = connect_x11_root()?;
     if !is_viewable(&conn, xwin) {
         return Ok(None);
     }
@@ -95,25 +90,18 @@ pub(crate) fn lookup_x11_window(window: WindowId) -> Result<Option<X11WindowMeta
         })
         .collect();
     let same_pid_index = same_pid.iter().position(|&w| w == xwin).unwrap_or(0);
-    let same_pid_count = same_pid.len();
 
     Ok(Some(X11WindowMeta {
         title,
         bounds,
         same_pid_index,
-        same_pid_count,
     }))
 }
 
 pub(crate) fn focused_app_pid_impl() -> Result<Option<i32>, OsError> {
-    let (conn, screen_num) =
-        x11rb::connect(None).map_err(|e| OsError::action_failed(format!("x11 connect: {e}")))?;
-    let root = x11_root(&conn, screen_num)?;
-    let atom_active = conn
-        .intern_atom(false, b"_NET_ACTIVE_WINDOW")?
-        .reply()?
-        .atom;
-    let atom_pid = conn.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+    let (conn, _, root) = connect_x11_root()?;
+    let atom_active = intern_atom(&conn, b"_NET_ACTIVE_WINDOW")?;
+    let atom_pid = intern_atom(&conn, b"_NET_WM_PID")?;
     let active = conn
         .get_property(false, root, atom_active, AtomEnum::WINDOW, 0, 1)?
         .reply()?;
@@ -125,14 +113,6 @@ pub(crate) fn focused_app_pid_impl() -> Result<Option<i32>, OsError> {
         return Ok(None);
     };
     Ok(read_window_pid(&conn, win, atom_pid))
-}
-
-fn x11_root(conn: &RustConnection, screen_num: usize) -> Result<u32, OsError> {
-    conn.setup()
-        .roots
-        .get(screen_num)
-        .map(|s| s.root)
-        .ok_or_else(|| OsError::action_failed("missing x11 screen"))
 }
 
 fn enumerate_candidate_windows(
@@ -177,11 +157,21 @@ fn is_viewable(conn: &impl ConnectionExt, win: u32) -> bool {
         .is_some_and(|attrs| attrs.map_state == MapState::VIEWABLE)
 }
 
-fn read_window_pid(conn: &impl ConnectionExt, win: u32, atom_pid: u32) -> Option<i32> {
-    conn.get_property(false, win, atom_pid, AtomEnum::CARDINAL, 0, 1)
+fn get_prop(
+    conn: &impl ConnectionExt,
+    win: u32,
+    prop: u32,
+    ty: u32,
+    long_len: u32,
+) -> Option<x11rb::protocol::xproto::GetPropertyReply> {
+    conn.get_property(false, win, prop, ty, 0, long_len)
         .ok()?
         .reply()
-        .ok()?
+        .ok()
+}
+
+fn read_window_pid(conn: &impl ConnectionExt, win: u32, atom_pid: u32) -> Option<i32> {
+    get_prop(conn, win, atom_pid, AtomEnum::CARDINAL.into(), 1)?
         .value32()
         .and_then(|mut it| it.next())
         .and_then(|v| i32::try_from(v).ok())
@@ -194,23 +184,18 @@ fn read_window_title(conn: &impl ConnectionExt, win: u32, atoms: &X11Atoms) -> S
 }
 
 fn read_x11_str(conn: &impl ConnectionExt, win: u32, prop: u32, ty: u32) -> Option<String> {
-    let rep = conn
-        .get_property(false, win, prop, ty, 0, 1024)
-        .ok()?
-        .reply()
-        .ok()?;
-    if rep.value.is_empty() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&rep.value).into_owned())
+    let rep = get_prop(conn, win, prop, ty, 1024)?;
+    (!rep.value.is_empty()).then(|| String::from_utf8_lossy(&rep.value).into_owned())
 }
 
 fn read_x11_class(conn: &impl ConnectionExt, win: u32) -> Option<String> {
-    let rep = conn
-        .get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
-        .ok()?
-        .reply()
-        .ok()?;
+    let rep = get_prop(
+        conn,
+        win,
+        AtomEnum::WM_CLASS.into(),
+        AtomEnum::STRING.into(),
+        256,
+    )?;
     let parts: Vec<&[u8]> = rep
         .value
         .split(|&b| b == 0)

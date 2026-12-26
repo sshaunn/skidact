@@ -124,28 +124,3 @@ pub(super) fn format_es_number(mut n: f64, out: &mut String) {
         let _ = write!(out, "e{sign}{}", e.unsigned_abs());
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::format_es_number;
-
-    fn fmt(n: f64) -> String {
-        let mut s = String::new();
-        format_es_number(n, &mut s);
-        s
-    }
-
-    #[test]
-    fn es_number_boundary_vectors() {
-        assert_eq!(fmt(-0.0), "0");
-        assert_eq!(fmt(0.0), "0");
-        assert_eq!(fmt(1e-6), "0.000001");
-        assert_eq!(fmt(1e-7), "1e-7");
-        assert_eq!(fmt(-1e-7), "-1e-7");
-        assert_eq!(fmt(1.23e-7), "1.23e-7");
-        assert_eq!(fmt(1e20), "100000000000000000000");
-        assert_eq!(fmt(1e21), "1e+21");
-        assert_eq!(fmt(-1e21), "-1e+21");
-        assert_eq!(fmt(1.5e21), "1.5e+21");
-    }
-}

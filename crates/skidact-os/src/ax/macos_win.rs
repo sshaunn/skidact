@@ -225,57 +225,33 @@ mod tests {
 
     #[test]
     fn select_matching_index_fails_closed_on_unmatched_or_ambiguous() {
-        let target_bounds = WindowBounds::new(100, 200, 800, 600);
-        assert!(bounds_match(
-            target_bounds,
-            WindowBounds::new(102, 198, 799, 602)
-        ));
-        assert!(!bounds_match(
-            target_bounds,
-            WindowBounds::new(103, 200, 800, 600)
-        ));
+        let tb = WindowBounds::new(100, 200, 800, 600);
+        assert!(bounds_match(tb, WindowBounds::new(102, 198, 799, 602)));
+        assert!(!bounds_match(tb, WindowBounds::new(103, 200, 800, 600)));
 
         let candidates = vec![
-            ("Other".to_string(), Some(target_bounds)),
+            ("Other".to_string(), Some(tb)),
             (
                 "Target".to_string(),
                 Some(WindowBounds::new(101, 201, 800, 600)),
             ),
         ];
-        assert_eq!(
-            select_matching_index("Target", target_bounds, &candidates).unwrap(),
-            1
-        );
-        assert_eq!(
-            select_matching_index("Missing", target_bounds, &candidates)
-                .unwrap_err()
-                .kind(),
-            OsErrorKind::WindowNotFound
-        );
-
+        assert_eq!(select_matching_index("Target", tb, &candidates).unwrap(), 1);
         let ambiguous = vec![
-            ("Same".to_string(), Some(target_bounds)),
-            ("Same".to_string(), Some(target_bounds)),
+            ("Same".to_string(), Some(tb)),
+            ("Same".to_string(), Some(tb)),
         ];
-        assert_eq!(
-            select_matching_index("Same", target_bounds, &ambiguous)
-                .unwrap_err()
-                .kind(),
-            OsErrorKind::WindowNotFound
-        );
-        assert_eq!(
-            select_matching_index("", target_bounds, &ambiguous)
-                .unwrap_err()
-                .kind(),
-            OsErrorKind::WindowNotFound
-        );
-
         let no_bounds = vec![("Target".to_string(), None)];
-        assert_eq!(
-            select_matching_index("Target", target_bounds, &no_bounds)
-                .unwrap_err()
-                .kind(),
-            OsErrorKind::WindowNotFound
-        );
+        for (title, list) in [
+            ("Missing", &candidates),
+            ("Same", &ambiguous),
+            ("", &ambiguous),
+            ("Target", &no_bounds),
+        ] {
+            assert_eq!(
+                select_matching_index(title, tb, list).unwrap_err().kind(),
+                OsErrorKind::WindowNotFound
+            );
+        }
     }
 }

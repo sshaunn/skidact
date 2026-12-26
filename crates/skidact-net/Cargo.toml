@@ -10,6 +10,10 @@ readme = "../../README.md"
 keywords = ["quic", "iroh", "p2p", "rpc", "networking"]
 categories = ["network-programming", "asynchronous"]
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = []
 tracing = ["dep:tracing"]
