@@ -77,12 +77,39 @@ fn serialize_noncanonical(val: &Value, pad: &str) -> String {
     }
 }
 
+fn to_rfc8785_oracle(val: &Value) -> String {
+    match val {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            serde_json::to_string(val).unwrap_or_default()
+        }
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().map(to_rfc8785_oracle).collect();
+            format!("[{}]", parts.join(","))
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+            let parts: Vec<String> = entries
+                .into_iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{}:{}",
+                        serde_json::to_string(k).unwrap_or_default(),
+                        to_rfc8785_oracle(v)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
     fn jcs_matches_serde_json_oracle_and_is_idempotent(val in arb_json_value()) {
-        let oracle = serde_json::to_string(&val).unwrap();
+        let oracle = to_rfc8785_oracle(&val);
         let noncanon = serialize_noncanonical(&val, " ");
 
         let canon_from_oracle = canonicalize_json_str(&oracle)

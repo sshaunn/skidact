@@ -45,8 +45,9 @@ pub struct skidact_core::auth::AuthError
 impl skidact_core::auth::AuthError
 pub fn skidact_core::auth::AuthError::is_expired(&self) -> bool
 pub fn skidact_core::auth::AuthError::is_revoked(&self) -> bool
-pub fn skidact_core::auth::AuthError::kind(&self) -> skidact_core::auth::AuthErrorKind
 pub fn skidact_core::auth::AuthError::unsupported_version(&self) -> core::option::Option<u8>
+impl skidact_core::auth::AuthError
+pub fn skidact_core::auth::AuthError::kind(&self) -> skidact_core::auth::AuthErrorKind
 impl core::convert::From<core::io::error::Error> for skidact_core::auth::AuthError
 pub fn skidact_core::auth::AuthError::from(core::io::error::Error) -> Self
 impl core::error::Error for skidact_core::auth::AuthError
@@ -70,6 +71,7 @@ pub const fn skidact_core::auth::NodeId::as_bytes(&self) -> &[u8; 32]
 pub const fn skidact_core::auth::NodeId::from_bytes([u8; 32]) -> Self
 pub fn skidact_core::auth::NodeId::from_hex(&str) -> core::result::Result<Self, skidact_core::auth::AuthError>
 pub fn skidact_core::auth::NodeId::to_hex(&self) -> alloc::string::String
+impl skidact_core::auth::NodeId
 pub fn skidact_core::auth::NodeId::verify(&self, &[u8], &[u8; 64]) -> core::result::Result<(), skidact_core::auth::AuthError>
 impl core::clone::Clone for skidact_core::auth::NodeId
 pub fn skidact_core::auth::NodeId::clone(&self) -> Self
@@ -118,15 +120,17 @@ impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::NodeKeypair
 pub struct skidact_core::auth::RevocationSet
 impl skidact_core::auth::RevocationSet
 pub fn skidact_core::auth::RevocationSet::capacity(&self) -> usize
-pub fn skidact_core::auth::RevocationSet::high_water_unix_s(&self) -> u64
-pub fn skidact_core::auth::RevocationSet::is_revoked(&self, &skidact_core::auth::TicketId) -> bool
 pub fn skidact_core::auth::RevocationSet::new() -> Self
-pub fn skidact_core::auth::RevocationSet::revoke(&self, skidact_core::auth::TicketId, u64, u64) -> core::result::Result<(), skidact_core::auth::AuthError>
 pub fn skidact_core::auth::RevocationSet::with_capacity(usize) -> Self
 pub fn skidact_core::auth::RevocationSet::with_wal(impl core::convert::Into<std::path::PathBuf>) -> core::result::Result<Self, skidact_core::auth::AuthError>
 pub fn skidact_core::auth::RevocationSet::with_wal_at(impl core::convert::Into<std::path::PathBuf>, u64) -> core::result::Result<Self, skidact_core::auth::AuthError>
 pub fn skidact_core::auth::RevocationSet::with_wal_at_capacity(impl core::convert::Into<std::path::PathBuf>, u64, usize) -> core::result::Result<Self, skidact_core::auth::AuthError>
 pub fn skidact_core::auth::RevocationSet::with_wal_capacity(impl core::convert::Into<std::path::PathBuf>, usize) -> core::result::Result<Self, skidact_core::auth::AuthError>
+impl skidact_core::auth::RevocationSet
+pub fn skidact_core::auth::RevocationSet::high_water_unix_s(&self) -> u64
+pub fn skidact_core::auth::RevocationSet::is_revoked(&self, &skidact_core::auth::TicketId) -> bool
+pub fn skidact_core::auth::RevocationSet::revocation_epoch(&self) -> u64
+pub fn skidact_core::auth::RevocationSet::revoke(&self, skidact_core::auth::TicketId, u64, u64) -> core::result::Result<(), skidact_core::auth::AuthError>
 impl core::default::Default for skidact_core::auth::RevocationSet
 pub fn skidact_core::auth::RevocationSet::default() -> Self
 impl core::fmt::Debug for skidact_core::auth::RevocationSet
@@ -285,6 +289,7 @@ impl core::panic::unwind_safe::UnwindSafe for skidact_core::canonical::StrictJso
 pub struct skidact_core::canonical::StrictJsonError
 impl skidact_core::canonical::StrictJsonError
 pub fn skidact_core::canonical::StrictJsonError::duplicate_key(&self) -> core::option::Option<&str>
+impl skidact_core::canonical::StrictJsonError
 pub fn skidact_core::canonical::StrictJsonError::kind(&self) -> skidact_core::canonical::StrictJsonErrorKind
 impl core::error::Error for skidact_core::canonical::StrictJsonError
 impl core::fmt::Debug for skidact_core::canonical::StrictJsonError
@@ -447,7 +452,8 @@ pub struct skidact_core::gate::ExecutionLease<M>
 impl<M> skidact_core::gate::ExecutionLease<M>
 pub fn skidact_core::gate::ExecutionLease<M>::approval(&self) -> &skidact_core::gate::PendingApproval<M>
 pub fn skidact_core::gate::ExecutionLease<M>::approver_id(&self) -> skidact_core::auth::NodeId
-pub fn skidact_core::gate::ExecutionLease<M>::into_approval(self) -> skidact_core::gate::PendingApproval<M>
+pub fn skidact_core::gate::ExecutionLease<M>::complete(self) -> core::result::Result<skidact_core::gate::PendingApproval<M>, skidact_core::gate::GateError>
+pub fn skidact_core::gate::ExecutionLease<M>::mark_burned(&mut self)
 pub fn skidact_core::gate::ExecutionLease<M>::ticket_bytes(&self) -> &[u8]
 pub fn skidact_core::gate::ExecutionLease<M>::ticket_secret(&self) -> &skidact_core::SecretBytes
 impl<M: core::fmt::Debug> core::fmt::Debug for skidact_core::gate::ExecutionLease<M>
@@ -551,10 +557,11 @@ pub const skidact_core::gate::MAX_PENDING_APPROVALS: usize
 pub struct skidact_core::SecretBytes(_)
 impl skidact_core::SecretBytes
 pub fn skidact_core::SecretBytes::expose_bytes(&self) -> &[u8]
-pub fn skidact_core::SecretBytes::from_array<const N: usize>([u8; N]) -> Self
 pub fn skidact_core::SecretBytes::is_empty(&self) -> bool
 pub fn skidact_core::SecretBytes::len(&self) -> usize
 pub fn skidact_core::SecretBytes::new(alloc::vec::Vec<u8>) -> Self
+impl skidact_core::SecretBytes
+pub fn skidact_core::SecretBytes::from_array<const N: usize>([u8; N]) -> Self
 impl core::clone::Clone for skidact_core::SecretBytes
 pub fn skidact_core::SecretBytes::clone(&self) -> Self
 impl core::cmp::Eq for skidact_core::SecretBytes

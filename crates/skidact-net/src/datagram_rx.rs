@@ -11,8 +11,13 @@ use crate::uni_demux::DemuxQueue;
 
 const MAX_QUEUE_CAPACITY: usize = 4096;
 
+pub(crate) trait QueuedSize {
+    fn byte_len(&self) -> usize;
+}
+
 pub(crate) struct FrameQueueInner<T, E = ()> {
     pub(crate) buf: VecDeque<T>,
+    pub(crate) queued_bytes: usize,
     pub(crate) closed: bool,
     pub(crate) ext: E,
 }
@@ -20,22 +25,25 @@ pub(crate) struct FrameQueueInner<T, E = ()> {
 pub(crate) struct FrameQueue<T, E = ()> {
     inner: Mutex<FrameQueueInner<T, E>>,
     capacity: usize,
+    max_bytes: usize,
     dropped: AtomicU64,
     dropped_flag: AtomicBool,
     notify: Notify,
     drop_notify: Notify,
 }
 
-impl<T, E> FrameQueue<T, E> {
-    pub(crate) fn new(capacity: usize, ext: E) -> Self {
+impl<T: QueuedSize, E> FrameQueue<T, E> {
+    pub(crate) fn new(capacity: usize, max_bytes: usize, ext: E) -> Self {
         let cap = capacity.clamp(1, MAX_QUEUE_CAPACITY);
         Self {
             inner: Mutex::new(FrameQueueInner {
                 buf: VecDeque::with_capacity(cap.min(256)),
+                queued_bytes: 0,
                 closed: false,
                 ext,
             }),
             capacity: cap,
+            max_bytes,
             dropped: AtomicU64::new(0),
             dropped_flag: AtomicBool::new(false),
             notify: Notify::new(),
@@ -64,6 +72,10 @@ impl<T, E> FrameQueue<T, E> {
         self.capacity
     }
 
+    pub(crate) fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
     pub(crate) fn dropped_count(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -78,7 +90,7 @@ impl<T, E> FrameQueue<T, E> {
     /// Runs `f` under the single queue lock; returns `false` if closed or rejected, and notifies when `f` returns `Some(true)`.
     pub(crate) fn push_with(
         &self,
-        f: impl FnOnce(&mut FrameQueueInner<T, E>, usize, &AtomicU64) -> Option<bool>,
+        f: impl FnOnce(&mut FrameQueueInner<T, E>, usize, usize, &AtomicU64) -> Option<bool>,
     ) -> bool {
         let Ok(mut g) = self.inner.lock() else {
             return false;
@@ -86,7 +98,7 @@ impl<T, E> FrameQueue<T, E> {
         if g.closed {
             return false;
         }
-        match f(&mut g, self.capacity, &self.dropped) {
+        match f(&mut g, self.capacity, self.max_bytes, &self.dropped) {
             Some(notify) => {
                 drop(g);
                 if notify {
@@ -115,6 +127,7 @@ impl<T, E> FrameQueue<T, E> {
                     return None;
                 };
                 if let Some(frame) = g.buf.pop_front() {
+                    g.queued_bytes = g.queued_bytes.saturating_sub(frame.byte_len());
                     return Some(frame);
                 }
                 if g.closed {
@@ -126,22 +139,79 @@ impl<T, E> FrameQueue<T, E> {
     }
 
     pub(crate) fn try_recv(&self) -> Option<T> {
-        self.inner.lock().ok()?.buf.pop_front()
+        let mut g = self.inner.lock().ok()?;
+        let frame = g.buf.pop_front()?;
+        g.queued_bytes = g.queued_bytes.saturating_sub(frame.byte_len());
+        Some(frame)
     }
 }
 
-impl<T> FrameQueue<T, ()> {
+impl<T: QueuedSize> FrameQueue<T, ()> {
     pub(crate) fn push_drop_oldest(&self, frame: T) -> bool {
-        self.push_with(|g, cap, dropped| {
+        self.push_with(|g, cap, _, dropped| {
             if g.buf.len() >= cap {
-                let _ = g.buf.pop_front();
+                if let Some(old) = g.buf.pop_front() {
+                    g.queued_bytes = g.queued_bytes.saturating_sub(old.byte_len());
+                }
                 dropped.fetch_add(1, Ordering::Relaxed);
             }
+            g.queued_bytes = g.queued_bytes.saturating_add(frame.byte_len());
             g.buf.push_back(frame);
             Some(true)
         })
     }
 }
+
+macro_rules! impl_frame_receiver {
+    ($name:ident, $frame:ty, $queue:ty) => {
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("capacity", &self.capacity())
+                    .field("dropped_count", &self.dropped_count())
+                    .finish()
+            }
+        }
+
+        impl $name {
+            pub async fn recv(&mut self) -> Option<$frame> {
+                self.queue.recv().await
+            }
+
+            pub fn try_recv(&mut self) -> Option<$frame> {
+                self.queue.try_recv()
+            }
+
+            /// Returns the bounded queue capacity (clamped to `1..=4096`).
+            #[must_use]
+            pub fn capacity(&self) -> usize {
+                self.queue.capacity()
+            }
+
+            #[must_use]
+            pub fn dropped_count(&self) -> u64 {
+                self.queue.dropped_count()
+            }
+        }
+
+        impl Drop for $name {
+            fn drop(&mut self) {
+                self.queue.mark_dropped();
+            }
+        }
+
+        impl DemuxQueue for $queue {
+            type Frame = $frame;
+            fn push_frame(&self, frame: $frame) -> bool {
+                self.push(frame)
+            }
+            fn close_queue(&self) {
+                self.close();
+            }
+        }
+    };
+}
+pub(crate) use impl_frame_receiver;
 
 /// One received unreliable QUIC datagram frame (RFC 9221).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +219,12 @@ pub struct DatagramFrame {
     peer_id: NodeId,
     topic: String,
     payload: SharedBytes,
+}
+
+impl QueuedSize for DatagramFrame {
+    fn byte_len(&self) -> usize {
+        self.payload.len()
+    }
 }
 
 impl DatagramFrame {
@@ -183,53 +259,15 @@ impl DatagramFrame {
 
 pub(crate) type DatagramQueue = FrameQueue<DatagramFrame>;
 
+impl DatagramQueue {
+    fn push(&self, frame: DatagramFrame) -> bool {
+        self.push_drop_oldest(frame)
+    }
+}
+
 /// Bounded receiver for inbound unreliable QUIC datagrams (capacity clamped to `1..=4096`).
 pub struct DatagramReceiver {
     pub(crate) queue: Arc<DatagramQueue>,
 }
 
-impl fmt::Debug for DatagramReceiver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DatagramReceiver")
-            .field("capacity", &self.capacity())
-            .field("dropped_count", &self.dropped_count())
-            .finish()
-    }
-}
-
-impl DatagramReceiver {
-    pub async fn recv(&mut self) -> Option<DatagramFrame> {
-        self.queue.recv().await
-    }
-
-    pub fn try_recv(&mut self) -> Option<DatagramFrame> {
-        self.queue.try_recv()
-    }
-
-    /// Returns the bounded queue capacity (clamped to `1..=4096`).
-    #[must_use]
-    pub fn capacity(&self) -> usize {
-        self.queue.capacity()
-    }
-
-    #[must_use]
-    pub fn dropped_count(&self) -> u64 {
-        self.queue.dropped_count()
-    }
-}
-
-impl Drop for DatagramReceiver {
-    fn drop(&mut self) {
-        self.queue.mark_dropped();
-    }
-}
-
-impl DemuxQueue for DatagramQueue {
-    type Frame = DatagramFrame;
-    fn push_frame(&self, frame: DatagramFrame) -> bool {
-        self.push_drop_oldest(frame)
-    }
-    fn close_queue(&self) {
-        self.close();
-    }
-}
+impl_frame_receiver!(DatagramReceiver, DatagramFrame, DatagramQueue);

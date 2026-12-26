@@ -1,8 +1,7 @@
 use iroh::endpoint::{RecvStream, SendStream, WriteError};
 use skidact_core::SharedBytes;
 
-use crate::bytes_bridge::to_bytes;
-use crate::codec::{read_bounded_bytes, read_topic};
+use crate::codec::{read_bounded_bytes, read_topic, write_framed_stream};
 
 pub(crate) const UNI_WIRE_VERSION: u8 = 1;
 const READ_CHUNK_BYTES: usize = 32 * 1024;
@@ -57,14 +56,9 @@ pub(crate) async fn write_uni_frame(
     hdr.extend_from_slice(&seq.to_le_bytes());
     hdr.extend_from_slice(&payload_len.to_le_bytes());
 
-    send.write_all(&hdr).await.map_err(map_write_err)?;
-    if !payload.is_empty() {
-        send.write_chunk(to_bytes(payload))
-            .await
-            .map_err(map_write_err)?;
-    }
-    send.finish().map_err(|_| UniWriteError::Closed)?;
-    Ok(())
+    write_framed_stream(send, &hdr, payload)
+        .await
+        .map_err(map_write_err)
 }
 
 /// Reads and validates the v1 LE uni-stream header before any payload allocation.

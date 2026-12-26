@@ -86,20 +86,14 @@ proptest! {
                     let exp = BASE_NOW.saturating_add_signed(exp_offset);
 
                     let eff_now = model_hw.max(now);
-                    let mut live_count = 0usize;
-                    let mut already_live = false;
-                    for (&k, &e) in &model_entries {
-                        if is_live(e, eff_now) {
-                            if k == id {
-                                already_live = true;
-                                break;
-                            }
-                            live_count += 1;
-                        }
-                    }
+                    let already_revoked = model_entries.contains_key(&id);
+                    let live_count = model_entries
+                        .values()
+                        .filter(|&&e| is_live(e, eff_now))
+                        .count();
 
                     let res = rev.revoke(id, exp, now);
-                    if already_live {
+                    if exp <= now || already_revoked {
                         prop_assert!(res.is_ok());
                     } else if live_count >= cap {
                         prop_assert_eq!(res.unwrap_err().kind(), AuthErrorKind::RevocationFull);
@@ -136,12 +130,12 @@ proptest! {
                     );
 
                     let eff_now = now.max(model_hw);
-                    if model_entries.contains_key(&id) {
-                        prop_assert_eq!(res.unwrap_err().kind(), AuthErrorKind::RevokedOrReplayed);
-                    } else if iat > eff_now.saturating_add(MAX_CLOCK_SKEW_S) {
+                    if iat > eff_now.saturating_add(MAX_CLOCK_SKEW_S) {
                         prop_assert_eq!(res.unwrap_err().kind(), AuthErrorKind::NotYetValid);
                     } else if eff_now >= exp {
                         prop_assert_eq!(res.unwrap_err().kind(), AuthErrorKind::Expired);
+                    } else if model_entries.contains_key(&id) {
+                        prop_assert_eq!(res.unwrap_err().kind(), AuthErrorKind::RevokedOrReplayed);
                     } else if one_time {
                         let live_count = model_entries.values().filter(|&&e| is_live(e, eff_now)).count();
                         if live_count >= cap {
@@ -406,7 +400,7 @@ proptest! {
                     if !active_leases.is_empty() {
                         let idx = lease_idx % active_leases.len();
                         let (id, lease) = active_leases.remove(idx);
-                        let _ = lease.into_approval();
+                        drop(lease);
                         store.revert_to_approved(&id, SecretBytes::new(vec![1, 2, 3]), approver).unwrap();
                         if let Some(m) = model_items.get_mut(&id)
                             && m.status == ModelStatus::Executing
@@ -419,8 +413,7 @@ proptest! {
                     if !active_leases.is_empty() {
                         let idx = lease_idx % active_leases.len();
                         let (id, lease) = active_leases.remove(idx);
-                        store.remove_completed(&id).unwrap();
-                        drop(lease);
+                        let _ = lease.complete().unwrap();
                         model_items.remove(&id);
                     }
                 }

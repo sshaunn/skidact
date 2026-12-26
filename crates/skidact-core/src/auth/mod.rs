@@ -38,9 +38,9 @@ pub use error::{AuthError, AuthErrorKind};
 #[cfg(not(unix))]
 pub use fs_stub::{load_or_create_keypair, read_secret_file, write_secret_file};
 #[cfg(unix)]
-pub use fs_unix::{load_or_create_keypair, read_secret_file, write_secret_file};
+pub(crate) use fs_unix::open_wal_file;
 #[cfg(unix)]
-pub(crate) use fs_unix::{open_wal_file, sync_parent_dir};
+pub use fs_unix::{load_or_create_keypair, read_secret_file, write_secret_file};
 pub use keypair::{NodeId, NodeKeypair, TicketId, random_ticket_id};
 pub use revocation::{MAX_REVOCATIONS, RevocationSet};
 pub(crate) use ticket::MAX_CLOCK_SKEW_S;

@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::NetError;
 pub use crate::peer_addr::PeerAddr;
 use crate::peer_addr::{
-    WIRE_VER, decode_b64_json, encode_addr_parts, encode_b64_json, parse_endpoint_addr, proto_err,
+    PeerAddrWire, WIRE_VER, decode_b64_json, encode_addr_parts, encode_b64_json,
+    parse_endpoint_addr, proto_err,
 };
 use skidact_core::auth::{MAX_TICKET_BYTES, NodeId, UnverifiedTicket};
 use skidact_core::{SecretBytes, SecretString};
@@ -16,10 +17,8 @@ const INVITE_PREFIX: &str = "skinv2_";
 
 #[derive(Serialize, Deserialize)]
 struct InviteWire {
-    v: u8,
-    node_id: String,
-    relays: Vec<String>,
-    addrs: Vec<String>,
+    #[serde(flatten)]
+    addr: PeerAddrWire,
     ticket: String,
 }
 
@@ -97,10 +96,12 @@ impl Invite {
         }
         let _ = UnverifiedTicket::decode(raw_ticket)?;
         let wire = InviteWire {
-            v: WIRE_VER,
-            node_id,
-            relays,
-            addrs,
+            addr: PeerAddrWire {
+                v: WIRE_VER,
+                node_id,
+                relays,
+                addrs,
+            },
             ticket: BASE64URL_NOPAD.encode(raw_ticket),
         };
         encode_b64_json(INVITE_PREFIX, &wire, "invite exceeds max bytes").map(SecretString::new)
@@ -115,11 +116,15 @@ impl Invite {
     /// permitting private relay URLs.
     pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let wire: InviteWire = decode_b64_json(raw, INVITE_PREFIX)?;
-        if wire.v != WIRE_VER {
+        if wire.addr.v != WIRE_VER {
             return Err(proto_err("bad invite header"));
         }
-        let addr =
-            parse_endpoint_addr(&wire.node_id, wire.relays, wire.addrs, allow_private_relays)?;
+        let addr = parse_endpoint_addr(
+            &wire.addr.node_id,
+            wire.addr.relays,
+            wire.addr.addrs,
+            allow_private_relays,
+        )?;
         let ticket = BASE64URL_NOPAD
             .decode(wire.ticket.as_bytes())
             .map_err(|_| proto_err("bad invite ticket base64"))?;

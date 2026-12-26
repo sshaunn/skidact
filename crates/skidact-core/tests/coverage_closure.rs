@@ -159,8 +159,9 @@ fn gate_types_status_lease_and_error_fmt_coverage() {
     let lease_dbg = format!("{lease:?}");
     assert!(lease_dbg.contains("ExecutionLease"));
     assert!(lease_dbg.contains("ticket_len: 4"));
-    let owned = lease.into_approval();
+    let owned = lease.complete().unwrap();
     assert_eq!(owned.approval_id(), "appr_cov_1");
+    assert!(store.get("appr_cov_1", 100).unwrap().is_none());
 
     // GateError with detail: None (NotFound) -> covers error_fmt without detail.
     let not_found = store.set_denied("missing", 100).unwrap_err();

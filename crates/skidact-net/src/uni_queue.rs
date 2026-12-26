@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use skidact_core::SharedBytes;
 use skidact_core::auth::NodeId;
 
-use crate::datagram_rx::FrameQueue;
+use crate::datagram_rx::{FrameQueue, QueuedSize, impl_frame_receiver};
 use crate::uni_demux::DemuxQueue;
 
 /// One received unidirectional stream frame.
@@ -16,6 +16,12 @@ pub struct UniFrame {
     topic: String,
     seq: u64,
     payload: SharedBytes,
+}
+
+impl QueuedSize for UniFrame {
+    fn byte_len(&self) -> usize {
+        self.payload.len()
+    }
 }
 
 impl UniFrame {
@@ -88,53 +94,48 @@ impl UniBackpressure {
 
 const MAX_TRACKED_TOPICS: usize = 256;
 
-#[derive(Default)]
-struct UniSeqState {
+pub(crate) struct UniSeqState {
+    backpressure: UniBackpressure,
     max_seen: HashMap<String, u64>,
     topic_order: VecDeque<String>,
 }
 
-pub(crate) struct UniQueue {
-    inner: FrameQueue<UniFrame, UniSeqState>,
-    backpressure: UniBackpressure,
-}
+pub(crate) type UniQueue = FrameQueue<UniFrame, UniSeqState>;
 
 impl UniQueue {
-    pub(crate) fn new(backpressure: UniBackpressure) -> Self {
-        let capacity = match backpressure {
-            UniBackpressure::DropOldest { capacity } | UniBackpressure::DropNewest { capacity } => {
-                capacity
-            }
-        };
-        Self {
-            inner: FrameQueue::new(capacity, UniSeqState::default()),
-            backpressure,
-        }
-    }
-
-    pub(crate) fn is_dropped(&self) -> bool {
-        self.inner.is_dropped()
-    }
-
-    pub(crate) fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.inner.dropped_notified()
-    }
-
-    pub(crate) fn inc_dropped(&self) {
-        self.inner.inc_dropped();
+    pub(crate) fn new_uni(backpressure: UniBackpressure, max_bytes: usize) -> Self {
+        let capacity = backpressure.capacity();
+        Self::new(
+            capacity,
+            max_bytes,
+            UniSeqState {
+                backpressure,
+                max_seen: HashMap::new(),
+                topic_order: VecDeque::new(),
+            },
+        )
     }
 
     pub(crate) fn is_drop_newest_full(&self) -> bool {
-        matches!(self.backpressure, UniBackpressure::DropNewest { .. })
-            && self
-                .inner
-                .with_inner(|g, cap| g.buf.len() >= cap)
-                .unwrap_or(true)
+        let max_bytes = self.max_bytes();
+        self.with_inner(|g, cap| {
+            matches!(g.ext.backpressure, UniBackpressure::DropNewest { .. })
+                && (g.buf.len() >= cap || g.queued_bytes >= max_bytes)
+        })
+        .unwrap_or(true)
     }
 
     pub(crate) fn push(&self, frame: UniFrame) -> bool {
-        self.inner
-            .push_with(|g, cap, dropped| match self.backpressure {
+        let flen = frame.payload.len();
+        self.push_with(|g, cap, max_bytes, dropped| {
+            if flen > max_bytes {
+                dropped.fetch_add(1, Ordering::Relaxed);
+                return match g.ext.backpressure {
+                    UniBackpressure::DropOldest { .. } => Some(false),
+                    UniBackpressure::DropNewest { .. } => None,
+                };
+            }
+            match g.ext.backpressure {
                 UniBackpressure::DropOldest { .. } => {
                     if g.ext
                         .max_seen
@@ -155,33 +156,34 @@ impl UniQueue {
                         g.ext.topic_order.push_back(frame.topic.clone());
                         g.ext.max_seen.insert(frame.topic.clone(), frame.seq);
                     }
-                    if g.buf.len() >= cap {
-                        let _ = g.buf.pop_front();
+                    while g.buf.len() >= cap || g.queued_bytes.saturating_add(flen) > max_bytes {
+                        if let Some(old) = g.buf.pop_front() {
+                            g.queued_bytes = g.queued_bytes.saturating_sub(old.byte_len());
+                        }
                         dropped.fetch_add(1, Ordering::Relaxed);
                     }
+                    g.queued_bytes = g.queued_bytes.saturating_add(flen);
                     g.buf.push_back(frame);
                     Some(true)
                 }
                 UniBackpressure::DropNewest { .. } => {
-                    if g.buf.len() >= cap {
+                    if g.buf.len() >= cap || g.queued_bytes.saturating_add(flen) > max_bytes {
                         dropped.fetch_add(1, Ordering::Relaxed);
                         return None;
                     }
+                    g.queued_bytes = g.queued_bytes.saturating_add(flen);
                     g.buf.push_back(frame);
                     Some(true)
                 }
-            })
+            }
+        })
     }
 
     pub(crate) fn reset_seq_tracking(&self) {
-        self.inner.with_inner(|g, _| {
+        self.with_inner(|g, _| {
             g.ext.max_seen.clear();
             g.ext.topic_order.clear();
         });
-    }
-
-    pub(crate) fn close(&self) {
-        self.inner.close();
     }
 }
 
@@ -190,55 +192,12 @@ pub struct UniReceiver {
     pub(crate) queue: Arc<UniQueue>,
 }
 
-impl fmt::Debug for UniReceiver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UniReceiver")
-            .field("capacity", &self.capacity())
-            .field("dropped_count", &self.dropped_count())
-            .finish()
-    }
-}
-
-impl UniReceiver {
-    pub async fn recv(&mut self) -> Option<UniFrame> {
-        self.queue.inner.recv().await
-    }
-
-    pub fn try_recv(&mut self) -> Option<UniFrame> {
-        self.queue.inner.try_recv()
-    }
-
-    /// Returns the bounded queue capacity (clamped to `1..=4096`).
-    #[must_use]
-    pub fn capacity(&self) -> usize {
-        self.queue.inner.capacity()
-    }
-
-    #[must_use]
-    pub fn dropped_count(&self) -> u64 {
-        self.queue.inner.dropped_count()
-    }
-}
-
-impl Drop for UniReceiver {
-    fn drop(&mut self) {
-        self.queue.inner.mark_dropped();
-    }
-}
-
-impl DemuxQueue for UniQueue {
-    type Frame = UniFrame;
-    fn push_frame(&self, frame: UniFrame) -> bool {
-        self.push(frame)
-    }
-    fn close_queue(&self) {
-        self.close();
-    }
-}
+impl_frame_receiver!(UniReceiver, UniFrame, UniQueue);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DEFAULT_MAX_UNI_QUEUE_BYTES;
 
     fn mk_frame(topic: &str, seq: u64) -> UniFrame {
         UniFrame {
@@ -251,15 +210,16 @@ mod tests {
 
     #[test]
     fn drop_oldest_tracks_max_seen_per_topic() {
-        let q = Arc::new(UniQueue::new(UniBackpressure::DropOldest { capacity: 16 }));
+        let q = Arc::new(UniQueue::new_uni(
+            UniBackpressure::DropOldest { capacity: 16 },
+            DEFAULT_MAX_UNI_QUEUE_BYTES,
+        ));
         let mut rx = UniReceiver {
             queue: Arc::clone(&q),
         };
 
         assert!(q.push(mk_frame("topic.b", 2)));
-        // Topic A's seq=1 must NOT be dropped even though topic B already saw seq=2.
         assert!(q.push(mk_frame("topic.a", 1)));
-        // Duplicate/stale seq on topic A IS dropped.
         assert!(q.push(mk_frame("topic.a", 1)));
         assert_eq!(rx.dropped_count(), 1);
 
@@ -278,22 +238,26 @@ mod tests {
 
     #[test]
     fn drop_oldest_topic_map_is_bounded() {
-        let q = Arc::new(UniQueue::new(UniBackpressure::DropOldest { capacity: 512 }));
+        let q = Arc::new(UniQueue::new_uni(
+            UniBackpressure::DropOldest { capacity: 512 },
+            DEFAULT_MAX_UNI_QUEUE_BYTES,
+        ));
         for i in 0..300usize {
             assert!(q.push(mk_frame(&format!("t.{i}"), 10)));
         }
-        // Evicted topic "t.0" can be accepted again with seq=1 without panicking or unbounded growth.
         assert!(q.push(mk_frame("t.0", 1)));
         assert_eq!(
-            q.inner
-                .with_inner(|g, _| g.ext.max_seen.len() <= MAX_TRACKED_TOPICS),
+            q.with_inner(|g, _| g.ext.max_seen.len() <= MAX_TRACKED_TOPICS),
             Some(true)
         );
     }
 
     #[test]
     fn drop_oldest_accepts_out_of_order_earlier_frame_when_capacity_allows() {
-        let q = Arc::new(UniQueue::new(UniBackpressure::DropOldest { capacity: 4 }));
+        let q = Arc::new(UniQueue::new_uni(
+            UniBackpressure::DropOldest { capacity: 4 },
+            DEFAULT_MAX_UNI_QUEUE_BYTES,
+        ));
         let mut rx = UniReceiver {
             queue: Arc::clone(&q),
         };

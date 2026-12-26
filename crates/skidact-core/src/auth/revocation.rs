@@ -19,25 +19,12 @@ pub(crate) fn is_live(exp_unix_s: u64, eff_now_unix_s: u64, skew_s: u64) -> bool
 pub const MAX_REVOCATIONS: usize = 4096;
 const MAX_ALLOWED_REVOCATIONS: usize = 65_536;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct RevocationState {
-    capacity: usize,
     high_water_unix_s: u64,
     entries: HashMap<TicketId, u64>,
     #[cfg(unix)]
     wal: Option<WalFile>,
-}
-
-impl Default for RevocationState {
-    fn default() -> Self {
-        Self {
-            capacity: MAX_REVOCATIONS,
-            high_water_unix_s: 0,
-            entries: HashMap::new(),
-            #[cfg(unix)]
-            wal: None,
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -55,6 +42,7 @@ fn wall_now_s() -> Result<u64, AuthError> {
 pub struct RevocationSet {
     capacity: usize,
     high_water: AtomicU64,
+    epoch: AtomicU64,
     state: Mutex<RevocationState>,
 }
 
@@ -79,10 +67,8 @@ impl RevocationSet {
         Self {
             capacity,
             high_water: AtomicU64::new(0),
-            state: Mutex::new(RevocationState {
-                capacity,
-                ..RevocationState::default()
-            }),
+            epoch: AtomicU64::new(0),
+            state: Mutex::new(RevocationState::default()),
         }
     }
 
@@ -131,18 +117,16 @@ impl RevocationSet {
         let mut wal_records = load.records_read;
 
         if load.needs_rewrite {
-            let compacted = encode_wal_snapshot(eff_now, &entries);
             drop(file);
-            crate::auth::write_secret_file(&path, &compacted)?;
-            file = open_wal_file(&path)?;
+            file = rewrite_wal_file(&path, eff_now, &entries)?;
             wal_records = entries.len();
         }
 
         Ok(Self {
             capacity,
             high_water: AtomicU64::new(eff_now),
+            epoch: AtomicU64::new(0),
             state: Mutex::new(RevocationState {
-                capacity,
                 high_water_unix_s: eff_now,
                 entries,
                 wal: Some(WalFile {
@@ -153,38 +137,42 @@ impl RevocationSet {
             }),
         })
     }
+}
 
-    /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
-    #[cfg(not(unix))]
-    pub fn with_wal(_path: impl Into<PathBuf>) -> Result<Self, AuthError> {
-        Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
+#[cfg(unix)]
+fn rewrite_wal_file(
+    path: &std::path::Path,
+    eff_now: u64,
+    entries: &HashMap<TicketId, u64>,
+) -> Result<std::fs::File, AuthError> {
+    let compacted = encode_wal_snapshot(eff_now, entries);
+    crate::auth::write_secret_file(path, &compacted)?;
+    open_wal_file(path)
+}
+
+#[cfg(not(unix))]
+macro_rules! unsupported_wal_stub {
+    ($($vis:vis fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty;)+) => {
+        $(
+            /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
+            $vis fn $name($($arg: $ty),*) -> $ret {
+                Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
+            }
+        )+
+    };
+}
+
+#[cfg(not(unix))]
+impl RevocationSet {
+    unsupported_wal_stub! {
+        pub fn with_wal(_path: impl Into<PathBuf>) -> Result<Self, AuthError>;
+        pub fn with_wal_capacity(_path: impl Into<PathBuf>, _capacity: usize) -> Result<Self, AuthError>;
+        pub fn with_wal_at(_path: impl Into<PathBuf>, _now_unix_s: u64) -> Result<Self, AuthError>;
+        pub fn with_wal_at_capacity(_path: impl Into<PathBuf>, _now_unix_s: u64, _capacity: usize) -> Result<Self, AuthError>;
     }
+}
 
-    /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
-    #[cfg(not(unix))]
-    pub fn with_wal_capacity(
-        _path: impl Into<PathBuf>,
-        _capacity: usize,
-    ) -> Result<Self, AuthError> {
-        Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
-    }
-
-    /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
-    #[cfg(not(unix))]
-    pub fn with_wal_at(_path: impl Into<PathBuf>, _now_unix_s: u64) -> Result<Self, AuthError> {
-        Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
-    }
-
-    /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
-    #[cfg(not(unix))]
-    pub fn with_wal_at_capacity(
-        _path: impl Into<PathBuf>,
-        _now_unix_s: u64,
-        _capacity: usize,
-    ) -> Result<Self, AuthError> {
-        Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
-    }
-
+impl RevocationSet {
     /// Returns the monotonic high-water timestamp (seconds) observed by this replay cache.
     #[must_use]
     pub fn high_water_unix_s(&self) -> u64 {
@@ -202,13 +190,23 @@ impl RevocationSet {
             .map_or(true, |guard| guard.entries.contains_key(ticket_id))
     }
 
-    /// Explicitly revokes `ticket_id` until `exp_unix_s` (idempotent if already revoked).
+    /// Returns the monotonic revocation epoch counter (incremented on each new `revoke()`).
+    #[must_use]
+    pub fn revocation_epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    /// Explicitly revokes `ticket_id` until `exp_unix_s` (idempotent if already revoked, no-op if
+    /// `exp_unix_s <= now_unix_s`).
     pub fn revoke(
         &self,
         ticket_id: TicketId,
         exp_unix_s: u64,
         now_unix_s: u64,
     ) -> Result<(), AuthError> {
+        if exp_unix_s <= now_unix_s {
+            return Ok(());
+        }
         match self.record_burn_checked(
             ticket_id,
             exp_unix_s,
@@ -216,7 +214,10 @@ impl RevocationSet {
             crate::auth::ticket::MAX_CLOCK_SKEW_S,
             false,
         ) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.epoch.fetch_add(1, Ordering::Release);
+                Ok(())
+            }
             Err(err) if err.kind() == AuthErrorKind::RevokedOrReplayed => Ok(()),
             Err(err) => Err(err),
         }
@@ -249,14 +250,14 @@ impl RevocationSet {
         }
         let mut live_count = 0usize;
         for (&id, &exp) in &guard.entries {
+            if id == ticket_id {
+                return Err(AuthError::new(AuthErrorKind::RevokedOrReplayed));
+            }
             if is_live(exp, eff_now, skew_s) {
-                if id == ticket_id {
-                    return Err(AuthError::new(AuthErrorKind::RevokedOrReplayed));
-                }
                 live_count += 1;
             }
         }
-        if live_count >= guard.capacity {
+        if live_count >= self.capacity {
             return Err(AuthError::new(AuthErrorKind::RevocationFull));
         }
 
@@ -266,27 +267,19 @@ impl RevocationSet {
             let needs_compact = guard
                 .wal
                 .as_ref()
-                .is_some_and(|w| w.wal_records >= guard.capacity.saturating_mul(2));
-            let compacted = if needs_compact {
-                let live_entries: HashMap<TicketId, u64> = guard
+                .is_some_and(|w| w.wal_records >= self.capacity.saturating_mul(2));
+            let live_entries = needs_compact.then(|| {
+                guard
                     .entries
                     .iter()
                     .filter(|(_, exp)| is_live(**exp, eff_now, skew_s))
                     .map(|(&id, &exp)| (id, exp))
-                    .collect();
-                Some((
-                    live_entries.len(),
-                    encode_wal_snapshot(eff_now, &live_entries),
-                ))
-            } else {
-                None
-            };
+                    .collect::<HashMap<TicketId, u64>>()
+            });
             if let Some(ref mut wal) = guard.wal {
-                if let Some((live_len, bytes)) = compacted {
-                    let path = wal.path.clone();
-                    crate::auth::write_secret_file(&path, &bytes)?;
-                    wal.file = open_wal_file(&path)?;
-                    wal.wal_records = live_len;
+                if let Some(entries) = live_entries {
+                    wal.file = rewrite_wal_file(&wal.path, eff_now, &entries)?;
+                    wal.wal_records = entries.len();
                 }
                 write_wal_rec(wal, &ticket_id, exp_unix_s, eff_now)?;
                 wal.wal_records += 1;

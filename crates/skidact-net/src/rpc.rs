@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -18,7 +18,7 @@ use crate::datagram::DatagramDemux;
 use crate::error_codes::handshake_close_code;
 use crate::handshake::{client_handshake, host_handshake};
 use crate::node_access::PeerSlotGuard;
-use crate::rpc_state::SessionGuards;
+use crate::rpc_state::{SessionGuards, ShutdownBarrier};
 pub(crate) use crate::rpc_state::{SessionState, TicketCheck};
 use crate::uni_demux::{DemuxQueue, TopicDemux, UniDemux};
 use crate::{NetConfig, NetError, RpcCallError, RpcCallErrorKind};
@@ -46,11 +46,16 @@ impl Drop for RpcStreamGuard {
     }
 }
 
+pub(crate) fn close_on_handshake_err(conn: &Connection, err: &NetError) {
+    let (code, reason) = handshake_close_code(err);
+    conn.close(code.into(), reason);
+}
+
 /// Authenticated QUIC P2P RPC session over native bidirectional streams.
 pub struct PeerSession {
     pub(crate) state: Arc<SessionState>,
     pub(crate) shutdown_tx: watch::Sender<bool>,
-    pub(crate) shutdown_done: OnceCell<()>,
+    pub(crate) shutdown_barrier: ShutdownBarrier,
     pub(crate) ttl_task: Mutex<Option<JoinHandle<()>>>,
     pub(crate) serve_task: Mutex<Option<JoinHandle<()>>>,
     pub(crate) uni_task: Mutex<Option<JoinHandle<()>>>,
@@ -76,8 +81,7 @@ impl PeerSession {
         guards: SessionGuards,
     ) -> Result<Self, NetError> {
         if let Err(e) = client_handshake(&conn, &local_ticket, cfg.io_timeout()).await {
-            let (code, reason) = handshake_close_code(&e);
-            conn.close(code.into(), reason);
+            close_on_handshake_err(&conn, &e);
             return Err(e);
         }
         let local_vt = UnverifiedTicket::decode(local_ticket.expose_bytes())
@@ -116,8 +120,7 @@ impl PeerSession {
         {
             Ok(v) => v,
             Err(e) => {
-                let (code, reason) = handshake_close_code(&e);
-                conn.close(code.into(), reason);
+                close_on_handshake_err(&conn, &e);
                 return Err(e);
             }
         };
@@ -162,10 +165,9 @@ impl PeerSession {
         let (peer_vt, local_vt) = tickets;
         let (closed_tx, closed_rx) = watch::channel(None);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let exp = peer_vt
-            .as_ref()
-            .or(local_vt.as_ref())
-            .map(VerifiedTicket::expires_at_unix_s);
+        let active = peer_vt.as_ref().or(local_vt.as_ref());
+        let tid = active.map(VerifiedTicket::ticket_id);
+        let exp = active.map(VerifiedTicket::expires_at_unix_s);
         let uni_permits = cfg.max_uni_streams() as usize;
         let bytes_budget = cfg.uni_send_bytes_budget().unwrap_or(UNI_SEND_BYTES_BUDGET);
         let state = Arc::new(SessionState {
@@ -189,7 +191,7 @@ impl PeerSession {
         });
         let ttl_task = tokio::spawn(watch_session_ttl(
             conn,
-            exp,
+            (tid, exp),
             revocations,
             shutdown_rx,
             closed_tx,
@@ -199,7 +201,7 @@ impl PeerSession {
         Self {
             state,
             shutdown_tx,
-            shutdown_done: OnceCell::new(),
+            shutdown_barrier: ShutdownBarrier::new(),
             ttl_task: Mutex::new(Some(ttl_task)),
             serve_task: Mutex::new(None),
             uni_task: Mutex::new(None),
@@ -272,49 +274,35 @@ impl PeerSession {
         })
         .await;
         match res {
-            Ok(Ok((RPC_STATUS_OK, body))) => {
+            Ok(Ok((status, body))) => {
                 guard.completed = true;
-                Ok(body)
-            }
-            Ok(Ok((RPC_STATUS_APP_ERROR, err_body))) => {
-                guard.completed = true;
-                Err(RpcCallError::with_detail(
-                    RpcCallErrorKind::Rejected,
-                    String::from_utf8_lossy(&err_body).into_owned(),
-                ))
-            }
-            Ok(Ok((RPC_STATUS_AUTH_EXPIRED, _))) => {
-                guard.completed = true;
-                Err(RpcCallError::auth_rejected_kind(AuthErrorKind::Expired))
-            }
-            Ok(Ok((RPC_STATUS_AUTH_REVOKED, _))) => {
-                guard.completed = true;
-                Err(RpcCallError::auth_rejected_kind(
-                    AuthErrorKind::RevokedOrReplayed,
-                ))
-            }
-            Ok(Ok((RPC_STATUS_UNAUTHORIZED_SERVICE, _))) => {
-                guard.completed = true;
-                Err(RpcCallError::auth_rejected_kind(
-                    AuthErrorKind::PolicyDenied,
-                ))
-            }
-            Ok(Ok((RPC_STATUS_PROTOCOL_ERROR, err_body))) => {
-                guard.completed = true;
-                Err(RpcCallError::with_detail(
-                    RpcCallErrorKind::ProtocolError,
-                    String::from_utf8_lossy(&err_body).into_owned(),
-                ))
-            }
-            Ok(Ok((status, err_body))) => {
-                guard.completed = true;
-                Err(RpcCallError::with_detail(
-                    RpcCallErrorKind::ProtocolError,
-                    format!(
-                        "unknown rpc status {status}: {}",
-                        String::from_utf8_lossy(&err_body)
-                    ),
-                ))
+                match status {
+                    RPC_STATUS_OK => Ok(body),
+                    RPC_STATUS_APP_ERROR => Err(RpcCallError::with_detail(
+                        RpcCallErrorKind::Rejected,
+                        String::from_utf8_lossy(&body).into_owned(),
+                    )),
+                    RPC_STATUS_AUTH_EXPIRED => {
+                        Err(RpcCallError::auth_rejected_kind(AuthErrorKind::Expired))
+                    }
+                    RPC_STATUS_AUTH_REVOKED => Err(RpcCallError::auth_rejected_kind(
+                        AuthErrorKind::RevokedOrReplayed,
+                    )),
+                    RPC_STATUS_UNAUTHORIZED_SERVICE => Err(RpcCallError::auth_rejected_kind(
+                        AuthErrorKind::PolicyDenied,
+                    )),
+                    RPC_STATUS_PROTOCOL_ERROR => Err(RpcCallError::with_detail(
+                        RpcCallErrorKind::ProtocolError,
+                        String::from_utf8_lossy(&body).into_owned(),
+                    )),
+                    _ => Err(RpcCallError::with_detail(
+                        RpcCallErrorKind::ProtocolError,
+                        format!(
+                            "unknown rpc status {status}: {}",
+                            String::from_utf8_lossy(&body)
+                        ),
+                    )),
+                }
             }
             Ok(Err(msg)) => Err(RpcCallError::with_detail(
                 RpcCallErrorKind::OutcomeUnknown,

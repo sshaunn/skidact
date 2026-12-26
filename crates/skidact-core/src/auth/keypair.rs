@@ -12,45 +12,59 @@ fn decode_hex_array<const N: usize>(s: &str) -> Result<[u8; N], AuthError> {
         .map_err(|_| AuthError::new(AuthErrorKind::BadFormat))
 }
 
-/// 128-bit opaque capability ticket identifier.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TicketId([u8; 16]);
+macro_rules! define_hex_id {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident([u8; $len:literal]);
+        from_hex_doc = $from_hex_doc:literal;
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name([u8; $len]);
 
-impl TicketId {
-    /// Wraps raw 16 bytes into a `TicketId`.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
+        impl $name {
+            /// Wraps raw bytes into this identifier.
+            #[must_use]
+            pub const fn from_bytes(bytes: [u8; $len]) -> Self {
+                Self(bytes)
+            }
 
-    /// Returns the underlying 16-byte array reference.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 16] {
-        &self.0
-    }
+            /// Returns the underlying byte array reference.
+            #[must_use]
+            pub const fn as_bytes(&self) -> &[u8; $len] {
+                &self.0
+            }
 
-    /// Parses a 32-char hex string into a `TicketId`.
-    pub fn from_hex(s: &str) -> Result<Self, AuthError> {
-        Ok(Self(decode_hex_array(s)?))
-    }
+            #[doc = $from_hex_doc]
+            pub fn from_hex(s: &str) -> Result<Self, AuthError> {
+                Ok(Self(decode_hex_array(s)?))
+            }
 
-    /// Encodes the `TicketId` as lowercase hex.
-    #[must_use]
-    pub fn to_hex(&self) -> String {
-        encode_hex(&self.0)
-    }
+            /// Encodes this identifier as lowercase hex.
+            #[must_use]
+            pub fn to_hex(&self) -> String {
+                encode_hex(&self.0)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.to_hex())
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.to_hex())
+            }
+        }
+    };
 }
 
-impl fmt::Debug for TicketId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "TicketId({})", self.to_hex())
-    }
-}
-
-impl fmt::Display for TicketId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_hex())
-    }
+define_hex_id! {
+    /// 128-bit opaque capability ticket identifier.
+    pub struct TicketId([u8; 16]);
+    from_hex_doc = "Parses a 32-char hex string into a `TicketId`.";
 }
 
 /// Generates a 128-bit cryptographically random `TicketId` from OS CSPRNG.
@@ -60,52 +74,19 @@ pub fn random_ticket_id() -> Result<TicketId, AuthError> {
     Ok(TicketId(id))
 }
 
-/// 32-byte opaque Ed25519 public node identifier.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeId([u8; 32]);
+define_hex_id! {
+    /// 32-byte opaque Ed25519 public node identifier.
+    pub struct NodeId([u8; 32]);
+    from_hex_doc = "Parses a 64-char hex string into a `NodeId`.";
+}
 
 impl NodeId {
-    /// Wraps raw 32 bytes into a `NodeId`.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// Returns the underlying 32-byte array reference.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    /// Parses a 64-char hex string into a `NodeId`.
-    pub fn from_hex(s: &str) -> Result<Self, AuthError> {
-        Ok(Self(decode_hex_array(s)?))
-    }
-
-    /// Encodes the `NodeId` as lowercase hex.
-    #[must_use]
-    pub fn to_hex(&self) -> String {
-        encode_hex(&self.0)
-    }
-
     /// Verifies an Ed25519 signature strictly (anti-malleability) against this `NodeId`.
     pub fn verify(&self, msg: &[u8], sig: &[u8; 64]) -> Result<(), AuthError> {
         let vk = VerifyingKey::from_bytes(&self.0)
             .map_err(|_| AuthError::new(AuthErrorKind::BadSignature))?;
         vk.verify_strict(msg, &Signature::from_bytes(sig))
             .map_err(|_| AuthError::new(AuthErrorKind::BadSignature))
-    }
-}
-
-impl fmt::Debug for NodeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "NodeId({})", self.to_hex())
-    }
-}
-
-impl fmt::Display for NodeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_hex())
     }
 }
 

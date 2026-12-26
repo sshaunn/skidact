@@ -302,6 +302,7 @@ pub fn skidact_net::NetConfig::io_timeout(&self) -> core::time::Duration
 pub fn skidact_net::NetConfig::max_peers(&self) -> usize
 pub fn skidact_net::NetConfig::max_per_peer(&self) -> usize
 pub fn skidact_net::NetConfig::max_uni_bytes(&self) -> usize
+pub fn skidact_net::NetConfig::max_uni_queue_bytes(&self) -> usize
 pub fn skidact_net::NetConfig::max_uni_streams(&self) -> u32
 pub fn skidact_net::NetConfig::receive_window_bytes(&self) -> core::option::Option<u32>
 pub fn skidact_net::NetConfig::relay_ca_certs_der(&self) -> &[alloc::vec::Vec<u8>]
@@ -322,6 +323,7 @@ pub fn skidact_net::NetConfig::with_io_timeout(self, core::time::Duration) -> Se
 pub fn skidact_net::NetConfig::with_max_peers(self, usize) -> Self
 pub fn skidact_net::NetConfig::with_max_per_peer(self, usize) -> Self
 pub fn skidact_net::NetConfig::with_max_uni_bytes(self, usize) -> Self
+pub fn skidact_net::NetConfig::with_max_uni_queue_bytes(self, usize) -> Self
 pub fn skidact_net::NetConfig::with_max_uni_streams(self, u32) -> Self
 pub fn skidact_net::NetConfig::with_receive_window_bytes(self, core::option::Option<u32>) -> Self
 pub fn skidact_net::NetConfig::with_relay_auth_token(self, core::option::Option<skidact_core::secret::SecretString>) -> Self
@@ -353,10 +355,14 @@ impl core::panic::unwind_safe::UnwindSafe for skidact_net::NetConfig
 pub struct skidact_net::NetError
 impl skidact_net::NetError
 pub fn skidact_net::NetError::auth_category(&self) -> core::option::Option<skidact_core::auth::error::AuthErrorKind>
-pub fn skidact_net::NetError::detail(&self) -> core::option::Option<&str>
 pub fn skidact_net::NetError::is_auth(&self) -> bool
 pub fn skidact_net::NetError::is_retryable(&self) -> bool
+pub fn skidact_net::NetError::new(skidact_net::NetErrorKind) -> Self
+impl skidact_net::NetError
+pub fn skidact_net::NetError::detail(&self) -> core::option::Option<&str>
 pub fn skidact_net::NetError::kind(&self) -> skidact_net::NetErrorKind
+pub fn skidact_net::NetError::with_detail(skidact_net::NetErrorKind, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn skidact_net::NetError::with_source(skidact_net::NetErrorKind, impl core::convert::Into<alloc::string::String>, impl core::error::Error + core::marker::Send + core::marker::Sync + 'static) -> Self
 impl core::convert::From<skidact_core::auth::error::AuthError> for skidact_net::NetError
 pub fn skidact_net::NetError::from(skidact_core::auth::error::AuthError) -> Self
 impl core::error::Error for skidact_net::NetError
@@ -464,7 +470,7 @@ impl core::marker::Send for skidact_net::PeerLink
 impl core::marker::Sync for skidact_net::PeerLink
 impl core::marker::Unpin for skidact_net::PeerLink
 impl core::marker::UnsafeUnpin for skidact_net::PeerLink
-impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::PeerLink
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::PeerLink
 impl core::panic::unwind_safe::UnwindSafe for skidact_net::PeerLink
 pub struct skidact_net::PeerSession
 impl skidact_net::PeerSession
@@ -510,14 +516,15 @@ impl core::marker::Send for skidact_net::PeerSession
 impl core::marker::Sync for skidact_net::PeerSession
 impl core::marker::Unpin for skidact_net::PeerSession
 impl core::marker::UnsafeUnpin for skidact_net::PeerSession
-impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::PeerSession
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::PeerSession
 impl core::panic::unwind_safe::UnwindSafe for skidact_net::PeerSession
 pub struct skidact_net::RpcCallError
 impl skidact_net::RpcCallError
 pub fn skidact_net::RpcCallError::auth_category(&self) -> core::option::Option<skidact_core::auth::error::AuthErrorKind>
-pub fn skidact_net::RpcCallError::detail(&self) -> core::option::Option<&str>
 pub fn skidact_net::RpcCallError::is_not_sent(&self) -> bool
 pub fn skidact_net::RpcCallError::is_outcome_unknown(&self) -> bool
+impl skidact_net::RpcCallError
+pub fn skidact_net::RpcCallError::detail(&self) -> core::option::Option<&str>
 pub fn skidact_net::RpcCallError::kind(&self) -> skidact_net::RpcCallErrorKind
 impl core::error::Error for skidact_net::RpcCallError
 pub fn skidact_net::RpcCallError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>

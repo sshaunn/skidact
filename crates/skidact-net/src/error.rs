@@ -13,6 +13,55 @@ fn fmt_error<K: fmt::Debug>(
     }
 }
 
+macro_rules! impl_net_error {
+    ($name:ident, $kind:ident, $ctor_vis:vis) => {
+        impl $name {
+            /// Returns the coarse error category.
+            #[must_use]
+            pub fn kind(&self) -> $kind {
+                self.kind
+            }
+
+            /// Returns optional diagnostic detail.
+            #[must_use]
+            pub fn detail(&self) -> Option<&str> {
+                self.detail.as_deref()
+            }
+
+            $ctor_vis fn with_detail(kind: $kind, detail: impl Into<String>) -> Self {
+                let mut e = Self::base(kind);
+                e.detail = Some(detail.into());
+                e
+            }
+
+            $ctor_vis fn with_source(
+                kind: $kind,
+                detail: impl Into<String>,
+                source: impl std::error::Error + Send + Sync + 'static,
+            ) -> Self {
+                let mut e = Self::base(kind);
+                e.detail = Some(detail.into());
+                e.source = Some(Box::new(source));
+                e
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt_error(self.kind, self.detail.as_deref(), f)
+            }
+        }
+
+        impl std::error::Error for $name {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.source
+                    .as_deref()
+                    .map(|e| e as &(dyn std::error::Error + 'static))
+            }
+        }
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum TransportMode {
@@ -59,11 +108,11 @@ pub struct NetError {
     kind: NetErrorKind,
     auth_kind: Option<AuthErrorKind>,
     detail: Option<String>,
-    source: Option<AuthError>,
+    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 }
 
 impl NetError {
-    pub(crate) fn new(kind: NetErrorKind) -> Self {
+    fn base(kind: NetErrorKind) -> Self {
         Self {
             kind,
             auth_kind: None,
@@ -72,13 +121,13 @@ impl NetError {
         }
     }
 
-    pub(crate) fn with_detail(kind: NetErrorKind, detail: impl Into<String>) -> Self {
-        Self {
-            kind,
-            auth_kind: None,
-            detail: Some(detail.into()),
-            source: None,
-        }
+    #[must_use]
+    pub fn new(kind: NetErrorKind) -> Self {
+        Self::base(kind)
+    }
+
+    pub(crate) fn transport(err: impl fmt::Display) -> Self {
+        Self::with_detail(NetErrorKind::Transport, err.to_string())
     }
 
     pub(crate) fn auth(err: AuthError) -> Self {
@@ -86,7 +135,7 @@ impl NetError {
             kind: NetErrorKind::Auth,
             auth_kind: Some(err.kind()),
             detail: Some(err.to_string()),
-            source: Some(err),
+            source: Some(Box::new(err)),
         }
     }
 
@@ -106,12 +155,6 @@ impl NetError {
             detail: self.detail.clone(),
             source: None,
         }
-    }
-
-    /// Returns the coarse error category.
-    #[must_use]
-    pub fn kind(&self) -> NetErrorKind {
-        self.kind
     }
 
     /// Returns the underlying `AuthErrorKind` when `kind() == NetErrorKind::Auth`.
@@ -134,27 +177,9 @@ impl NetError {
             NetErrorKind::Auth | NetErrorKind::UnauthorizedPeer
         )
     }
-
-    /// Returns optional diagnostic detail.
-    #[must_use]
-    pub fn detail(&self) -> Option<&str> {
-        self.detail.as_deref()
-    }
 }
 
-impl fmt::Display for NetError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_error(self.kind, self.detail.as_deref(), f)
-    }
-}
-
-impl std::error::Error for NetError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.source
-            .as_ref()
-            .map(|e| e as &(dyn std::error::Error + 'static))
-    }
-}
+impl_net_error!(NetError, NetErrorKind, pub);
 
 impl From<AuthError> for NetError {
     fn from(e: AuthError) -> Self {
@@ -183,25 +208,12 @@ pub struct RpcCallError {
 }
 
 impl RpcCallError {
-    pub(crate) fn with_detail(kind: RpcCallErrorKind, detail: impl Into<String>) -> Self {
+    fn base(kind: RpcCallErrorKind) -> Self {
         Self {
             kind,
             auth_kind: None,
-            detail: Some(detail.into()),
+            detail: None,
             source: None,
-        }
-    }
-
-    pub(crate) fn with_source(
-        kind: RpcCallErrorKind,
-        detail: impl Into<String>,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            kind,
-            auth_kind: None,
-            detail: Some(detail.into()),
-            source: Some(Box::new(source)),
         }
     }
 
@@ -212,11 +224,6 @@ impl RpcCallError {
             detail: Some(format!("{kind:?}")),
             source: None,
         }
-    }
-
-    #[must_use]
-    pub fn kind(&self) -> RpcCallErrorKind {
-        self.kind
     }
 
     #[must_use]
@@ -233,26 +240,9 @@ impl RpcCallError {
     pub fn is_not_sent(&self) -> bool {
         self.kind == RpcCallErrorKind::NotSent
     }
-
-    #[must_use]
-    pub fn detail(&self) -> Option<&str> {
-        self.detail.as_deref()
-    }
 }
 
-impl fmt::Display for RpcCallError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_error(self.kind, self.detail.as_deref(), f)
-    }
-}
-
-impl std::error::Error for RpcCallError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.source
-            .as_deref()
-            .map(|e| e as &(dyn std::error::Error + 'static))
-    }
-}
+impl_net_error!(RpcCallError, RpcCallErrorKind, pub(crate));
 
 /// Coarse category for [`UniSendError`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -276,7 +266,7 @@ pub struct UniSendError {
 }
 
 impl UniSendError {
-    pub(crate) fn new(kind: UniSendErrorKind) -> Self {
+    fn base(kind: UniSendErrorKind) -> Self {
         Self {
             kind,
             detail: None,
@@ -284,47 +274,9 @@ impl UniSendError {
         }
     }
 
-    pub(crate) fn with_detail(kind: UniSendErrorKind, detail: impl Into<String>) -> Self {
-        Self {
-            kind,
-            detail: Some(detail.into()),
-            source: None,
-        }
-    }
-
-    pub(crate) fn with_source(
-        kind: UniSendErrorKind,
-        detail: impl Into<String>,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            kind,
-            detail: Some(detail.into()),
-            source: Some(Box::new(source)),
-        }
-    }
-
-    #[must_use]
-    pub fn kind(&self) -> UniSendErrorKind {
-        self.kind
-    }
-
-    #[must_use]
-    pub fn detail(&self) -> Option<&str> {
-        self.detail.as_deref()
+    pub(crate) fn new(kind: UniSendErrorKind) -> Self {
+        Self::base(kind)
     }
 }
 
-impl fmt::Display for UniSendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt_error(self.kind, self.detail.as_deref(), f)
-    }
-}
-
-impl std::error::Error for UniSendError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.source
-            .as_deref()
-            .map(|e| e as &(dyn std::error::Error + 'static))
-    }
-}
+impl_net_error!(UniSendError, UniSendErrorKind, pub(crate));

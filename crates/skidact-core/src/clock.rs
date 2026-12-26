@@ -10,23 +10,19 @@ pub trait MonoClock: Send + Sync {
     fn now_ms(&self) -> u64;
 }
 
-impl<T: MonoClock + ?Sized> MonoClock for Arc<T> {
-    fn now_ms(&self) -> u64 {
-        (**self).now_ms()
-    }
+macro_rules! impl_mono_clock_ptr {
+    ($($ptr:ty),+ $(,)?) => {
+        $(
+            impl<T: MonoClock + ?Sized> MonoClock for $ptr {
+                fn now_ms(&self) -> u64 {
+                    (**self).now_ms()
+                }
+            }
+        )+
+    };
 }
 
-impl<T: MonoClock + ?Sized> MonoClock for Box<T> {
-    fn now_ms(&self) -> u64 {
-        (**self).now_ms()
-    }
-}
-
-impl<T: MonoClock + ?Sized> MonoClock for &T {
-    fn now_ms(&self) -> u64 {
-        (**self).now_ms()
-    }
-}
+impl_mono_clock_ptr!(Arc<T>, Box<T>, &T);
 
 /// Production monotonic clock backed by `std::time::Instant`.
 #[derive(Debug, Clone, Copy)]

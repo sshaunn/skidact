@@ -5,16 +5,35 @@ use std::sync::atomic::Ordering;
 use iroh::endpoint::{ConnectionError, RecvStream, SendStream};
 use skidact_core::SharedBytes;
 use skidact_core::auth::validate_topic_name;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::codec::abort_and_drain;
 use crate::config::MAX_CONCURRENT_STREAMS;
 use crate::error::{UniSendError, UniSendErrorKind};
 use crate::error_codes::{
-    BAD_REQUEST, EXPIRED, PAYLOAD_TOO_LARGE, RATE_LIMITED, REVOKED, TIMEOUT_OR_CANCEL,
+    BAD_REQUEST, PAYLOAD_TOO_LARGE, RATE_LIMITED, REVOKED, TIMEOUT_OR_CANCEL,
 };
-use crate::rpc::{PeerSession, SessionState, TicketCheck, UNI_PRIORITY};
+use crate::rpc::{PeerSession, SessionState, UNI_PRIORITY};
+
+fn map_try_acquire<T>(res: Result<T, TryAcquireError>) -> Result<T, UniSendError> {
+    res.map_err(|e| match e {
+        TryAcquireError::NoPermits => UniSendError::new(UniSendErrorKind::QueueFull),
+        TryAcquireError::Closed => UniSendError::new(UniSendErrorKind::Closed),
+    })
+}
+
+async fn acquire_or_closed<T, E>(
+    closed_rx: &mut watch::Receiver<Option<crate::DisconnectReason>>,
+    fut: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, UniSendError> {
+    tokio::select! {
+        biased;
+        _ = closed_rx.changed() => Err(UniSendError::new(UniSendErrorKind::Closed)),
+        r = fut => r.map_err(|_| UniSendError::new(UniSendErrorKind::Closed)),
+    }
+}
 use crate::uni_codec::{
     UniHeaderError, UniWriteError, read_uni_header, read_uni_payload, write_uni_frame,
 };
@@ -138,16 +157,14 @@ impl PeerSession {
         let mut closed_rx = st.closed_rx.clone();
         let (sp, bp) = timeout(st.cfg.stream_timeout(), async {
             // Acquire byte budget BEFORE stream slot so large frames cannot starve small high-priority frames.
-            let bp = tokio::select! {
-                biased;
-                _ = closed_rx.changed() => return Err(UniSendError::new(UniSendErrorKind::Closed)),
-                r = Arc::clone(&st.uni_send_bytes_sem).acquire_many_owned(budget) => r.map_err(|_| UniSendError::new(UniSendErrorKind::Closed))?,
-            };
-            let sp = tokio::select! {
-                biased;
-                _ = closed_rx.changed() => return Err(UniSendError::new(UniSendErrorKind::Closed)),
-                r = Arc::clone(&st.uni_send_sem).acquire_owned() => r.map_err(|_| UniSendError::new(UniSendErrorKind::Closed))?,
-            };
+            let bp = acquire_or_closed(
+                &mut closed_rx,
+                Arc::clone(&st.uni_send_bytes_sem).acquire_many_owned(budget),
+            )
+            .await?;
+            let sp =
+                acquire_or_closed(&mut closed_rx, Arc::clone(&st.uni_send_sem).acquire_owned())
+                    .await?;
             Ok((sp, bp))
         })
         .await
@@ -174,24 +191,10 @@ impl PeerSession {
     ) -> Result<(), UniSendError> {
         let payload = payload.into();
         let budget = validate_send_args(&self.state, topic, &payload)?;
-        let bp = match Arc::clone(&self.state.uni_send_bytes_sem).try_acquire_many_owned(budget) {
-            Ok(p) => p,
-            Err(TryAcquireError::NoPermits) => {
-                return Err(UniSendError::new(UniSendErrorKind::QueueFull));
-            }
-            Err(TryAcquireError::Closed) => {
-                return Err(UniSendError::new(UniSendErrorKind::Closed));
-            }
-        };
-        let sp = match Arc::clone(&self.state.uni_send_sem).try_acquire_owned() {
-            Ok(p) => p,
-            Err(TryAcquireError::NoPermits) => {
-                return Err(UniSendError::new(UniSendErrorKind::QueueFull));
-            }
-            Err(TryAcquireError::Closed) => {
-                return Err(UniSendError::new(UniSendErrorKind::Closed));
-            }
-        };
+        let bp = map_try_acquire(
+            Arc::clone(&self.state.uni_send_bytes_sem).try_acquire_many_owned(budget),
+        )?;
+        let sp = map_try_acquire(Arc::clone(&self.state.uni_send_sem).try_acquire_owned())?;
         let st = Arc::clone(&self.state);
         let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
         let topic_owned = topic.to_owned();
@@ -241,7 +244,11 @@ impl PeerSession {
         backpressure: UniBackpressure,
         allowed_topics: Option<HashSet<String>>,
     ) -> UniReceiver {
-        let rx = self.state.uni_demux.subscribe(backpressure, allowed_topics);
+        let rx = self.state.uni_demux.subscribe(
+            backpressure,
+            allowed_topics,
+            self.state.cfg.max_uni_queue_bytes(),
+        );
         self.ensure_bg_task(&self.uni_task, &self.state.uni_demux, accept_uni_loop);
         rx
     }
@@ -262,6 +269,8 @@ async fn accept_uni_loop(st: Arc<SessionState>) {
     let _close_guard = CloseDemuxOnDrop(Arc::clone(&st.uni_demux));
     let max_streams = st.cfg.max_uni_streams().clamp(1, MAX_CONCURRENT_STREAMS) as usize;
     let stream_sem = Arc::new(Semaphore::new(max_streams));
+    let max_bytes = st.cfg.max_uni_queue_bytes();
+    let byte_sem = Arc::new(Semaphore::new(max_bytes));
     let mut handlers: JoinSet<()> = JoinSet::new();
     let mut rx = st.closed_rx.clone();
     loop {
@@ -273,17 +282,23 @@ async fn accept_uni_loop(st: Arc<SessionState>) {
             _ = rx.changed() => break,
             Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
             res = st.conn.accept_uni() => {
-                let Ok(mut recv) = res else { break; };
+                let Ok(recv) = res else { break; };
                 let Ok(permit) = Arc::clone(&stream_sem).try_acquire_owned() else {
+                    let mut recv = recv;
                     let _ = recv.stop(RATE_LIMITED.into());
                     continue;
                 };
-                handlers.spawn(handle_uni_stream(Arc::clone(&st), recv, permit));
+                handlers.spawn(handle_uni_stream(
+                    Arc::clone(&st),
+                    recv,
+                    permit,
+                    Arc::clone(&byte_sem),
+                    max_bytes,
+                ));
             }
         }
     }
-    handlers.abort_all();
-    while handlers.join_next().await.is_some() {}
+    abort_and_drain(&mut handlers).await;
     st.uni_demux.close_all();
 }
 
@@ -291,6 +306,8 @@ async fn handle_uni_stream(
     st: Arc<SessionState>,
     mut recv: RecvStream,
     _permit: OwnedSemaphorePermit,
+    byte_sem: Arc<Semaphore>,
+    max_bytes: usize,
 ) {
     let res = timeout(st.cfg.stream_timeout(), async {
         let hdr = match read_uni_header(&mut recv, st.cfg.max_uni_bytes()).await {
@@ -298,20 +315,13 @@ async fn handle_uni_stream(
             Err(UniHeaderError::TooLarge) => return drop(recv.stop(PAYLOAD_TOO_LARGE.into())),
             Err(_) => return drop(recv.stop(BAD_REQUEST.into())),
         };
-        match st.check_inbound_ticket(&hdr.topic) {
-            TicketCheck::Ok | TicketCheck::Missing => {}
-            TicketCheck::ClockAnomaly | TicketCheck::Expired => {
-                st.conn.close(EXPIRED.into(), b"expired");
-                return;
-            }
-            TicketCheck::Revoked => {
-                st.conn.close(REVOKED.into(), b"revoked");
-                return;
-            }
-            TicketCheck::UnauthorizedTopic => {
+        match st.enforce_inbound_ticket(&hdr.topic) {
+            Some(true) => {}
+            Some(false) => {
                 let _ = recv.stop(REVOKED.into());
                 return;
             }
+            None => return,
         }
         if !st.uni_demux.has_interest(&hdr.topic) {
             let _ = recv.stop(REVOKED.into());
@@ -321,6 +331,10 @@ async fn handle_uni_stream(
             let _ = recv.stop(RATE_LIMITED.into());
             return;
         }
+        let need = u32::try_from(hdr.payload_len.min(max_bytes)).unwrap_or(u32::MAX);
+        let Ok(_byte_permit) = byte_sem.acquire_many_owned(need).await else {
+            return;
+        };
         let Ok(payload) = read_uni_payload(&mut recv, hdr.payload_len).await else {
             let _ = recv.stop(TIMEOUT_OR_CANCEL.into());
             return;

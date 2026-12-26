@@ -7,30 +7,39 @@ use skidact_core::auth::NodeId;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 
+use crate::codec::abort_and_drain;
 use crate::error_codes::{CAPACITY_EXCEEDED, REVOKED};
 use crate::node_access::{AcceptorCtx, acquire_peer_guards};
 use crate::{NetError, NetErrorKind, PeerSession};
 
 pub(crate) const MAX_PENDING_HANDSHAKES: usize = 32;
 
+fn log_rejected(peer_id: Option<NodeId>, err: &NetError) {
+    #[cfg(feature = "tracing")]
+    tracing::debug!(?peer_id, kind = ?err.kind(), detail = ?err.detail(), "rejected incoming peer");
+    let _ = (peer_id, err);
+}
+
 async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: OwnedSemaphorePermit) {
-    let try_err = |e: NetError| {
-        let _ = ctx.accept_tx.try_send(Err(e));
-    };
     let conn: Connection = match tokio::time::timeout(ctx.cfg.io_timeout(), incoming).await {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => {
-            return try_err(NetError::with_detail(
-                NetErrorKind::Transport,
-                e.to_string(),
-            ));
+            log_rejected(None, &NetError::transport(e));
+            return;
         }
-        Err(_) => return try_err(NetError::new(NetErrorKind::Timeout)),
+        Err(_) => {
+            log_rejected(None, &NetError::new(NetErrorKind::Timeout));
+            return;
+        }
     };
     let peer_id = NodeId::from_bytes(*conn.remote_id().as_bytes());
     if !ctx.access.is_peer_allowed(&peer_id) {
         conn.close(REVOKED.into(), b"unauthorized");
-        return try_err(NetError::new(NetErrorKind::UnauthorizedPeer));
+        log_rejected(
+            Some(peer_id),
+            &NetError::new(NetErrorKind::UnauthorizedPeer),
+        );
+        return;
     }
     let issuers = ctx.access.issuers();
     match acquire_peer_guards(
@@ -42,9 +51,13 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
     ) {
         Ok((mut slot, permit)) => {
             if !slot.attach_or_reject(&ctx.access, &conn) {
-                return try_err(NetError::new(NetErrorKind::UnauthorizedPeer));
+                log_rejected(
+                    Some(peer_id),
+                    &NetError::new(NetErrorKind::UnauthorizedPeer),
+                );
+                return;
             }
-            let res = PeerSession::start_host(
+            match PeerSession::start_host(
                 ctx.revocations,
                 ctx.cfg,
                 &issuers,
@@ -53,14 +66,14 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
                 permit,
                 slot,
             )
-            .await;
-            match res {
+            .await
+            {
                 Ok(sess) => {
                     #[cfg(feature = "tracing")]
                     tracing::debug!(%peer_id, "accepted peer session");
-                    let _ = ctx.accept_tx.send(Ok(sess)).await;
+                    let _ = ctx.accept_tx.send(sess).await;
                 }
-                Err(e) => try_err(e),
+                Err(e) => log_rejected(Some(peer_id), &e),
             }
         }
         Err(ref e)
@@ -72,7 +85,7 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
         }
         Err(e) => {
             conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            try_err(e);
+            log_rejected(Some(peer_id), &e);
         }
     }
 }
@@ -113,8 +126,6 @@ pub(crate) async fn run_acceptor(
             }
         }
     }
-    in_flight.abort_all();
-    reject_tasks.abort_all();
-    while in_flight.join_next().await.is_some() {}
-    while reject_tasks.join_next().await.is_some() {}
+    abort_and_drain(&mut in_flight).await;
+    abort_and_drain(&mut reject_tasks).await;
 }

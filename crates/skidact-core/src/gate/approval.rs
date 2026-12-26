@@ -23,24 +23,72 @@ impl<M> Default for StoreState<M> {
     }
 }
 
+impl<M> StoreState<M> {
+    fn rollback_executing(
+        &mut self,
+        approval_id: &str,
+        ticket_bytes: SecretBytes,
+        approver_id: NodeId,
+    ) {
+        if let Some(item) = self.items.get_mut(approval_id)
+            && matches!(item.status, ApprovalStatus::Executing)
+        {
+            item.status = ApprovalStatus::Approved {
+                ticket_bytes,
+                approver_id,
+            };
+        }
+    }
+}
+
 pub(super) struct LeaseRollbackGuard<M> {
     store: Weak<Mutex<StoreState<M>>>,
     approval_id: String,
     ticket_bytes: SecretBytes,
     approver_id: NodeId,
+    burned: bool,
+    disarmed: bool,
+}
+
+impl<M> LeaseRollbackGuard<M> {
+    pub(super) fn mark_burned(&mut self) {
+        self.burned = true;
+    }
+
+    pub(super) fn complete(&mut self) -> Result<(), GateError> {
+        if let Some(state) = self.store.upgrade() {
+            let mut g = state
+                .lock()
+                .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
+            g.items.remove(&self.approval_id);
+        }
+        self.disarmed = true;
+        Ok(())
+    }
 }
 
 impl<M> Drop for LeaseRollbackGuard<M> {
     fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
         if let Some(state) = self.store.upgrade()
             && let Ok(mut g) = state.lock()
-            && let Some(item) = g.items.get_mut(&self.approval_id)
-            && matches!(item.status, ApprovalStatus::Executing)
         {
-            item.status = ApprovalStatus::Approved {
-                ticket_bytes: self.ticket_bytes.clone(),
-                approver_id: self.approver_id,
-            };
+            if self.burned {
+                if g.items
+                    .get(&self.approval_id)
+                    .is_some_and(|item| matches!(item.status, ApprovalStatus::Executing))
+                {
+                    g.items.remove(&self.approval_id);
+                }
+            } else {
+                g.rollback_executing(
+                    &self.approval_id,
+                    self.ticket_bytes.clone(),
+                    self.approver_id,
+                );
+            }
         }
     }
 }
@@ -83,14 +131,17 @@ impl<M: Clone> PendingApprovalStore<M> {
         self.max_entries
     }
 
+    fn lock(&self) -> Result<MutexGuard<'_, StoreState<M>>, GateError> {
+        self.state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))
+    }
+
     fn lock_and_advance_hw(
         &self,
         now_unix_s: u64,
     ) -> Result<MutexGuard<'_, StoreState<M>>, GateError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
+        let mut g = self.lock()?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         Ok(g)
     }
@@ -246,6 +297,8 @@ impl<M: Clone> PendingApprovalStore<M> {
                         approval_id: approval_id.to_owned(),
                         ticket_bytes: ticket_bytes.clone(),
                         approver_id: *approver_id,
+                        burned: false,
+                        disarmed: false,
                     },
                 };
                 item.status = ApprovalStatus::Executing;
@@ -260,26 +313,13 @@ impl<M: Clone> PendingApprovalStore<M> {
         ticket_bytes: impl Into<SecretBytes>,
         approver_id: NodeId,
     ) -> Result<(), GateError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
-        if let Some(item) = g.items.get_mut(approval_id)
-            && matches!(item.status, ApprovalStatus::Executing)
-        {
-            item.status = ApprovalStatus::Approved {
-                ticket_bytes: ticket_bytes.into(),
-                approver_id,
-            };
-        }
+        let mut g = self.lock()?;
+        g.rollback_executing(approval_id, ticket_bytes.into(), approver_id);
         Ok(())
     }
 
     pub fn remove_completed(&self, approval_id: &str) -> Result<(), GateError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
+        let mut g = self.lock()?;
         g.items.remove(approval_id);
         Ok(())
     }

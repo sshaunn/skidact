@@ -169,6 +169,10 @@ impl VerifiedTicket {
     }
 }
 
+fn domain_msg(body: &[u8]) -> Vec<u8> {
+    [DOMAIN_PREFIX, body].concat()
+}
+
 macro_rules! req {
     ($cond:expr, $kind:expr) => {
         if !$cond {
@@ -225,7 +229,7 @@ impl UnverifiedTicket {
             out.push(p.len() as u8);
             out.extend_from_slice(p.as_bytes());
         }
-        let sig = issuer.sign(&[DOMAIN_PREFIX, &out].concat());
+        let sig = issuer.sign(&domain_msg(&out));
         out.extend_from_slice(&sig);
         req!(out.len() <= MAX_TICKET_BYTES, AuthErrorKind::BadFormat);
         Ok(SecretBytes::new(out))
@@ -306,20 +310,20 @@ impl UnverifiedTicket {
                 AuthErrorKind::PolicyDenied
             );
         }
-        req!(
-            !revocations.is_revoked(&self.ticket_id),
-            AuthErrorKind::RevokedOrReplayed
-        );
+        self.issuer_id.verify(&domain_msg(&self.body), &self.sig)?;
         let eff_now = now_unix_s.max(revocations.high_water_unix_s());
         req!(
             self.iat_unix_s <= eff_now.saturating_add(MAX_CLOCK_SKEW_S),
             AuthErrorKind::NotYetValid
         );
         req!(eff_now < self.exp_unix_s, AuthErrorKind::Expired);
-        self.issuer_id
-            .verify(&[DOMAIN_PREFIX, &self.body].concat(), &self.sig)?;
         if options.burn && (self.flags & FLAG_ONE_TIME) != 0 {
             revocations.record_burn(self.ticket_id, self.exp_unix_s, eff_now, MAX_CLOCK_SKEW_S)?;
+        } else {
+            req!(
+                !revocations.is_revoked(&self.ticket_id),
+                AuthErrorKind::RevokedOrReplayed
+            );
         }
         Ok(VerifiedTicket {
             issuer_id: self.issuer_id,

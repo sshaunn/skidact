@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::SecretString;
-use crate::auth::crc32c::crc32c;
+use crate::auth::crc32c::{stamp_crc32c, verify_crc32c};
 use crate::auth::{
     AuthError, AuthErrorKind, NodeKeypair, encode_hex, put_slice, random_ticket_id, take_arr,
     take_u8,
@@ -34,7 +34,8 @@ fn parent_dir(path: &Path) -> &Path {
 }
 
 fn check_secure_meta(meta: &Metadata, expected_uid: Option<u32>) -> Result<(), AuthError> {
-    if !meta.is_file() || (meta.mode() & 0o7777) != 0o600 || meta.nlink() != 1 {
+    let mode = meta.mode() & 0o7777;
+    if !meta.is_file() || !matches!(mode, 0o400 | 0o600) || meta.nlink() != 1 {
         return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
     }
     if expected_uid.is_some_and(|uid| meta.uid() != uid) {
@@ -69,8 +70,7 @@ fn encode_keypair_v1(keypair: &NodeKeypair) -> Zeroizing<[u8; KEY_V1_LEN]> {
     put_slice(&mut *buf, 0, KEY_MAGIC);
     put_slice(&mut *buf, 4, &[KEY_VERSION, KEY_ALG_ED25519]);
     put_slice(&mut *buf, 6, seed.expose_bytes());
-    let csum = crc32c(buf.get(0..38).unwrap_or(&[]));
-    put_slice(&mut *buf, 38, &csum.to_le_bytes());
+    stamp_crc32c(&mut *buf);
     buf
 }
 
@@ -86,14 +86,7 @@ fn decode_keypair_v1(buf: &[u8; KEY_V1_LEN]) -> Result<NodeKeypair, AuthError> {
     if alg != KEY_ALG_ED25519 {
         return Err(AuthError::unsupported_version_err(alg));
     }
-    let expected_crc = u32::from_le_bytes(take_arr(buf, 38)?);
-    let actual_crc = crc32c(
-        buf.get(0..38)
-            .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?,
-    );
-    if actual_crc != expected_crc {
-        return Err(AuthError::new(AuthErrorKind::BadFormat));
-    }
+    verify_crc32c(buf)?;
     let seed = Zeroizing::new(take_arr::<32>(buf, 6)?);
     Ok(NodeKeypair::from_bytes(&seed))
 }
@@ -153,7 +146,7 @@ fn open_settled_keypair(path: &Path, dir_uid: u32) -> Result<Option<(File, Metad
             return Ok(Some((f, meta)));
         }
         let transient_link = meta.is_file()
-            && (meta.mode() & 0o7777) == 0o600
+            && matches!(meta.mode() & 0o7777, 0o400 | 0o600)
             && meta.uid() == dir_uid
             && (meta.nlink() == 2 || meta.nlink() == 0);
         if !transient_link || std::time::Instant::now() >= deadline {

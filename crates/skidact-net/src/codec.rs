@@ -1,18 +1,19 @@
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream, WriteError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{OwnedSemaphorePermit, watch};
-use tokio::time::timeout;
+use tokio::task::JoinSet;
 
 use crate::DisconnectReason;
 use crate::bytes_bridge::to_bytes;
 use crate::config::MAX_RPC_BYTES;
-use crate::error_codes::{EXPIRED, TIMEOUT_OR_CANCEL, close_reason};
+use crate::error_codes::{EXPIRED, REVOKED, TIMEOUT_OR_CANCEL, close_reason};
 use crate::node_access::PeerSlotGuard;
 use skidact_core::SharedBytes;
-use skidact_core::auth::{MAX_TOPIC_LEN, RevocationSet, validate_topic_name};
+use skidact_core::auth::{MAX_TOPIC_LEN, RevocationSet, TicketId, validate_topic_name};
 
 const READ_CHUNK_BYTES: usize = 8192;
+const WATCH_TICK: Duration = Duration::from_millis(250);
 pub(crate) const RPC_VER: u8 = 1;
 pub(crate) const RPC_FLAGS_NONE: u8 = 0;
 pub(crate) const RPC_STATUS_OK: u8 = 0;
@@ -29,44 +30,58 @@ pub(crate) fn now_unix_s() -> Result<u64, crate::NetError> {
         .map_err(|_| crate::NetError::auth_kind(skidact_core::auth::AuthErrorKind::ClockAnomaly))
 }
 
-/// Zero-poll session lifecycle task: waits on `shutdown_rx`, `conn.closed()`, and single TTL timer.
+pub(crate) async fn abort_and_drain(tasks: &mut JoinSet<()>) {
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+}
+
+/// Zero-poll session lifecycle task: monitors `shutdown_rx`, `conn.closed()`, TTL, and `RevocationSet`.
 pub(crate) async fn watch_session_ttl(
     conn: Connection,
-    exp_unix_s: Option<u64>,
+    ticket_meta: (Option<TicketId>, Option<u64>),
     revocations: Arc<RevocationSet>,
     mut shutdown_rx: watch::Receiver<bool>,
     closed_tx: watch::Sender<Option<DisconnectReason>>,
     _permit: OwnedSemaphorePermit,
     _slot: PeerSlotGuard,
 ) {
-    let reason = match exp_unix_s {
-        Some(exp) => {
-            let Ok(now_s) = now_unix_s() else {
-                conn.close(EXPIRED.into(), b"expired");
-                let _ = closed_tx.send(Some(DisconnectReason::Expired));
-                return;
-            };
-            let eff_now = now_s.max(revocations.high_water_unix_s());
-            let rem = Duration::from_secs(exp.saturating_sub(eff_now));
-            tokio::select! {
-                biased;
-                _ = shutdown_rx.changed() => DisconnectReason::Closed,
-                why = timeout(rem, conn.closed()) => {
-                    match why {
-                        Err(_) => {
-                            conn.close(EXPIRED.into(), b"expired");
-                            DisconnectReason::Expired
-                        }
-                        Ok(err) => close_reason(&err),
-                    }
+    let (ticket_id, exp_unix_s) = ticket_meta;
+    let mut last_epoch = revocations.revocation_epoch();
+    let mut first_check = true;
+    let reason = loop {
+        if let Some(tid) = ticket_id {
+            let epoch = revocations.revocation_epoch();
+            if (first_check || epoch != last_epoch) && revocations.is_revoked(&tid) {
+                conn.close(REVOKED.into(), b"revoked");
+                break DisconnectReason::Revoked;
+            }
+            last_epoch = epoch;
+        }
+        first_check = false;
+        let step = match exp_unix_s {
+            Some(exp) => {
+                let Ok(now_s) = now_unix_s() else {
+                    conn.close(EXPIRED.into(), b"expired");
+                    break DisconnectReason::Expired;
+                };
+                let eff_now = now_s.max(revocations.high_water_unix_s());
+                if eff_now >= exp {
+                    conn.close(EXPIRED.into(), b"expired");
+                    break DisconnectReason::Expired;
+                }
+                Duration::from_secs(exp - eff_now).min(WATCH_TICK)
+            }
+            None => WATCH_TICK,
+        };
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => break DisconnectReason::Closed,
+            why = tokio::time::timeout(step, conn.closed()) => {
+                if let Ok(err) = why {
+                    break close_reason(&err);
                 }
             }
         }
-        None => tokio::select! {
-            biased;
-            _ = shutdown_rx.changed() => DisconnectReason::Closed,
-            err = conn.closed() => close_reason(&err),
-        },
     };
     let _ = closed_tx.send(Some(reason));
 }
@@ -74,6 +89,19 @@ pub(crate) async fn watch_session_ttl(
 pub(crate) fn abort_stream(send: &mut SendStream, recv: &mut RecvStream) {
     let _ = send.reset(TIMEOUT_OR_CANCEL.into());
     let _ = recv.stop(TIMEOUT_OR_CANCEL.into());
+}
+
+pub(crate) async fn write_framed_stream(
+    send: &mut SendStream,
+    hdr: &[u8],
+    payload: SharedBytes,
+) -> Result<(), WriteError> {
+    send.write_all(hdr).await?;
+    if !payload.is_empty() {
+        send.write_chunk(to_bytes(payload)).await?;
+    }
+    send.finish().map_err(|_| WriteError::ClosedStream)?;
+    Ok(())
 }
 
 pub(crate) async fn read_bounded_bytes(
@@ -125,14 +153,9 @@ pub(crate) async fn write_request(
     hdr.extend_from_slice(&(svc_b.len() as u16).to_le_bytes());
     hdr.extend_from_slice(svc_b);
     hdr.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    send.write_all(&hdr).await.map_err(|e| e.to_string())?;
-    if !payload.is_empty() {
-        send.write_chunk(to_bytes(payload))
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    send.finish().map_err(|e| e.to_string())?;
-    Ok(())
+    write_framed_stream(send, &hdr, payload)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, SharedBytes), String> {
@@ -173,14 +196,9 @@ pub(crate) async fn write_response(
     hdr[1] = status;
     hdr[2] = RPC_FLAGS_NONE;
     hdr[3..7].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-    send.write_all(&hdr).await.map_err(|e| e.to_string())?;
-    if !payload.is_empty() {
-        send.write_chunk(to_bytes(payload))
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    send.finish().map_err(|e| e.to_string())?;
-    Ok(())
+    write_framed_stream(send, &hdr, payload)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) async fn read_response(recv: &mut RecvStream) -> Result<(u8, SharedBytes), String> {

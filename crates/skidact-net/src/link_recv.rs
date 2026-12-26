@@ -75,7 +75,7 @@ impl PeerLink {
         backpressure: UniBackpressure,
         allowed_topics: Option<Vec<String>>,
     ) -> UniReceiver {
-        let queue = Arc::new(UniQueue::new(backpressure));
+        let queue = Arc::new(UniQueue::new_uni(backpressure, self.max_uni_queue_bytes));
         self.spawn_rebind_receiver(&self.uni_queues, &queue, allowed_topics);
         UniReceiver { queue }
     }
@@ -86,7 +86,7 @@ impl PeerLink {
         capacity: usize,
         allowed_topics: Option<Vec<String>>,
     ) -> DatagramReceiver {
-        let queue = Arc::new(DatagramQueue::new(capacity, ()));
+        let queue = Arc::new(DatagramQueue::new(capacity, usize::MAX, ()));
         self.spawn_rebind_receiver(&self.dgram_queues, &queue, allowed_topics);
         DatagramReceiver { queue }
     }

@@ -247,12 +247,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_array(&mut self, depth: usize) -> Result<JsonVal<'a>, StrictJsonError> {
+    fn enter_container(&mut self, depth: usize) -> Result<(), StrictJsonError> {
         if depth >= MAX_JSON_DEPTH {
             return Err(StrictJsonError::new(StrictJsonErrorKind::DepthExceeded));
         }
         self.pos += 1;
         self.skip_ws();
+        Ok(())
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<JsonVal<'a>, StrictJsonError> {
+        self.enter_container(depth)?;
         let mut out = Vec::new();
         if self.peek() == Some(b']') {
             self.pos += 1;
@@ -270,11 +275,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self, depth: usize) -> Result<JsonVal<'a>, StrictJsonError> {
-        if depth >= MAX_JSON_DEPTH {
-            return Err(StrictJsonError::new(StrictJsonErrorKind::DepthExceeded));
-        }
-        self.pos += 1;
-        self.skip_ws();
+        self.enter_container(depth)?;
         let mut out = Vec::new();
         if self.peek() == Some(b'}') {
             self.pos += 1;
@@ -293,7 +294,7 @@ impl<'a> Parser<'a> {
             match self.next_byte() {
                 Some(b',') => continue,
                 Some(b'}') => {
-                    out.sort_by(|a, b| a.0.cmp(&b.0));
+                    out.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
                     for pair in out.windows(2) {
                         if let [a, b] = pair
                             && a.0 == b.0

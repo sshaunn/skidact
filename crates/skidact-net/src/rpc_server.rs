@@ -12,8 +12,8 @@ use tokio::time::timeout;
 use crate::DisconnectReason;
 use crate::codec::{
     RPC_STATUS_APP_ERROR, RPC_STATUS_AUTH_EXPIRED, RPC_STATUS_AUTH_REVOKED, RPC_STATUS_OK,
-    RPC_STATUS_PROTOCOL_ERROR, RPC_STATUS_UNAUTHORIZED_SERVICE, abort_stream, read_request,
-    write_response,
+    RPC_STATUS_PROTOCOL_ERROR, RPC_STATUS_UNAUTHORIZED_SERVICE, abort_and_drain, abort_stream,
+    read_request, write_response,
 };
 use crate::error_codes::{CLOSE_OK, EXPIRED, REVOKED};
 use crate::rpc::{PeerSession, RPC_PRIORITY, SessionState, TicketCheck};
@@ -76,8 +76,8 @@ impl PeerSession {
 
     /// Deterministically shuts down the session, aborts, and drains all spawned tasks (concurrently idempotent).
     pub async fn shutdown(&self) {
-        self.shutdown_done
-            .get_or_init(|| async {
+        self.shutdown_barrier
+            .run_once(&self.state.rt_handle, || {
                 let _ = self.shutdown_tx.send(true);
                 self.state.closed_tx.send_if_modified(|v| {
                     if v.is_none() {
@@ -89,12 +89,13 @@ impl PeerSession {
                 });
                 self.state.conn.close(CLOSE_OK.into(), b"shutdown");
                 let (tasks, mut uni_sends) = self.take_tasks();
-                for t in tasks.into_iter().flatten() {
-                    t.abort();
-                    let _ = t.await;
+                async move {
+                    for t in tasks.into_iter().flatten() {
+                        t.abort();
+                        let _ = t.await;
+                    }
+                    abort_and_drain(&mut uni_sends).await;
                 }
-                uni_sends.abort_all();
-                while uni_sends.join_next().await.is_some() {}
             })
             .await;
     }
@@ -135,8 +136,7 @@ async fn serve_loop(st: Arc<SessionState>, handler: DynHandler) {
             }
         }
     }
-    handlers.abort_all();
-    while handlers.join_next().await.is_some() {}
+    abort_and_drain(&mut handlers).await;
 }
 
 async fn write_auth_reject_and_close(

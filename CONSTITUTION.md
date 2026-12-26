@@ -52,6 +52,7 @@
    - **防失唤醒与 Cancel-Safety**：禁跨 `.await` 持 `std::sync::MutexGuard`，安全路径锁中毒 Fail-Closed；条件变量式 `Notify` 必须在查状态前 `pin!(notified).enable()`（或用单锁/`watch`）并配关闭/取消回归测试；出站写/RPC cancel 发流级 reset 且语义恒为 `OutcomeUnknown`。
 6. **铁律 6 [全协议面与盘格式前向兼容]**：
    - 覆盖全部 10+ 面：`SKTK`、`action_digest` + `schema_hash`（域分离）、`node.key`（magic+ver+CRC32C，兼容旧 32B 裸种子只读导入/升级）、`RevocationSet` WAL（magic+ver+CRC32C+持久化 `high_water_unix_s`）、`skinv*`/`skaddr*`（忽略未知可选字段）、QUIC ALPN（`1.0` 线升级切 `skidact/net/3`）+ Stream #0 握手 TLV（Critical/Optional 位）、Bidi RPC 帧（version/flags + 传输拒签码与业务错分离）、Uni/Datagram 帧、集中式 QUIC 应用错误码注册表（含 `409 -> DisconnectReason::Replaced`）、**`Skidact Canonical JSON v1`**（诚实规范 + 黄金向量，整数值浮点归一化，`MAX_JSON_BYTES = 1 MiB`）。
+   - **ADR-07 (`Skidact Canonical JSON v1` → RFC 8785 JCS 对齐，2026-12)**：为与外部 RFC 8785 JCS 实现互操作，对象键排序由 UTF-8 字节序升级为 **UTF-16 码元序**（`encode_utf16()`），有限非整数浮点按纯标准库 **ECMAScript `Number.prototype.toString`** 规则格式化（`-0.0 -> "0"`，`1e-6 <= |n| < 1e21` 定点，其余 `e+`/`e-` 科学计数无前导零），同时保留 `MAX_JSON_BYTES = 1 MiB`、`MAX_JSON_DEPTH = 32` 与 `MAX_SAFE_INT` 严格拒绝策略及零新增依赖约束。
 
 ---
 

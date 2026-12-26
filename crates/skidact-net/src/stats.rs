@@ -95,12 +95,23 @@ impl TransportStats {
 
 struct PathIdExtractor(u64);
 
+impl PathIdExtractor {
+    fn mix_u64(&mut self, mut x: u64) {
+        x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^= x >> 31;
+        self.0 ^= x;
+        self.0 = self.0.rotate_left(13).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
 impl core::hash::Hasher for PathIdExtractor {
     fn finish(&self) -> u64 {
         self.0
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut h = self.0 ^ 0xcbf2_9ce4_8422_2325u64;
         for &b in bytes {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
@@ -108,10 +119,10 @@ impl core::hash::Hasher for PathIdExtractor {
         self.0 = h;
     }
     fn write_u32(&mut self, i: u32) {
-        self.0 = u64::from(i);
+        self.mix_u64(u64::from(i));
     }
     fn write_u64(&mut self, i: u64) {
-        self.0 = i;
+        self.mix_u64(i);
     }
 }
 

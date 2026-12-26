@@ -290,8 +290,6 @@ async fn max_peers_one_capacity_without_deadlock() {
     let s1_h = acc1.await.unwrap().unwrap();
 
     // Second peer exceeds max_peers=1 without deadlock on peer_counts.
-    let host_c2 = Arc::clone(&host);
-    let acc2 = tokio::spawn(async move { host_c2.accept_peer().await });
     let c2 = NetNode::bind(
         &c2_kp,
         Arc::new(RevocationSet::new()),
@@ -303,10 +301,6 @@ async fn max_peers_one_capacity_without_deadlock() {
     .await
     .unwrap();
     assert!(c2.connect_invite(&inv2).await.is_err());
-    assert!(matches!(
-        acc2.await.unwrap(),
-        Err(ref e) if e.kind() == NetErrorKind::CapacityExceeded
-    ));
 
     // Releasing first slot allows second peer to connect cleanly.
     s1_c.shutdown().await;
@@ -357,9 +351,6 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
     .unwrap();
     let expired_inv = Invite::new(valid_inv.peer_addr().clone(), expired_ticket);
 
-    let host_c = Arc::clone(&host);
-    let acc = tokio::spawn(async move { host_c.accept_peer().await });
-
     let client = Arc::new(
         NetNode::bind(
             &client_kp,
@@ -378,10 +369,6 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
     assert_eq!(res_err.kind(), NetErrorKind::Auth);
     assert_eq!(res_err.auth_category(), Some(AuthErrorKind::Expired));
     assert!(start.elapsed() < Duration::from_secs(2));
-    assert!(matches!(
-        acc.await.unwrap(),
-        Err(ref e) if e.kind() == NetErrorKind::Auth && e.auth_category() == Some(AuthErrorKind::Expired)
-    ));
 }
 
 #[tokio::test]
@@ -435,8 +422,6 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     .unwrap();
     let bad_inv = Invite::new(valid_inv.peer_addr().clone(), bad_ticket);
 
-    let host_c = Arc::clone(&host);
-    let acc = tokio::spawn(async move { host_c.accept_peer().await });
     let client = Arc::new(
         NetNode::bind(
             &client_kp,
@@ -454,19 +439,12 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
             .await
             .is_err()
     );
-    assert!(matches!(
-        acc.await.unwrap(),
-        Err(ref e) if e.kind() == NetErrorKind::Auth && e.auth_category() == Some(AuthErrorKind::WrongIssuer)
-    ));
 
     // Empty ticket fails client_handshake early with Protocol error
-    let host_c2 = Arc::clone(&host);
-    let acc2 = tokio::spawn(async move { host_c2.accept_peer().await });
     assert!(matches!(
         client.connect_peer(bad_inv.peer_addr(), vec![]).await,
         Err(ref e) if e.kind() == NetErrorKind::Protocol
     ));
-    let _ = tokio::time::timeout(Duration::from_millis(500), acc2).await;
 
     // Unlisted peer fails connect_peer with UnauthorizedPeer
     let stranger_node = NetNode::bind(
@@ -532,13 +510,7 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     )
     .await
     .unwrap();
-    let host_c3 = Arc::clone(&host);
-    let acc3 = tokio::spawn(async move { host_c3.accept_peer().await });
-    let _ = rogue_node.connect_invite(&bad_inv).await;
-    assert!(matches!(
-        acc3.await.unwrap(),
-        Err(ref e) if e.kind() == NetErrorKind::UnauthorizedPeer
-    ));
+    assert!(rogue_node.connect_invite(&bad_inv).await.is_err());
     rogue_node.close().await;
 }
 
@@ -1985,7 +1957,6 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
     )
     .unwrap();
     assert!(client.connect_peer(inv.peer_addr(), bad_tik).await.is_err());
-    assert!(host.accept_peer().await.is_err());
 
     // Authenticated reconnect with valid ticket evicts ghost hsess1 and succeeds without 503.
     let acc2 = tokio::spawn({
@@ -2070,10 +2041,6 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
     assert!(matches!(
         client.connect_peer(&host.peer_addr(), one_time_tik).await,
         Err(ref e) if e.kind() == NetErrorKind::Rejected
-    ));
-    assert!(matches!(
-        host.accept_peer().await,
-        Err(ref e) if e.kind() == NetErrorKind::Auth && e.auth_category() == Some(AuthErrorKind::PolicyDenied)
     ));
 
     // M5 + M6 + M7: PeerLink receivers close cleanly on shutdown; off-Tokio try_send_uni_with_priority works; revoke_peer closes outbound.
@@ -2340,7 +2307,6 @@ async fn wave1_sync_methods_work_from_non_tokio_os_thread() {
     Arc::try_unwrap(client).unwrap().close().await;
     Arc::try_unwrap(host).unwrap().close().await;
 }
-
 #[tokio::test]
 async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
     let host_kp = NodeKeypair::generate().unwrap();
@@ -2403,6 +2369,338 @@ async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
     );
 
     link.shutdown().await;
+    Arc::try_unwrap(client).unwrap().close().await;
+    Arc::try_unwrap(host).unwrap().close().await;
+}
+
+#[tokio::test]
+async fn rc3_dial_with_refresh_retries_transient_error_and_recovers() {
+    use skidact_net::NetError;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id()),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id()),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let now = now_s();
+    let ticket = UnverifiedTicket::issue(
+        &host_kp,
+        client_kp.id(),
+        random_ticket_id().unwrap(),
+        now.saturating_sub(5),
+        now + 120,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_c = Arc::clone(&attempts);
+
+    let h_acc = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move {
+            let s = h.accept_peer().await.unwrap();
+            s.serve(|_id, _svc, body| async move { Ok(body) });
+            s
+        }
+    });
+
+    let link = PeerLink::dial_with_refresh(Arc::clone(&client), host.peer_addr(), move || {
+        let n = attempts_c.fetch_add(1, Ordering::SeqCst);
+        let t = ticket.clone();
+        async move {
+            if n == 0 {
+                Err(NetError::new(NetErrorKind::Transport))
+            } else if n == 1 {
+                Err(NetError::with_source(
+                    NetErrorKind::Timeout,
+                    "transient",
+                    std::io::Error::other("simulated"),
+                ))
+            } else {
+                Ok(t)
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(attempts.load(Ordering::SeqCst) >= 3);
+    assert_eq!(
+        link.call("mcp", b"ok".to_vec()).await.unwrap().as_slice(),
+        b"ok"
+    );
+
+    let hsess = h_acc.await.unwrap();
+    link.shutdown().await;
+    hsess.shutdown().await;
+    Arc::try_unwrap(client).unwrap().close().await;
+    Arc::try_unwrap(host).unwrap().close().await;
+}
+
+#[tokio::test]
+async fn rc3_uni_queue_byte_cap_enforces_drop_oldest_and_drop_newest() {
+    use skidact_core::SharedBytes;
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let cap_bytes = 64 * 1024;
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id())
+                .with_max_uni_streams(8)
+                .with_max_uni_queue_bytes(cap_bytes),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id())
+                .with_max_uni_streams(8),
+        )
+        .await
+        .unwrap(),
+    );
+    let now = now_s();
+    let ticket = UnverifiedTicket::issue(
+        &host_kp,
+        client_kp.id(),
+        random_ticket_id().unwrap(),
+        now.saturating_sub(5),
+        now + 120,
+        0,
+        vec!["t.old".into(), "t.new".into()],
+    )
+    .unwrap();
+    let inv = Invite::new(host.peer_addr(), ticket);
+    let (hsess, csess) = tokio::join!(host.accept_peer(), client.connect_invite(&inv));
+    let hsess = hsess.unwrap();
+    let csess = csess.unwrap();
+
+    let mut rx_old =
+        hsess.open_uni_receiver_filtered(UniBackpressure::drop_oldest(16), vec!["t.old".into()]);
+    let mut rx_new =
+        hsess.open_uni_receiver_filtered(UniBackpressure::drop_newest(16), vec!["t.new".into()]);
+
+    // Each payload is 32 KiB: only 2 fit in 64 KiB cap despite capacity=16!
+    for i in 0..3u8 {
+        csess
+            .send_uni("t.old", SharedBytes::from(vec![i; 32 * 1024]))
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while rx_old.dropped_count() < 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(rx_old.dropped_count(), 1);
+    let f1 = rx_old.try_recv().unwrap();
+    let f2 = rx_old.try_recv().unwrap();
+    assert!(rx_old.try_recv().is_none());
+    assert_eq!(f1.payload().len() + f2.payload().len(), cap_bytes);
+
+    for i in 0..2u8 {
+        csess
+            .send_uni("t.new", SharedBytes::from(vec![i + 10; 32 * 1024]))
+            .await
+            .unwrap();
+    }
+    let _ = csess
+        .send_uni("t.new", SharedBytes::from(vec![12; 32 * 1024]))
+        .await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while rx_new.dropped_count() < 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(rx_new.dropped_count() >= 1);
+    let n1 = rx_new.try_recv().unwrap();
+    let n2 = rx_new.try_recv().unwrap();
+    assert!(rx_new.try_recv().is_none());
+    assert_eq!(n1.payload().len() + n2.payload().len(), cap_bytes);
+
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    Arc::try_unwrap(client).unwrap().close().await;
+    Arc::try_unwrap(host).unwrap().close().await;
+}
+
+#[tokio::test]
+async fn rc3_accept_peer_isolated_from_unauthorized_flood() {
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let rogue_kp = NodeKeypair::generate().unwrap();
+
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id()),
+        )
+        .await
+        .unwrap(),
+    );
+    let rogue = Arc::new(
+        NetNode::bind(
+            &rogue_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default().with_allow_peers(vec![host_kp.id()]),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id()),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let now = now_s();
+    let rogue_tik = UnverifiedTicket::issue(
+        &host_kp,
+        rogue_kp.id(),
+        random_ticket_id().unwrap(),
+        now.saturating_sub(5),
+        now + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let rogue_inv = Invite::new(host.peer_addr(), rogue_tik);
+
+    // Flood >32 unauthorized attempts; accept_peer() channel must remain completely clean.
+    let mut flood = tokio::task::JoinSet::new();
+    for _ in 0..40 {
+        let r = Arc::clone(&rogue);
+        let inv = rogue_inv.clone();
+        flood.spawn(async move {
+            let _ = r.connect_invite(&inv).await;
+        });
+    }
+    while flood.join_next().await.is_some() {}
+
+    let valid_tik = UnverifiedTicket::issue(
+        &host_kp,
+        client_kp.id(),
+        random_ticket_id().unwrap(),
+        now.saturating_sub(5),
+        now + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let valid_inv = Invite::new(host.peer_addr(), valid_tik);
+    let (hsess, csess) = tokio::join!(host.accept_peer(), client.connect_invite(&valid_inv));
+    let hsess = hsess.unwrap();
+    let csess = csess.unwrap();
+
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    Arc::try_unwrap(rogue).unwrap().close().await;
+    Arc::try_unwrap(client).unwrap().close().await;
+    Arc::try_unwrap(host).unwrap().close().await;
+}
+
+#[tokio::test]
+async fn rc3_idle_session_closes_promptly_on_mid_session_revocation() {
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let host_rev = Arc::new(RevocationSet::new());
+
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::clone(&host_rev),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id()),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id()),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let now = now_s();
+    let tid = random_ticket_id().unwrap();
+    let exp = now + 120;
+    let ticket = UnverifiedTicket::issue(
+        &host_kp,
+        client_kp.id(),
+        tid,
+        now.saturating_sub(5),
+        exp,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let inv = Invite::new(host.peer_addr(), ticket);
+    let (hsess, csess) = tokio::join!(host.accept_peer(), client.connect_invite(&inv));
+    let hsess = hsess.unwrap();
+    let csess = csess.unwrap();
+
+    // Revoke ticket while session is completely idle (no RPC/uni/datagram traffic).
+    host_rev.revoke(tid, exp, now).unwrap();
+
+    let (h_why, c_why) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(hsess.wait_closed(), csess.wait_closed())
+    })
+    .await
+    .expect("idle session must close promptly on revocation");
+    assert_eq!(h_why, DisconnectReason::Revoked);
+    assert_eq!(c_why, DisconnectReason::Revoked);
+
     Arc::try_unwrap(client).unwrap().close().await;
     Arc::try_unwrap(host).unwrap().close().await;
 }

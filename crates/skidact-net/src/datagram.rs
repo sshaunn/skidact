@@ -6,8 +6,7 @@ use skidact_core::auth::{MAX_TOPIC_LEN, validate_topic_name};
 
 use crate::bytes_bridge::from_bytes;
 use crate::datagram_rx::DatagramQueue;
-use crate::error_codes::{EXPIRED, REVOKED};
-use crate::rpc::{PeerSession, SessionState, TicketCheck};
+use crate::rpc::{PeerSession, SessionState};
 use crate::uni_demux::{CloseDemuxOnDrop, TopicDemux};
 use crate::{UniSendError, UniSendErrorKind};
 
@@ -104,7 +103,7 @@ impl PeerSession {
         allowed_topics: Option<Vec<String>>,
     ) -> DatagramReceiver {
         let allowed = allowed_topics.map(|v| v.into_iter().collect::<HashSet<String>>());
-        let queue = Arc::new(DatagramQueue::new(capacity, ()));
+        let queue = Arc::new(DatagramQueue::new(capacity, usize::MAX, ()));
         self.state.dgram_demux.subscribe_queue(&queue, allowed);
         self.ensure_bg_task(
             &self.datagram_task,
@@ -145,17 +144,10 @@ async fn accept_datagrams(st: Arc<SessionState>) {
                 let Some((topic, payload)) = decode_datagram(raw) else {
                     continue;
                 };
-                match st.check_inbound_ticket(&topic) {
-                    TicketCheck::Ok | TicketCheck::Missing => {}
-                    TicketCheck::ClockAnomaly | TicketCheck::Expired => {
-                        st.conn.close(EXPIRED.into(), b"expired");
-                        break;
-                    }
-                    TicketCheck::Revoked => {
-                        st.conn.close(REVOKED.into(), b"revoked");
-                        break;
-                    }
-                    TicketCheck::UnauthorizedTopic => continue,
+                match st.enforce_inbound_ticket(&topic) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => break,
                 }
                 st.dgram_demux.dispatch(&topic, DatagramFrame::new(
                     st.peer_id,

@@ -7,8 +7,64 @@ use skidact_core::auth::{AuthErrorKind, NodeId, random_ticket_id};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::link::LinkState;
 use crate::{DisconnectReason, Invite, NetError, NetErrorKind, NetNode, PeerSession};
+
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum LinkState {
+    Connecting,
+    Connected,
+    Terminal(Arc<NetError>),
+    Stopped,
+}
+
+impl LinkState {
+    #[must_use]
+    pub fn is_connecting(&self) -> bool {
+        matches!(self, Self::Connecting)
+    }
+
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
+    }
+
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        matches!(self, Self::Stopped)
+    }
+
+    #[must_use]
+    pub fn terminal_error(&self) -> Option<&NetError> {
+        match self {
+            Self::Terminal(err) => Some(err.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// Opaque watcher for [`LinkState`] transitions.
+#[derive(Debug, Clone)]
+pub struct LinkStateWatcher {
+    pub(crate) rx: watch::Receiver<LinkState>,
+}
+
+impl LinkStateWatcher {
+    /// Returns the latest observed link state.
+    #[must_use]
+    pub fn current(&self) -> LinkState {
+        self.rx.borrow().clone()
+    }
+
+    /// Waits for the next state transition and returns the new state.
+    pub async fn changed(&mut self) -> Result<LinkState, NetError> {
+        self.rx
+            .changed()
+            .await
+            .map_err(|_| NetError::new(NetErrorKind::Closed))?;
+        Ok(self.rx.borrow().clone())
+    }
+}
 
 const BACKOFF_INITIAL: Duration = Duration::from_millis(200);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -70,6 +126,13 @@ pub(crate) async fn dial_loop<F, Fut>(
         } {
             Ok(inv) => inv,
             Err(err) => {
+                if err.is_retryable() {
+                    let delay = jittered_backoff(attempt, node.node_id());
+                    if !wait_backoff_or_cancel(delay, &mut shutdown_rx).await {
+                        break;
+                    }
+                    continue;
+                }
                 let _ = state_tx.send(LinkState::Terminal(Arc::new(err)));
                 return;
             }

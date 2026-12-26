@@ -23,13 +23,17 @@ use skidact_mcp::mcp::protocol::{RpcCallFn, serve_mcp_stdio};
 use skidact_mcp::mcp::registry::ToolRegistry;
 use skidact_net::{Invite, PeerLink};
 
+fn req_arg(args: &[String], flag: &str) -> Result<String, String> {
+    arg_val(args, flag).ok_or_else(|| format!("missing {flag}"))
+}
+
 async fn dial_from_args(
     args: &[String],
 ) -> Result<(NodeKeypair, Arc<PeerLink>), Box<dyn std::error::Error>> {
-    let inv_path = arg_val(args, "--invite-file").ok_or("missing --invite-file")?;
+    let inv_path = req_arg(args, "--invite-file")?;
     let inv_raw = read_secret_file(Path::new(&inv_path))?;
     let inv = Invite::decode(inv_raw.expose_str().trim())?;
-    let kp = load_or_create_keypair(Path::new(&arg_val(args, "--key").ok_or("missing --key")?))?;
+    let kp = load_or_create_keypair(Path::new(&req_arg(args, "--key")?))?;
     let (_node, link) = dial_invite_link(&kp, &inv).await?;
     Ok((kp, link))
 }
@@ -57,18 +61,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn cmd_keygen(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let dir = arg_val(args, "--key").ok_or("missing --key <dir>")?;
+    let dir = req_arg(args, "--key")?;
     let kp = load_or_create_keypair(Path::new(&dir))?;
     writeln!(std::io::stdout().lock(), "{}", kp.id().to_hex())?;
     Ok(())
 }
 
 async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let cmd_str = arg_val(args, "--cmd").ok_or("missing --cmd <command>")?;
-    let peer = NodeId::from_hex(&arg_val(args, "--allow-peer").ok_or("missing --allow-peer")?)?;
-    let approver =
-        NodeId::from_hex(&arg_val(args, "--approver-pk").ok_or("missing --approver-pk")?)?;
-    let key_dir = arg_val(args, "--key").ok_or("missing --key <dir>")?;
+    let cmd_str = req_arg(args, "--cmd")?;
+    let peer = NodeId::from_hex(&req_arg(args, "--allow-peer")?)?;
+    let approver = NodeId::from_hex(&req_arg(args, "--approver-pk")?)?;
+    let key_dir = req_arg(args, "--key")?;
     let wal_dir = arg_val(args, "--wal").unwrap_or_else(|| key_dir.clone());
     let kp = load_or_create_keypair(Path::new(&key_dir))?;
     let read_only_tools: BTreeSet<String> =

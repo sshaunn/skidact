@@ -122,3 +122,69 @@ async fn drop_midflight_call_aborts_stream_without_poisoning_session() {
     tokio::join!(client.close(), client.close());
     tokio::join!(host.close(), host.close());
 }
+
+#[tokio::test]
+async fn shutdown_and_close_are_cancel_safe_across_concurrent_callers() {
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![client_kp.id()])
+                .with_ticket_issuer(host_kp.id()),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_allow_peers(vec![host_kp.id()])
+                .with_ticket_issuer(host_kp.id()),
+        )
+        .await
+        .unwrap(),
+    );
+    let now = now_s();
+    let ticket = UnverifiedTicket::issue(
+        &host_kp,
+        client_kp.id(),
+        random_ticket_id().unwrap(),
+        now.saturating_sub(5),
+        now + 120,
+        0,
+        vec!["svc.ok".into()],
+    )
+    .unwrap();
+    let h_accept = tokio::spawn({
+        let host = Arc::clone(&host);
+        async move { host.accept_peer().await.unwrap() }
+    });
+    let link = Arc::new(
+        PeerLink::dial_invite(Arc::clone(&client), &Invite::new(host.peer_addr(), ticket))
+            .await
+            .unwrap(),
+    );
+    let hsess = Arc::new(h_accept.await.unwrap());
+
+    // Cancel caller 1 mid-shutdown; caller 2 must still wait for drain and finish cleanly.
+    let _ = tokio::time::timeout(Duration::from_nanos(1), hsess.shutdown()).await;
+    hsess.shutdown().await;
+    assert!(matches!(
+        hsess.wait_closed().await,
+        skidact_net::DisconnectReason::Closed
+    ));
+
+    let _ = tokio::time::timeout(Duration::from_nanos(1), link.shutdown()).await;
+    link.shutdown().await;
+    assert!(link.state().is_stopped());
+
+    let _ = tokio::time::timeout(Duration::from_nanos(1), client.close()).await;
+    client.close().await;
+    let _ = tokio::time::timeout(Duration::from_nanos(1), host.close()).await;
+    host.close().await;
+}

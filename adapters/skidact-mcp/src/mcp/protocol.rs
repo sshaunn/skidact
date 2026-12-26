@@ -82,9 +82,16 @@ impl McpServer {
     }
 }
 
+async fn call_rpc(call_fn: &RpcCallFn, req: McpRpcReq) -> Result<McpRpcRes, String> {
+    match call_fn(req).await? {
+        McpRpcRes::Err { message } => Err(message),
+        res => Ok(res),
+    }
+}
+
 async fn dispatch_method(call_fn: &RpcCallFn, id: Value, method: &str, params: Value) -> Value {
     match method {
-        "tools/list" => match call_fn(McpRpcReq::ListTools).await {
+        "tools/list" => match call_rpc(call_fn, McpRpcReq::ListTools).await {
             Ok(McpRpcRes::Tools { tools }) => {
                 let mut list: Vec<Value> = tools
                     .into_iter()
@@ -109,7 +116,6 @@ async fn dispatch_method(call_fn: &RpcCallFn, id: Value, method: &str, params: V
                 }));
                 json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": list } })
             }
-            Ok(McpRpcRes::Err { message }) => err_val(id, -32000, &message),
             Ok(_) => err_val(id, -32000, "unexpected list response"),
             Err(e) => err_val(id, -32000, &e),
         },
@@ -140,45 +146,37 @@ async fn handle_tools_call(call_fn: &RpcCallFn, id: Value, params: Value) -> Val
         }
     };
 
-    match call_fn(req).await {
-        Ok(McpRpcRes::Ok { result }) => tool_ok(id, result),
+    match call_rpc(call_fn, req).await {
+        Ok(McpRpcRes::Ok { result }) => {
+            let text = serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_string());
+            tool_result(id, &text, false)
+        }
         Ok(McpRpcRes::PendingApproval { challenge }) => {
             let topic = skidact_core::auth::decode_hex(&challenge.action_digest_hex)
                 .ok()
                 .and_then(|b| <[u8; 32]>::try_from(b).ok())
                 .map(|d| action_topic(&d))
                 .unwrap_or_default();
-            tool_ok(
-                id,
-                json!({
-                    "status": "pending_approval",
-                    "approval_id": challenge.approval_id,
-                    "action_digest": challenge.action_digest_hex,
-                    "action_topic": topic,
-                    "expires_at": challenge.expires_at_unix_s
-                }),
-            )
+            let payload = json!({
+                "status": "pending_approval",
+                "approval_id": challenge.approval_id,
+                "action_digest": challenge.action_digest_hex,
+                "action_topic": topic,
+                "expires_at": challenge.expires_at_unix_s
+            });
+            let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            tool_result(id, &text, false)
         }
-        Ok(McpRpcRes::Err { message }) => tool_err(id, &message),
-        Ok(_) => tool_err(id, "unexpected tool call response"),
-        Err(e) => tool_err(id, &e),
+        Ok(_) => tool_result(id, "unexpected tool call response", true),
+        Err(e) => tool_result(id, &e, true),
     }
 }
 
-fn tool_ok(id: Value, val: Value) -> Value {
-    let text = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+fn tool_result(id: Value, text: &str, is_error: bool) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
-        "result": { "content": [{ "type": "text", "text": text }], "isError": false }
-    })
-}
-
-fn tool_err(id: Value, msg: &str) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": { "content": [{ "type": "text", "text": msg }], "isError": true }
+        "result": { "content": [{ "type": "text", "text": text }], "isError": is_error }
     })
 }
 
