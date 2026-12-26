@@ -10,7 +10,7 @@ use skidact_core::auth::{
     FLAG_ONE_TIME, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id,
 };
 use skidact_core::canonical::{action_digest, action_topic, schema_hash};
-use skidact_core::gate::{ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore};
+use skidact_core::gate::{ApprovalVerifier, PendingApproval, PendingApprovalStore};
 use skidact_net::{Invite, NetConfig, NetNode, UniBackpressure};
 use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
 use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
@@ -316,15 +316,14 @@ async fn dogfood_20_rounds_real_macos_app() {
 
         store
             .insert(
-                PendingApproval {
-                    approval_id: appr_id.clone(),
-                    peer_id: client_kp.id(),
-                    action_name: "ax.press".into(),
-                    schema_hash: act_schema,
-                    expires_at_unix_s: now + 60,
-                    meta: (),
-                    status: ApprovalStatus::Pending,
-                },
+                PendingApproval::new(
+                    appr_id.clone(),
+                    client_kp.id(),
+                    "ax.press".into(),
+                    act_schema,
+                    now + 60,
+                    (),
+                ),
                 now,
             )
             .expect("store.insert");

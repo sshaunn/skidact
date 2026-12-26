@@ -267,15 +267,14 @@ fn run() -> Result<(), String> {
     let sh = [7u8; 32];
     bench_loop(&mut out, "approval_store_lifecycle", 500, 20_000, |i| {
         let aid = format!("appr_{i}");
-        let item = PendingApproval {
-            approval_id: aid.clone(),
-            peer_id: subject,
-            action_name: "bench.echo".to_string(),
-            schema_hash: sh,
-            expires_at_unix_s: now_s + MAX_APPROVAL_TTL_S,
-            meta: (),
-            status: skidact_core::gate::ApprovalStatus::Pending,
-        };
+        let item = PendingApproval::new(
+            aid.clone(),
+            subject,
+            "bench.echo".to_string(),
+            sh,
+            now_s + MAX_APPROVAL_TTL_S,
+            (),
+        );
         store
             .insert(item, now_s)
             .map_err(|e| format!("insert: {e}"))?;

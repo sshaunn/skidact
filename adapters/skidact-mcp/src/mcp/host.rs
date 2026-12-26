@@ -11,7 +11,7 @@ use crate::mcp::wire::{
 };
 use skidact_core::auth::{NodeId, decode_hex, encode_hex};
 use skidact_core::gate::{
-    ApprovalStatus, ApprovalVerifier, MAX_APPROVAL_TTL_S, PendingApproval, PendingApprovalStore,
+    ApprovalVerifier, MAX_APPROVAL_TTL_S, PendingApproval, PendingApprovalStore,
 };
 
 #[derive(Debug, Clone)]
@@ -150,16 +150,16 @@ impl McpHost {
                     };
                 };
                 let d = action_digest(
-                    &p.peer_id,
-                    &p.action_name,
-                    &p.schema_hash,
-                    &p.meta.canon_args,
-                    &p.approval_id,
+                    &p.peer_id(),
+                    p.action_name(),
+                    p.schema_hash(),
+                    &p.meta().canon_args,
+                    p.approval_id(),
                 );
                 let topic = action_topic(&d);
                 match self
                     .verifier
-                    .dry_run_verify(&raw, &p.peer_id, &topic, now_s)
+                    .dry_run_verify(&raw, &p.peer_id(), &topic, now_s)
                 {
                     Ok(approved) => match self.pending.set_approved(
                         approval_id,
@@ -235,19 +235,18 @@ impl McpHost {
             action_digest_hex: encode_hex(&digest),
             expires_at_unix_s: expires_at,
         };
-        let item = PendingApproval {
-            approval_id: approval_id.clone(),
-            peer_id: origin,
-            action_name: name.clone(),
-            schema_hash: def.schema_hash,
-            expires_at_unix_s: expires_at,
-            meta: McpApprovalMeta {
+        let item = PendingApproval::new(
+            approval_id.clone(),
+            origin,
+            name.clone(),
+            def.schema_hash,
+            expires_at,
+            McpApprovalMeta {
                 input_schema_canon: def.input_schema_canon,
                 canon_args,
                 args_value: arguments,
             },
-            status: ApprovalStatus::Pending,
-        };
+        );
         if let Err(e) = self.pending.insert(item, now_s) {
             return McpRpcRes::Err {
                 message: e.to_string(),
@@ -282,33 +281,33 @@ impl McpHost {
             burned: false,
             disarmed: false,
         };
-        let Some(handler) = self.registry.get(&item.action_name).cloned() else {
+        let Some(handler) = self.registry.get(item.action_name()).cloned() else {
             return McpRpcRes::Err {
                 message: "UnknownTool".into(),
             };
         };
-        if handler.def().schema_hash != item.schema_hash {
+        if handler.def().schema_hash != *item.schema_hash() {
             return McpRpcRes::Err {
                 message: "SchemaMismatch: tool schema changed after approval".into(),
             };
         }
         let d = action_digest(
-            &item.peer_id,
-            &item.action_name,
-            &item.schema_hash,
-            &item.meta.canon_args,
-            &item.approval_id,
+            &item.peer_id(),
+            item.action_name(),
+            item.schema_hash(),
+            &item.meta().canon_args,
+            item.approval_id(),
         );
         let expected_topic = action_topic(&d);
         if let Err(e) =
             self.verifier
-                .dry_run_verify(&ticket_bytes, &item.peer_id, &expected_topic, now_s)
+                .dry_run_verify(&ticket_bytes, &item.peer_id(), &expected_topic, now_s)
         {
             return McpRpcRes::Err {
                 message: e.to_string(),
             };
         }
-        if let Err(e) = handler.check_preconditions(&item.meta.args_value).await {
+        if let Err(e) = handler.check_preconditions(&item.meta().args_value).await {
             return McpRpcRes::Err {
                 message: format!("PreconditionFailed: {e}"),
             };
@@ -319,7 +318,7 @@ impl McpHost {
         };
         if let Err(e) =
             self.verifier
-                .verify_and_burn(&ticket_bytes, &item.peer_id, &expected_topic, burn_now)
+                .verify_and_burn(&ticket_bytes, &item.peer_id(), &expected_topic, burn_now)
         {
             return McpRpcRes::Err {
                 message: e.to_string(),
@@ -327,7 +326,7 @@ impl McpHost {
         }
         exec_guard.burned = true;
         exec_guard.rollback = None;
-        let res = match handler.execute(item.meta.args_value).await {
+        let res = match handler.execute(item.into_meta().args_value).await {
             Ok(result) => McpRpcRes::Ok { result },
             Err(message) => McpRpcRes::Err { message },
         };
@@ -360,13 +359,19 @@ impl Drop for ExecutingGuard<'_> {
 }
 
 fn to_inspect(p: PendingApproval<McpApprovalMeta>) -> ApprovalInspect {
+    let approval_id = p.approval_id().to_owned();
+    let peer_id_hex = p.peer_id().to_hex();
+    let tool_name = p.action_name().to_owned();
+    let schema_hash_hex = encode_hex(p.schema_hash());
+    let expires_at_unix_s = p.expires_at_unix_s();
+    let meta = p.into_meta();
     ApprovalInspect {
-        approval_id: p.approval_id,
-        peer_id_hex: p.peer_id.to_hex(),
-        tool_name: p.action_name,
-        schema_hash_hex: encode_hex(&p.schema_hash),
-        input_schema_canon: p.meta.input_schema_canon,
-        canon_args: p.meta.canon_args,
-        expires_at_unix_s: p.expires_at_unix_s,
+        approval_id,
+        peer_id_hex,
+        tool_name,
+        schema_hash_hex,
+        input_schema_canon: meta.input_schema_canon,
+        canon_args: meta.canon_args,
+        expires_at_unix_s,
     }
 }

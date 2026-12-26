@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use skidact_core::auth::{NodeKeypair, RevocationSet};
-use skidact_core::gate::{ApprovalStatus, ApprovalVerifier, PendingApproval, PendingApprovalStore};
+use skidact_core::gate::{ApprovalVerifier, PendingApproval, PendingApprovalStore};
 use skidact_mcp::BoxFuture;
 use skidact_mcp::cli::approve::{
     ApprovalClient, sanitize_display, sign_approval_decision, validate_and_render_inspect,
@@ -115,15 +115,14 @@ fn pending_store_atomic_execute_and_display_sanitizer() {
         .as_secs();
     store
         .insert(
-            PendingApproval {
-                approval_id: "appr_1".into(),
-                peer_id: peer,
-                action_name: "write_note".into(),
-                schema_hash: [1u8; 32],
-                expires_at_unix_s: now + 60,
-                meta: (),
-                status: ApprovalStatus::Pending,
-            },
+            PendingApproval::new(
+                "appr_1".into(),
+                peer,
+                "write_note".into(),
+                [1u8; 32],
+                now + 60,
+                (),
+            ),
             now,
         )
         .unwrap();
