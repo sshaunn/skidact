@@ -12,7 +12,9 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 
-use crate::clipboard::linux_x11::{Atoms, create_hidden_window, owner_loop, read_x11_selection};
+use crate::clipboard::linux_x11::{
+    Atoms, create_hidden_window, owner_loop, parse_targets_formats, read_x11_selection,
+};
 use crate::clipboard::{
     Clipboard, ClipboardEntry, ClipboardFormats, ClipboardRead, ClipboardRevision,
     ClipboardSnapshot, ClipboardText, ClipboardWriteOptions, DEFAULT_MAX_CLIPBOARD_BYTES,
@@ -206,28 +208,7 @@ impl Clipboard for LinuxClipboard {
         else {
             return Ok(ClipboardFormats::new(rev, Vec::new()));
         };
-        let mut formats = Vec::new();
-        for chunk in raw.chunks_exact(4) {
-            let atom = u32::from_ne_bytes([
-                chunk.first().copied().unwrap_or(0),
-                chunk.get(1).copied().unwrap_or(0),
-                chunk.get(2).copied().unwrap_or(0),
-                chunk.get(3).copied().unwrap_or(0),
-            ]);
-            if atom == inner.atoms.utf8_string || atom == inner.atoms.text_plain {
-                if !formats.iter().any(|f| f == "text/plain") {
-                    formats.push("text/plain".to_string());
-                }
-            } else if atom != inner.atoms.targets
-                && let Ok(c) = reader.get_atom_name(atom)
-                && let Ok(r) = c.reply()
-                && let Ok(name) = std::str::from_utf8(&r.name)
-                && name.contains('/')
-                && !formats.iter().any(|f| f == name)
-            {
-                formats.push(name.to_string());
-            }
-        }
+        let formats = parse_targets_formats(&reader, &inner.atoms, &raw);
         Ok(ClipboardFormats::new(rev, formats))
     }
 

@@ -223,3 +223,33 @@ pub(crate) fn read_x11_selection(
         }
     }
 }
+
+pub(crate) fn parse_targets_formats(
+    conn: &RustConnection,
+    atoms: &Atoms,
+    raw: &[u8],
+) -> Vec<String> {
+    let mut formats = Vec::new();
+    for chunk in raw.chunks_exact(4) {
+        let atom = u32::from_ne_bytes([
+            chunk.first().copied().unwrap_or(0),
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+            chunk.get(3).copied().unwrap_or(0),
+        ]);
+        if atom == atoms.utf8_string || atom == atoms.text_plain {
+            if !formats.iter().any(|f| f == "text/plain") {
+                formats.push("text/plain".to_string());
+            }
+        } else if atom != atoms.targets
+            && let Ok(c) = conn.get_atom_name(atom)
+            && let Ok(r) = c.reply()
+            && let Ok(name) = std::str::from_utf8(&r.name)
+            && name.contains('/')
+            && !formats.iter().any(|f| f == name)
+        {
+            formats.push(name.to_string());
+        }
+    }
+    formats
+}
