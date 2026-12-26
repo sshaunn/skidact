@@ -242,7 +242,7 @@ impl AxFilter {
     }
 }
 
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 impl AxFilter {
     pub(crate) fn is_active(&self) -> bool {
         !self.roles.is_empty() || self.interactive_only
@@ -276,7 +276,7 @@ pub enum AxAction {
     ScrollToVisible,
 }
 
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 impl AxAction {
     pub(crate) fn validate(&self) -> Result<(), OsError> {
         match self {

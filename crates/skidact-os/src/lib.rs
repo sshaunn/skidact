@@ -7,7 +7,7 @@ pub mod platform;
 #[cfg(all(feature = "serde", any(feature = "capture", feature = "clipboard")))]
 mod serde_bytes;
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
 pub(crate) mod stub;
 
 #[cfg(feature = "doctor")]

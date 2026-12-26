@@ -1,4 +1,6 @@
 mod frame;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -8,9 +10,11 @@ mod types;
 use std::sync::Arc;
 
 pub use crate::WindowId;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use crate::stub::StubScreenCapture as NativeScreenCapture;
 pub use frame::RawFrame;
+#[cfg(target_os = "linux")]
+pub use linux::NativeScreenCapture;
 #[cfg(target_os = "macos")]
 pub use macos::NativeScreenCapture;
 pub use types::{
@@ -21,7 +25,7 @@ pub use types::{
 
 use crate::error::{OsError, PermissionKind};
 
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 pub(crate) struct CapturePlan {
     pub cap_w: u32,
     pub cap_h: u32,
@@ -37,7 +41,7 @@ pub(crate) struct CapturePlan {
     pub total_bytes: usize,
 }
 
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 pub(crate) fn plan_capture_frame(
     origin_x: i32,
     origin_y: i32,

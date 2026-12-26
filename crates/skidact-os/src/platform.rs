@@ -22,3 +22,21 @@ pub mod macos {
         pub use crate::clipboard::mime::{mime_to_uti, uti_to_mime};
     }
 }
+
+#[cfg(target_os = "linux")]
+pub mod linux {
+    #[cfg(feature = "doctor")]
+    pub use crate::doctor::NativeOsDoctor;
+
+    #[cfg(feature = "ax")]
+    pub use crate::ax::NativeAx;
+
+    #[cfg(feature = "foreground-input")]
+    pub use crate::input::linux::LinuxInputBackend;
+
+    #[cfg(feature = "capture")]
+    pub use crate::capture::NativeScreenCapture;
+
+    #[cfg(feature = "clipboard")]
+    pub use crate::clipboard::linux::LinuxClipboard;
+}

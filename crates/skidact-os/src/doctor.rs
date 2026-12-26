@@ -115,5 +115,59 @@ impl OsDoctor for NativeOsDoctor {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NativeOsDoctor;
+
+#[cfg(target_os = "linux")]
+impl OsDoctor for NativeOsDoctor {
+    fn check(&self) -> DoctorReport {
+        let ax_ok = probe_atspi_bus();
+        let x11_ok = x11rb::connect(None).is_ok();
+        let status = |ok: bool| {
+            if ok {
+                PermissionStatus::Granted
+            } else {
+                PermissionStatus::Denied
+            }
+        };
+        DoctorReport::new(
+            status(ax_ok),
+            status(x11_ok),
+            status(x11_ok),
+            PermissionStatus::NotApplicable,
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_atspi_bus() -> bool {
+    if let Ok(addr) = std::env::var("AT_SPI_BUS_ADDRESS")
+        && !addr.is_empty()
+        && zbus::blocking::connection::Builder::address(addr.as_str())
+            .and_then(zbus::blocking::connection::Builder::build)
+            .is_ok()
+    {
+        return true;
+    }
+    let Ok(session) = zbus::blocking::Connection::session() else {
+        return false;
+    };
+    let Ok(proxy) =
+        zbus::blocking::Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
+    else {
+        return false;
+    };
+    let Ok(addr): Result<String, _> = proxy.call("GetAddress", &()) else {
+        return false;
+    };
+    if addr.is_empty() {
+        return false;
+    }
+    zbus::blocking::connection::Builder::address(addr.as_str())
+        .and_then(zbus::blocking::connection::Builder::build)
+        .is_ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use crate::stub::StubOsDoctor as NativeOsDoctor;
