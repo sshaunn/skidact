@@ -676,3 +676,32 @@ fn wave1_revocation_with_capacity_clamps_bounds() {
     rev_huge.revoke(id1, 200, 100).unwrap();
     assert!(rev_huge.is_revoked(&id1));
 }
+
+#[cfg(unix)]
+#[test]
+fn concurrent_load_or_create_keypair_stress_and_persistent_hardlink_rejected() {
+    let tmp = TempDir::new("race_stress");
+    for round in 0..20 {
+        let dir = std::sync::Arc::new(tmp.path().join(format!("r_{round}")));
+        fs::create_dir(&*dir).unwrap();
+        fs::set_permissions(&*dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let d = std::sync::Arc::clone(&dir);
+            handles.push(std::thread::spawn(move || {
+                load_or_create_keypair(&d).unwrap().id()
+            }));
+        }
+        let ids: Vec<NodeId> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for id in &ids {
+            assert_eq!(id, &ids[0]);
+        }
+    }
+
+    let hl_dir = tmp.path().join("r_0");
+    fs::hard_link(hl_dir.join("node.key"), hl_dir.join("evil.link")).unwrap();
+    assert_eq!(
+        load_or_create_keypair(&hl_dir).unwrap_err().kind(),
+        AuthErrorKind::InsecurePermissions
+    );
+}
