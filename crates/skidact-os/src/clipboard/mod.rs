@@ -8,8 +8,6 @@ pub(crate) mod macos;
 pub(crate) mod mime;
 mod types;
 
-use std::sync::Arc;
-
 use skidact_core::SharedBytes;
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -90,164 +88,18 @@ pub trait Clipboard: Send + Sync {
     }
 }
 
-impl<T: Clipboard + ?Sized> Clipboard for &T {
-    fn revision(&self) -> Result<ClipboardRevision, OsError> {
-        (**self).revision()
-    }
-    fn available_formats(&self) -> Result<ClipboardFormats, OsError> {
-        (**self).available_formats()
-    }
-    fn read_text(&self) -> Result<Option<String>, OsError> {
-        (**self).read_text()
-    }
-    fn read_text_with_revision(&self) -> Result<ClipboardText, OsError> {
-        (**self).read_text_with_revision()
-    }
-    fn read_format(&self, mime: &str) -> Result<Option<SharedBytes>, OsError> {
-        (**self).read_format(mime)
-    }
-    fn read_format_with_revision(&self, mime: &str) -> Result<ClipboardRead, OsError> {
-        (**self).read_format_with_revision(mime)
-    }
-    fn write_text(
-        &self,
-        text: &str,
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        (**self).write_text(text, options)
-    }
-    fn write_entries_with_options(
-        &self,
-        entries: &[ClipboardEntry],
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        (**self).write_entries_with_options(entries, options)
-    }
-    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<ClipboardRevision, OsError> {
-        (**self).write_entries(entries)
-    }
-    fn clear(&self) -> Result<ClipboardRevision, OsError> {
-        (**self).clear()
-    }
-    fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
-        (**self).snapshot(max_total_bytes)
-    }
-    fn restore_if_revision(
-        &self,
-        snapshot: &ClipboardSnapshot,
-        expected_revision: ClipboardRevision,
-    ) -> Result<bool, OsError> {
-        (**self).restore_if_revision(snapshot, expected_revision)
-    }
-    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
-        (**self).restore_if_unchanged(snapshot)
-    }
-}
-
-impl<T: Clipboard + ?Sized> Clipboard for Box<T> {
-    fn revision(&self) -> Result<ClipboardRevision, OsError> {
-        (**self).revision()
-    }
-    fn available_formats(&self) -> Result<ClipboardFormats, OsError> {
-        (**self).available_formats()
-    }
-    fn read_text(&self) -> Result<Option<String>, OsError> {
-        (**self).read_text()
-    }
-    fn read_text_with_revision(&self) -> Result<ClipboardText, OsError> {
-        (**self).read_text_with_revision()
-    }
-    fn read_format(&self, mime: &str) -> Result<Option<SharedBytes>, OsError> {
-        (**self).read_format(mime)
-    }
-    fn read_format_with_revision(&self, mime: &str) -> Result<ClipboardRead, OsError> {
-        (**self).read_format_with_revision(mime)
-    }
-    fn write_text(
-        &self,
-        text: &str,
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        (**self).write_text(text, options)
-    }
-    fn write_entries_with_options(
-        &self,
-        entries: &[ClipboardEntry],
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        (**self).write_entries_with_options(entries, options)
-    }
-    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<ClipboardRevision, OsError> {
-        (**self).write_entries(entries)
-    }
-    fn clear(&self) -> Result<ClipboardRevision, OsError> {
-        (**self).clear()
-    }
-    fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
-        (**self).snapshot(max_total_bytes)
-    }
-    fn restore_if_revision(
-        &self,
-        snapshot: &ClipboardSnapshot,
-        expected_revision: ClipboardRevision,
-    ) -> Result<bool, OsError> {
-        (**self).restore_if_revision(snapshot, expected_revision)
-    }
-    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
-        (**self).restore_if_unchanged(snapshot)
-    }
-}
-
-impl<T: Clipboard + ?Sized> Clipboard for Arc<T> {
-    fn revision(&self) -> Result<ClipboardRevision, OsError> {
-        (**self).revision()
-    }
-    fn available_formats(&self) -> Result<ClipboardFormats, OsError> {
-        (**self).available_formats()
-    }
-    fn read_text(&self) -> Result<Option<String>, OsError> {
-        (**self).read_text()
-    }
-    fn read_text_with_revision(&self) -> Result<ClipboardText, OsError> {
-        (**self).read_text_with_revision()
-    }
-    fn read_format(&self, mime: &str) -> Result<Option<SharedBytes>, OsError> {
-        (**self).read_format(mime)
-    }
-    fn read_format_with_revision(&self, mime: &str) -> Result<ClipboardRead, OsError> {
-        (**self).read_format_with_revision(mime)
-    }
-    fn write_text(
-        &self,
-        text: &str,
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        (**self).write_text(text, options)
-    }
-    fn write_entries_with_options(
-        &self,
-        entries: &[ClipboardEntry],
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        (**self).write_entries_with_options(entries, options)
-    }
-    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<ClipboardRevision, OsError> {
-        (**self).write_entries(entries)
-    }
-    fn clear(&self) -> Result<ClipboardRevision, OsError> {
-        (**self).clear()
-    }
-    fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
-        (**self).snapshot(max_total_bytes)
-    }
-    fn restore_if_revision(
-        &self,
-        snapshot: &ClipboardSnapshot,
-        expected_revision: ClipboardRevision,
-    ) -> Result<bool, OsError> {
-        (**self).restore_if_revision(snapshot, expected_revision)
-    }
-    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError> {
-        (**self).restore_if_unchanged(snapshot)
-    }
-}
+crate::delegate_ptr_impls!(Clipboard {
+    fn revision(&self) -> Result<ClipboardRevision, OsError>;
+    fn available_formats(&self) -> Result<ClipboardFormats, OsError>;
+    fn read_text(&self) -> Result<Option<String>, OsError>;
+    fn read_text_with_revision(&self) -> Result<ClipboardText, OsError>;
+    fn read_format(&self, mime: &str) -> Result<Option<SharedBytes>, OsError>;
+    fn read_format_with_revision(&self, mime: &str) -> Result<ClipboardRead, OsError>;
+    fn write_text(&self, text: &str, options: ClipboardWriteOptions) -> Result<ClipboardRevision, OsError>;
+    fn write_entries_with_options(&self, entries: &[ClipboardEntry], options: ClipboardWriteOptions) -> Result<ClipboardRevision, OsError>;
+    fn write_entries(&self, entries: &[ClipboardEntry]) -> Result<ClipboardRevision, OsError>;
+    fn clear(&self) -> Result<ClipboardRevision, OsError>;
+    fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError>;
+    fn restore_if_revision(&self, snapshot: &ClipboardSnapshot, expected_revision: ClipboardRevision) -> Result<bool, OsError>;
+    fn restore_if_unchanged(&self, snapshot: &ClipboardSnapshot) -> Result<bool, OsError>;
+});

@@ -211,9 +211,23 @@ mod ax_e2e {
         let snap = ax.snapshot(wid, AxBounds::default()).expect("snapshot");
         assert!(!contains_plaintext(snap.root(), "super-secret-pass"));
 
-        if let Some(btn) = find_node(snap.root(), AxRole::Button) {
-            let _ = ax.perform(btn.handle(), AxAction::Press);
-        }
+        let btn = find_node(snap.root(), AxRole::Button).expect("expected Button node in fixture");
+        ax.perform(btn.handle(), AxAction::Press)
+            .expect("AxAction::Press on Button");
+        assert!(
+            ax.perform(btn.handle(), AxAction::Custom("nonexistent".to_string()),)
+                .is_err(),
+            "unmatched AxAction::Custom must return Err"
+        );
+
+        let bad_wid = skidact_os::WindowId::new(pid, 0xffff_ffff);
+        let bad_err = ax
+            .snapshot(bad_wid, AxBounds::default())
+            .expect_err("invalid WindowId must fail");
+        assert_eq!(
+            bad_err.kind(),
+            skidact_os::error::OsErrorKind::WindowNotFound
+        );
 
         let filtered = ax
             .snapshot_filtered(
@@ -222,7 +236,10 @@ mod ax_e2e {
                 &AxFilter::new().with_role(AxRole::Button),
             )
             .expect("snapshot_filtered");
-        let _ = filtered.root();
+        assert!(
+            find_node(filtered.root(), AxRole::Button).is_some(),
+            "expected non-empty Button in snapshot_filtered"
+        );
 
         let after_focus = ax.focused_app_pid().ok().flatten();
         let focus_steals = usize::from(after_focus == Some(pid) && before_focus != Some(pid));
@@ -290,7 +307,25 @@ fn live_linux_clipboard_roundtrip_and_cas() {
         !cb.restore_if_revision(&snap, snap.revision())
             .expect("cas mismatch")
     );
-    assert!(cb.restore_if_revision(&snap, r1).expect("cas match"));
+
+    let big = "x".repeat(600 * 1024);
+    let r_big = cb
+        .write_text(&big, ClipboardWriteOptions::default())
+        .expect("write_text INCR");
+    let read_big = cb
+        .read_text_with_revision()
+        .expect("read_text_with_revision INCR");
+    assert_eq!(read_big.text(), Some(big.as_str()));
+    assert_eq!(read_big.revision(), r_big);
+
+    let incomplete = skidact_os::clipboard::ClipboardSnapshot::new(r_big, Vec::new(), false);
+    let inc_err = cb
+        .restore_if_revision(&incomplete, r_big)
+        .expect_err("incomplete snapshot must be rejected");
+    assert_eq!(inc_err.kind(), skidact_os::error::OsErrorKind::InvalidInput);
+
+    assert!(cb.restore_if_revision(&snap, r_big).expect("cas match"));
+    cb.shutdown();
 }
 
 #[cfg(feature = "foreground-input")]
@@ -311,5 +346,9 @@ fn live_linux_input_session() {
     let mut session = InputSession::new(backend, consent).expect("InputSession::new");
     let pos = session.cursor_position().expect("cursor_position");
     session.mouse_move(pos.x(), pos.y()).expect("mouse_move");
-    session.release_all();
+    session
+        .key_down(skidact_os::input::KeyCode::Shift)
+        .expect("key_down Shift");
+    assert_eq!(session.held_key_count(), 1);
+    drop(session);
 }

@@ -7,8 +7,6 @@ mod macos;
 mod macos_display;
 mod types;
 
-use std::sync::Arc;
-
 pub use crate::WindowId;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use crate::stub::StubScreenCapture as NativeScreenCapture;
@@ -133,47 +131,9 @@ pub trait ScreenCapture: Send + Sync {
     fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError>;
 }
 
-impl<T: ScreenCapture + ?Sized> ScreenCapture for &T {
-    fn is_permitted(&self) -> bool {
-        (**self).is_permitted()
-    }
-    fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        (**self).active_displays()
-    }
-    fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        (**self).list_displays()
-    }
-    fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError> {
-        (**self).capture(target, options)
-    }
-}
-
-impl<T: ScreenCapture + ?Sized> ScreenCapture for Box<T> {
-    fn is_permitted(&self) -> bool {
-        (**self).is_permitted()
-    }
-    fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        (**self).active_displays()
-    }
-    fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        (**self).list_displays()
-    }
-    fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError> {
-        (**self).capture(target, options)
-    }
-}
-
-impl<T: ScreenCapture + ?Sized> ScreenCapture for Arc<T> {
-    fn is_permitted(&self) -> bool {
-        (**self).is_permitted()
-    }
-    fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        (**self).active_displays()
-    }
-    fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        (**self).list_displays()
-    }
-    fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError> {
-        (**self).capture(target, options)
-    }
-}
+crate::delegate_ptr_impls!(ScreenCapture {
+    fn is_permitted(&self) -> bool;
+    fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
+    fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
+    fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError>;
+});

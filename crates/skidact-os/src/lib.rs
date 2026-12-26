@@ -4,6 +4,33 @@
 pub mod error;
 pub mod platform;
 
+#[cfg(any(
+    feature = "ax",
+    feature = "capture",
+    feature = "clipboard",
+    feature = "foreground-input"
+))]
+macro_rules! delegate_ptr_impls {
+    ($trait:ident { $(fn $m:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty;)* }) => {
+        impl<T: $trait + ?Sized> $trait for &T {
+            $(fn $m(&self $(, $arg: $ty)*) -> $ret { (**self).$m($($arg),*) })*
+        }
+        impl<T: $trait + ?Sized> $trait for Box<T> {
+            $(fn $m(&self $(, $arg: $ty)*) -> $ret { (**self).$m($($arg),*) })*
+        }
+        impl<T: $trait + ?Sized> $trait for std::sync::Arc<T> {
+            $(fn $m(&self $(, $arg: $ty)*) -> $ret { (**self).$m($($arg),*) })*
+        }
+    };
+}
+#[cfg(any(
+    feature = "ax",
+    feature = "capture",
+    feature = "clipboard",
+    feature = "foreground-input"
+))]
+pub(crate) use delegate_ptr_impls;
+
 #[cfg(all(feature = "serde", any(feature = "capture", feature = "clipboard")))]
 mod serde_bytes;
 

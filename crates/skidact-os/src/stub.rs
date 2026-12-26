@@ -18,6 +18,23 @@ fn unsup<T>() -> Result<T, OsError> {
     Err(OsError::unsupported_platform())
 }
 
+#[cfg(any(
+    feature = "ax",
+    feature = "capture",
+    feature = "clipboard",
+    feature = "foreground-input"
+))]
+macro_rules! stub_unsup {
+    ($(fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> Result<$ret:ty, OsError>;)*) => {
+        $(
+            fn $name(&self $(, $arg: $ty)*) -> Result<$ret, OsError> {
+                $(let _ = $arg;)*
+                unsup()
+            }
+        )*
+    };
+}
+
 #[cfg(feature = "doctor")]
 use crate::doctor::{DoctorReport, OsDoctor, PermissionStatus};
 
@@ -63,28 +80,13 @@ impl BackgroundAx for StubAx {
     fn is_trusted(&self) -> bool {
         false
     }
-    fn list_windows(&self, _pid: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
-        unsup()
-    }
-    fn snapshot(&self, _w: WindowId, _b: AxBounds) -> Result<AxSnapshot, OsError> {
-        unsup()
-    }
-    fn snapshot_subtree(&self, _h: &ElementHandle, _b: AxBounds) -> Result<AxSnapshot, OsError> {
-        unsup()
-    }
-    fn snapshot_filtered(
-        &self,
-        _w: WindowId,
-        _b: AxBounds,
-        _f: &AxFilter,
-    ) -> Result<AxSnapshot, OsError> {
-        unsup()
-    }
-    fn perform(&self, _h: &ElementHandle, _a: AxAction) -> Result<(), OsError> {
-        unsup()
-    }
-    fn focused_app_pid(&self) -> Result<Option<i32>, OsError> {
-        unsup()
+    stub_unsup! {
+        fn list_windows(&self, _pid: Option<i32>) -> Result<Vec<WindowInfo>, OsError>;
+        fn snapshot(&self, _w: WindowId, _b: AxBounds) -> Result<AxSnapshot, OsError>;
+        fn snapshot_subtree(&self, _h: &ElementHandle, _b: AxBounds) -> Result<AxSnapshot, OsError>;
+        fn snapshot_filtered(&self, _w: WindowId, _b: AxBounds, _f: &AxFilter) -> Result<AxSnapshot, OsError>;
+        fn perform(&self, _h: &ElementHandle, _a: AxAction) -> Result<(), OsError>;
+        fn focused_app_pid(&self) -> Result<Option<i32>, OsError>;
     }
 }
 
@@ -108,14 +110,10 @@ impl ScreenCapture for StubScreenCapture {
     fn is_permitted(&self) -> bool {
         false
     }
-    fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        unsup()
-    }
-    fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        unsup()
-    }
-    fn capture(&self, _t: CaptureTarget, _o: CaptureOptions) -> Result<RawFrame, OsError> {
-        unsup()
+    stub_unsup! {
+        fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
+        fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
+        fn capture(&self, _t: CaptureTarget, _o: CaptureOptions) -> Result<RawFrame, OsError>;
     }
 }
 
@@ -139,44 +137,16 @@ impl StubClipboard {
 
 #[cfg(feature = "clipboard")]
 impl Clipboard for StubClipboard {
-    fn revision(&self) -> Result<ClipboardRevision, OsError> {
-        unsup()
-    }
-    fn available_formats(&self) -> Result<ClipboardFormats, OsError> {
-        unsup()
-    }
-    fn read_text_with_revision(&self) -> Result<ClipboardText, OsError> {
-        unsup()
-    }
-    fn read_format_with_revision(&self, _mime: &str) -> Result<ClipboardRead, OsError> {
-        unsup()
-    }
-    fn write_text(
-        &self,
-        _t: &str,
-        _o: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        unsup()
-    }
-    fn write_entries_with_options(
-        &self,
-        _e: &[ClipboardEntry],
-        _o: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        unsup()
-    }
-    fn clear(&self) -> Result<ClipboardRevision, OsError> {
-        unsup()
-    }
-    fn snapshot(&self, _max: usize) -> Result<ClipboardSnapshot, OsError> {
-        unsup()
-    }
-    fn restore_if_revision(
-        &self,
-        _s: &ClipboardSnapshot,
-        _rev: ClipboardRevision,
-    ) -> Result<bool, OsError> {
-        unsup()
+    stub_unsup! {
+        fn revision(&self) -> Result<ClipboardRevision, OsError>;
+        fn available_formats(&self) -> Result<ClipboardFormats, OsError>;
+        fn read_text_with_revision(&self) -> Result<ClipboardText, OsError>;
+        fn read_format_with_revision(&self, _mime: &str) -> Result<ClipboardRead, OsError>;
+        fn write_text(&self, _t: &str, _o: ClipboardWriteOptions) -> Result<ClipboardRevision, OsError>;
+        fn write_entries_with_options(&self, _e: &[ClipboardEntry], _o: ClipboardWriteOptions) -> Result<ClipboardRevision, OsError>;
+        fn clear(&self) -> Result<ClipboardRevision, OsError>;
+        fn snapshot(&self, _max: usize) -> Result<ClipboardSnapshot, OsError>;
+        fn restore_if_revision(&self, _s: &ClipboardSnapshot, _rev: ClipboardRevision) -> Result<bool, OsError>;
     }
 }
 
@@ -200,11 +170,9 @@ impl ForegroundInputBackend for StubInputBackend {
     fn is_permitted(&self) -> bool {
         false
     }
-    fn send_event(&self, _event: InputEvent) -> Result<(), OsError> {
-        unsup()
-    }
-    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
-        unsup()
+    stub_unsup! {
+        fn send_event(&self, _event: InputEvent) -> Result<(), OsError>;
+        fn cursor_position(&self) -> Result<CursorPosition, OsError>;
     }
 }
 
@@ -217,6 +185,18 @@ mod tests {
         feature = "foreground-input"
     ))]
     use crate::error::OsErrorKind;
+
+    #[cfg(any(
+        feature = "ax",
+        feature = "capture",
+        feature = "clipboard",
+        feature = "foreground-input"
+    ))]
+    macro_rules! assert_unsup {
+        ($($expr:expr),+ $(,)?) => {
+            $(assert_eq!($expr.unwrap_err().kind(), OsErrorKind::UnsupportedPlatform);)+
+        };
+    }
 
     #[test]
     fn stubs_return_unsupported_platform() {
@@ -232,54 +212,22 @@ mod tests {
             use crate::ax::{
                 AxAction, AxBounds, AxConfig, AxFilter, BackgroundAx, ElementHandle, WindowId,
             };
-            assert_eq!(
-                super::StubAx::new().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                super::StubAx::with_config(AxConfig::default())
-                    .unwrap_err()
-                    .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
             let ax = super::StubAx;
             ax.shutdown();
             assert!(!ax.is_trusted());
-            assert_eq!(
-                ax.list_windows(None).unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                ax.snapshot(WindowId::new(1, 1), AxBounds::default())
-                    .unwrap_err()
-                    .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                ax.snapshot_subtree(&ElementHandle::new("h"), AxBounds::default())
-                    .unwrap_err()
-                    .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
+            assert_unsup!(
+                super::StubAx::new(),
+                super::StubAx::with_config(AxConfig::default()),
+                ax.list_windows(None),
+                ax.snapshot(WindowId::new(1, 1), AxBounds::default()),
+                ax.snapshot_subtree(&ElementHandle::new("h"), AxBounds::default()),
                 ax.snapshot_filtered(
                     WindowId::new(1, 1),
                     AxBounds::default(),
                     &AxFilter::default()
-                )
-                .unwrap_err()
-                .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                ax.perform(&ElementHandle::new("h"), AxAction::Press)
-                    .unwrap_err()
-                    .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                ax.focused_app_pid().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
+                ),
+                ax.perform(&ElementHandle::new("h"), AxAction::Press),
+                ax.focused_app_pid(),
             );
         }
         #[cfg(feature = "capture")]
@@ -287,22 +235,13 @@ mod tests {
             use crate::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
             let cap = super::StubScreenCapture::new();
             assert!(!cap.is_permitted());
-            assert_eq!(
-                cap.active_displays().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                cap.list_displays().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
+            assert_unsup!(
+                cap.active_displays(),
+                cap.list_displays(),
                 cap.capture(
                     CaptureTarget::Display(DisplayId::from_raw(1)),
                     CaptureOptions::default()
-                )
-                .unwrap_err()
-                .kind(),
-                OsErrorKind::UnsupportedPlatform
+                ),
             );
         }
         #[cfg(feature = "clipboard")]
@@ -311,48 +250,17 @@ mod tests {
                 Clipboard, ClipboardRevision, ClipboardSnapshot, ClipboardWriteOptions,
             };
             let cb = super::StubClipboard::general();
-            assert_eq!(
-                cb.revision().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                cb.available_formats().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                cb.read_text_with_revision().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                cb.read_format_with_revision("text/plain")
-                    .unwrap_err()
-                    .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                cb.write_text("hi", ClipboardWriteOptions::default())
-                    .unwrap_err()
-                    .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                cb.write_entries_with_options(&[], ClipboardWriteOptions::default())
-                    .unwrap_err()
-                    .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                cb.clear().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                cb.snapshot(1024).unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
             let snap = ClipboardSnapshot::new(ClipboardRevision::from_raw(0), vec![], true);
-            assert_eq!(
-                cb.restore_if_unchanged(&snap).unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
+            assert_unsup!(
+                cb.revision(),
+                cb.available_formats(),
+                cb.read_text_with_revision(),
+                cb.read_format_with_revision("text/plain"),
+                cb.write_text("hi", ClipboardWriteOptions::default()),
+                cb.write_entries_with_options(&[], ClipboardWriteOptions::default()),
+                cb.clear(),
+                cb.snapshot(1024),
+                cb.restore_if_unchanged(&snap),
             );
         }
         #[cfg(feature = "foreground-input")]
@@ -360,18 +268,12 @@ mod tests {
             use crate::input::{
                 ForegroundFocusConsent, ForegroundInputBackend, InputEvent, KeyCode,
             };
-            let consent = ForegroundFocusConsent::acknowledge_focus_steal();
-            let inp = super::StubInputBackend::new(&consent);
+            let inp =
+                super::StubInputBackend::new(&ForegroundFocusConsent::acknowledge_focus_steal());
             assert!(!inp.is_permitted());
-            assert_eq!(
-                inp.send_event(InputEvent::KeyDown(KeyCode::A))
-                    .unwrap_err()
-                    .kind(),
-                OsErrorKind::UnsupportedPlatform
-            );
-            assert_eq!(
-                inp.cursor_position().unwrap_err().kind(),
-                OsErrorKind::UnsupportedPlatform
+            assert_unsup!(
+                inp.send_event(InputEvent::KeyDown(KeyCode::A)),
+                inp.cursor_position(),
             );
         }
     }

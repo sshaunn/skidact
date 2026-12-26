@@ -11,7 +11,6 @@ mod types;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 
 use skidact_core::clock::{MonoClock, StdMonoClock};
 
@@ -39,41 +38,11 @@ pub trait ForegroundInputBackend: Send + Sync {
     fn cursor_position(&self) -> Result<CursorPosition, OsError>;
 }
 
-impl<T: ForegroundInputBackend + ?Sized> ForegroundInputBackend for &T {
-    fn is_permitted(&self) -> bool {
-        (**self).is_permitted()
-    }
-    fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
-        (**self).send_event(event)
-    }
-    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
-        (**self).cursor_position()
-    }
-}
-
-impl<T: ForegroundInputBackend + ?Sized> ForegroundInputBackend for Box<T> {
-    fn is_permitted(&self) -> bool {
-        (**self).is_permitted()
-    }
-    fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
-        (**self).send_event(event)
-    }
-    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
-        (**self).cursor_position()
-    }
-}
-
-impl<T: ForegroundInputBackend + ?Sized> ForegroundInputBackend for Arc<T> {
-    fn is_permitted(&self) -> bool {
-        (**self).is_permitted()
-    }
-    fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
-        (**self).send_event(event)
-    }
-    fn cursor_position(&self) -> Result<CursorPosition, OsError> {
-        (**self).cursor_position()
-    }
-}
+crate::delegate_ptr_impls!(ForegroundInputBackend {
+    fn is_permitted(&self) -> bool;
+    fn send_event(&self, event: InputEvent) -> Result<(), OsError>;
+    fn cursor_position(&self) -> Result<CursorPosition, OsError>;
+});
 
 pub(crate) fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
     if !x.is_finite() || !y.is_finite() {
@@ -170,16 +139,20 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         Ok(())
     }
 
-    pub fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), OsError> {
-        validate_coords(x, y)?;
-        self.backend.send_event(InputEvent::MouseMove { x, y })?;
-        self.last_pos = CursorPosition::new(x, y);
+    fn refresh_held_buttons(&mut self) {
         if !self.held_buttons.is_empty() {
             let now = self.clock.now_ms();
             for ts in self.held_buttons.values_mut() {
                 *ts = now;
             }
         }
+    }
+
+    pub fn mouse_move(&mut self, x: f64, y: f64) -> Result<(), OsError> {
+        validate_coords(x, y)?;
+        self.backend.send_event(InputEvent::MouseMove { x, y })?;
+        self.last_pos = CursorPosition::new(x, y);
+        self.refresh_held_buttons();
         Ok(())
     }
 
@@ -192,12 +165,7 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
                 self.last_pos.y() + f64::from(dy),
             )
         });
-        if !self.held_buttons.is_empty() {
-            let now = self.clock.now_ms();
-            for ts in self.held_buttons.values_mut() {
-                *ts = now;
-            }
-        }
+        self.refresh_held_buttons();
         Ok(())
     }
 
@@ -262,65 +230,57 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         self.held_buttons.len()
     }
 
-    pub fn sweep_stuck(&mut self) -> StuckReleaseReport {
-        let now = self.clock.now_ms();
-        let timeout = self.stuck_timeout_ms;
-
-        let expired_keys: Vec<KeyCode> = self
-            .held_keys
+    fn release_expired<K: Copy + Eq + std::hash::Hash>(
+        held: &mut HashMap<K, u64>,
+        now: u64,
+        timeout: u64,
+        mut send_up: impl FnMut(K) -> Result<(), OsError>,
+    ) -> Vec<K> {
+        let expired: Vec<K> = held
             .iter()
             .filter_map(|(k, &down_ms)| (now.saturating_sub(down_ms) >= timeout).then_some(*k))
             .collect();
-        let mut released_keys = Vec::new();
-        for k in expired_keys {
-            if self.backend.send_event(InputEvent::KeyUp(k)).is_ok() {
-                self.held_keys.remove(&k);
-                released_keys.push(k);
+        let mut released = Vec::new();
+        for k in expired {
+            if send_up(k).is_ok() {
+                held.remove(&k);
+                released.push(k);
             }
         }
+        released
+    }
 
+    pub fn sweep_stuck(&mut self) -> StuckReleaseReport {
+        let now = self.clock.now_ms();
+        let timeout = self.stuck_timeout_ms;
+        let backend = &self.backend;
         let pos = self.last_pos;
-        let expired_buttons: Vec<MouseButton> = self
-            .held_buttons
-            .iter()
-            .filter_map(|(b, &down_ms)| (now.saturating_sub(down_ms) >= timeout).then_some(*b))
-            .collect();
-        let mut released_buttons = Vec::new();
-        for b in expired_buttons {
-            if self
-                .backend
-                .send_event(InputEvent::MouseUp {
-                    button: b,
+        let released_keys = Self::release_expired(&mut self.held_keys, now, timeout, |k| {
+            backend.send_event(InputEvent::KeyUp(k))
+        });
+        let released_buttons =
+            Self::release_expired(&mut self.held_buttons, now, timeout, |button| {
+                backend.send_event(InputEvent::MouseUp {
+                    button,
                     x: pos.x(),
                     y: pos.y(),
                 })
-                .is_ok()
-            {
-                self.held_buttons.remove(&b);
-                released_buttons.push(b);
-            }
-        }
-
+            });
         StuckReleaseReport::new(released_keys, released_buttons)
     }
 
     pub fn release_all(&mut self) {
-        let keys: Vec<KeyCode> = self.held_keys.keys().copied().collect();
-        for k in keys {
+        for k in self.held_keys.drain().map(|(k, _)| k) {
             let _ = self.backend.send_event(InputEvent::KeyUp(k));
         }
-        self.held_keys.clear();
-
         let pos = self.last_pos;
-        let buttons: Vec<MouseButton> = self.held_buttons.keys().copied().collect();
-        for b in buttons {
+        for button in self.held_buttons.drain().map(|(b, _)| b) {
             let _ = self.backend.send_event(InputEvent::MouseUp {
-                button: b,
+                button,
                 x: pos.x(),
                 y: pos.y(),
             });
         }
-        self.held_buttons.clear();
     }
 
     /// Dispatches one unified cross-platform [`InputEvent`] through the session's stuck-key and safety guards.

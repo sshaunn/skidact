@@ -1,9 +1,9 @@
-use crate::ax::{AxAction, handle_identity_matches, sanitize_text};
+use crate::ax::AxAction;
 use crate::error::OsError;
 
 use super::linux_walk::{
     IFACE_ACCESSIBLE, IFACE_ACTION, IFACE_COMPONENT, IFACE_EDITABLE_TEXT, IFACE_VALUE,
-    STATE_CHECKED, WorkerState, has_state, proxy,
+    STATE_CHECKED, WorkerState, has_state, proxy, resolve_and_verify_handle,
 };
 
 pub(crate) fn handle_perform(
@@ -12,42 +12,25 @@ pub(crate) fn handle_perform(
     action: AxAction,
 ) -> Result<(), OsError> {
     action.validate()?;
-    let target = state
-        .handles
-        .get(handle)
-        .ok_or_else(OsError::stale_handle)?;
-    let bus = target.bus_name.clone();
-    let path = target.path.clone();
-    let exp_title = target.expected_title.clone();
-    let exp_id = target.expected_id.clone();
-
-    let conn = state.conn()?;
-    let acc = proxy(conn, &bus, &path, IFACE_ACCESSIBLE).ok_or_else(OsError::stale_handle)?;
-    let cur_role: String = acc
-        .call("GetRoleName", &())
-        .map_err(|_| OsError::stale_handle())?;
-    let cur_title = acc
-        .get_property::<String>("Name")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(|s| sanitize_text(&cur_role, &s, 512));
-    if !handle_identity_matches(&exp_title, &cur_title, &exp_id, &None) {
-        return Err(OsError::stale_handle());
-    }
+    let (conn, bus, path, _window) = resolve_and_verify_handle(state, handle)?;
 
     match action {
-        AxAction::Press | AxAction::Confirm | AxAction::Pick | AxAction::ShowMenu => {
-            do_named_action(
-                conn,
-                &bus,
-                &path,
-                &["click", "press", "activate", "jump", "open"],
-            )
-        }
-        AxAction::Cancel => do_named_action(conn, &bus, &path, &["cancel", "close"]),
-        AxAction::Custom(name) => do_named_action(conn, &bus, &path, &[name.trim()]),
+        AxAction::Press | AxAction::Confirm | AxAction::Pick => do_named_action(
+            &conn,
+            &bus,
+            &path,
+            &["click", "press", "activate", "jump", "open"],
+        ),
+        AxAction::ShowMenu => do_named_action(
+            &conn,
+            &bus,
+            &path,
+            &["show-menu", "show menu", "menu", "popup", "context-menu"],
+        ),
+        AxAction::Cancel => do_named_action(&conn, &bus, &path, &["cancel", "close"]),
+        AxAction::Custom(name) => do_named_action(&conn, &bus, &path, &[name.trim()]),
         AxAction::SetValue(text) => {
-            let p = proxy(conn, &bus, &path, IFACE_EDITABLE_TEXT)
+            let p = proxy(&conn, &bus, &path, IFACE_EDITABLE_TEXT)
                 .ok_or_else(|| OsError::action_failed("EditableText unavailable"))?;
             let ok: bool = p
                 .call("SetTextContents", &(text.as_str(),))
@@ -58,31 +41,38 @@ pub(crate) fn handle_perform(
                 Err(OsError::action_failed("SetTextContents returned false"))
             }
         }
-        AxAction::SetFloat(val) => set_value_prop(conn, &bus, &path, val),
-        AxAction::SetInt(val) => set_value_prop(conn, &bus, &path, val as f64),
+        AxAction::SetFloat(val) => set_value_prop(&conn, &bus, &path, val),
+        AxAction::SetInt(val) => set_value_prop(&conn, &bus, &path, val as f64),
         AxAction::Increment | AxAction::Decrement => {
-            let p = proxy(conn, &bus, &path, IFACE_VALUE)
+            let p = proxy(&conn, &bus, &path, IFACE_VALUE)
                 .ok_or_else(|| OsError::action_failed("Value interface unavailable"))?;
             let cur: f64 = p.get_property("CurrentValue").unwrap_or(0.0);
             let inc: f64 = p.get_property("MinimumIncrement").unwrap_or(1.0);
-            let next = if matches!(action, AxAction::Increment) {
-                cur + inc.max(1.0)
+            let step = if inc.is_finite() && inc > 0.0 {
+                inc
             } else {
-                cur - inc.max(1.0)
+                1.0
+            };
+            let next = if matches!(action, AxAction::Increment) {
+                cur + step
+            } else {
+                cur - step
             };
             p.set_property("CurrentValue", next)
                 .map_err(|e| OsError::action_failed(format!("set CurrentValue: {e}")))
         }
         AxAction::SetBool(desired) => {
+            let acc =
+                proxy(&conn, &bus, &path, IFACE_ACCESSIBLE).ok_or_else(OsError::stale_handle)?;
             let states: Vec<u32> = acc.call("GetState", &()).unwrap_or_default();
             if has_state(&states, STATE_CHECKED) != desired {
-                do_named_action(conn, &bus, &path, &["click", "toggle", "press"])
+                do_named_action(&conn, &bus, &path, &["click", "toggle", "press"])
             } else {
                 Ok(())
             }
         }
         AxAction::ScrollToVisible => {
-            let p = proxy(conn, &bus, &path, IFACE_COMPONENT)
+            let p = proxy(&conn, &bus, &path, IFACE_COMPONENT)
                 .ok_or_else(|| OsError::action_failed("Component interface unavailable"))?;
             let _: bool = p
                 .call("ScrollTo", &(0u32,))
@@ -133,12 +123,7 @@ fn do_named_action(
             };
         }
     }
-    let ok: bool = p
-        .call("DoAction", &(0i32,))
-        .map_err(|e| OsError::action_failed(format!("DoAction(0): {e}")))?;
-    if ok {
-        Ok(())
-    } else {
-        Err(OsError::action_failed("DoAction(0) returned false"))
-    }
+    Err(OsError::action_failed(format!(
+        "no matching AT-SPI2 action for {candidates:?}"
+    )))
 }

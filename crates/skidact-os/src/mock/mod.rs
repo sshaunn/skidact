@@ -1,3 +1,21 @@
+#[cfg(any(
+    feature = "ax",
+    feature = "capture",
+    feature = "clipboard",
+    feature = "foreground-input"
+))]
+macro_rules! mock_lock {
+    ($ty:ty, $state:ty, $msg:expr) => {
+        impl $ty {
+            fn lock(&self) -> Result<std::sync::MutexGuard<'_, $state>, crate::error::OsError> {
+                self.state
+                    .lock()
+                    .map_err(|_| crate::error::OsError::action_failed($msg))
+            }
+        }
+    };
+}
+
 #[cfg(feature = "ax")]
 mod ax;
 #[cfg(feature = "ax")]

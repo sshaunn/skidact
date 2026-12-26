@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use skidact_core::SharedBytes;
 
@@ -66,13 +66,13 @@ impl MockClipboard {
             |g| g.entries.iter().map(|e| e.mime().to_string()).collect(),
         )
     }
-
-    fn lock(&self) -> Result<MutexGuard<'_, MockClipboardState>, OsError> {
-        self.state
-            .lock()
-            .map_err(|_| OsError::action_failed("mock clipboard mutex poisoned"))
-    }
 }
+
+mock_lock!(
+    MockClipboard,
+    MockClipboardState,
+    "mock clipboard mutex poisoned"
+);
 
 fn append_mock_sensitivity(entries: &mut Vec<ClipboardEntry>, sensitivity: ClipboardSensitivity) {
     match sensitivity {
