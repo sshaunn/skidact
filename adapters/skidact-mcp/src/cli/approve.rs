@@ -82,7 +82,8 @@ pub fn validate_and_render_inspect(item: &ApprovalInspect) -> Result<(String, St
         &computed_sh,
         &args_canon,
         &item.approval_id,
-    );
+    )
+    .map_err(|e| format!("StrictJsonError: {e}"))?;
     let topic = action_topic(&d);
     let pretty_args = serde_json::to_string_pretty(&args_val).unwrap_or(args_canon);
     let rendered = format!(
@@ -153,6 +154,6 @@ pub fn sign_approval_decision(
     )
     .map_err(|e| format!("issue ticket: {e}"))?;
     Ok(ApprovalDecision::Approve {
-        ticket_hex: encode_hex(&raw),
+        ticket_hex: encode_hex(raw.expose_bytes()),
     })
 }

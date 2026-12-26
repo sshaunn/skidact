@@ -1,6 +1,6 @@
 use skidact_core::auth::{
     AuthError, AuthErrorKind, NodeId, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket,
-    VerifiedTicket,
+    VerifiedTicket, VerifyOptions,
 };
 #[cfg(feature = "canonical")]
 use skidact_core::canonical::{StrictJsonError, StrictJsonErrorKind};
@@ -19,6 +19,7 @@ fn core_api_contract_send_sync_redaction_and_errors() {
     assert_send_sync_static::<NodeId>();
     assert_send_sync_static::<TicketId>();
     assert_send_sync_static::<NodeKeypair>();
+    assert_send_sync_static::<VerifyOptions>();
     assert_send_sync_static::<RevocationSet>();
     assert_send_sync_static::<UnverifiedTicket>();
     assert_send_sync_static::<VerifiedTicket>();
@@ -52,13 +53,16 @@ fn core_api_contract_send_sync_redaction_and_errors() {
     assert_eq!(format!("{ss:?}"), "SecretString([REDACTED])");
     let shared = SharedBytes::from_static(b"public-bytes");
     assert_eq!(format!("{shared:?}"), "SharedBytes(len=12)");
-    let approved = ApprovalStatus::Approved {
-        ticket_bytes: vec![1, 2, 3],
-        approver_id: kp.id(),
-    };
+    let sb_from_vec: SecretBytes = vec![1, 2, 3].into();
+    assert_eq!(sb_from_vec.expose_bytes(), &[1, 2, 3]);
+    let approved = ApprovalStatus::approved(vec![1, 2, 3], kp.id());
     let approved_dbg = format!("{approved:?}");
     assert!(approved_dbg.contains("ticket_len"));
     assert!(!approved_dbg.contains("[1, 2, 3]"));
+    assert!(matches!(
+        approved,
+        ApprovalStatus::Approved { approver_id, .. } if approver_id == kp.id()
+    ));
 
     let _clock = StdMonoClock::new().now_ms();
 
@@ -79,6 +83,10 @@ fn core_api_contract_send_sync_redaction_and_errors() {
         }
     }
     let store = PendingApprovalStore::<()>::new(1);
+    assert_eq!(store.capacity(), 1);
+    assert_eq!(RevocationSet::with_capacity(7).capacity(), 7);
+    let _ = AuthErrorKind::LockPoisoned;
+    let _ = AuthErrorKind::UnsupportedPlatform;
     let item = PendingApproval::new(
         "appr_contract".into(),
         kp.id(),

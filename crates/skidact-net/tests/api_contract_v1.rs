@@ -58,4 +58,13 @@ fn net_api_contract_send_sync_redaction_and_errors() {
         LinkState::Connecting => {}
         _ => panic!("unexpected LinkState"),
     }
+
+    let bp = UniBackpressure::drop_oldest(8);
+    assert_eq!(bp.capacity(), 8);
+    let bp_newest = UniBackpressure::drop_newest(4);
+    assert_eq!(bp_newest.capacity(), 4);
+
+    let kp = skidact_core::auth::NodeKeypair::from_bytes(&[0x11u8; 32]);
+    let paddr = PeerAddr::from_parts(kp.id(), vec![], vec![], false).unwrap();
+    assert_eq!(paddr.node_id(), kp.id());
 }

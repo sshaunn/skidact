@@ -1,6 +1,7 @@
 use iroh::endpoint::{ApplicationClose, ConnectionError, VarInt};
+use skidact_core::auth::AuthErrorKind;
 
-use crate::DisconnectReason;
+use crate::{DisconnectReason, NetError, NetErrorKind};
 
 pub(crate) const CLOSE_OK: u32 = 0;
 pub(crate) const BAD_REQUEST: u32 = 400;
@@ -11,6 +12,21 @@ pub(crate) const REPLACED: u32 = 409;
 pub(crate) const PAYLOAD_TOO_LARGE: u32 = 413;
 pub(crate) const RATE_LIMITED: u32 = 429;
 pub(crate) const CAPACITY_EXCEEDED: u32 = 503;
+
+pub(crate) fn handshake_close_code(err: &NetError) -> (u32, &'static [u8]) {
+    match err.kind() {
+        NetErrorKind::Auth => match err.auth_category() {
+            Some(AuthErrorKind::Expired | AuthErrorKind::NotYetValid) => (EXPIRED, b"expired"),
+            Some(AuthErrorKind::RevokedOrReplayed) => (REVOKED, b"revoked"),
+            _ => (REVOKED, b"unauthorized"),
+        },
+        NetErrorKind::UnauthorizedPeer | NetErrorKind::Rejected => (REVOKED, b"unauthorized"),
+        NetErrorKind::CapacityExceeded => (CAPACITY_EXCEEDED, b"capacity"),
+        NetErrorKind::Timeout => (TIMEOUT_OR_CANCEL, b"timeout"),
+        NetErrorKind::Protocol | NetErrorKind::InvalidRelayUrl => (BAD_REQUEST, b"protocol"),
+        NetErrorKind::Transport | NetErrorKind::Closed => (BAD_REQUEST, b"transport"),
+    }
+}
 
 pub(crate) fn close_reason_from_code(code: VarInt) -> DisconnectReason {
     match u32::try_from(code.into_inner()).ok() {

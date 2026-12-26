@@ -10,10 +10,8 @@ use crate::input::macos_keys::{
 };
 use crate::input::{
     ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton, ScrollUnit,
-    validate_coords,
+    canonicalize_key, validate_coords,
 };
-
-pub(crate) use crate::input::macos_keys::canonicalize_key;
 
 #[derive(Debug, Clone)]
 pub struct MacOsInputBackend {
@@ -75,8 +73,10 @@ impl MacOsInputBackend {
     fn post_key(&self, key: KeyCode, down: bool) -> Result<(), OsError> {
         ensure_permitted()?;
         let key = canonicalize_key(key);
+        let cg_code = map_key(key)
+            .ok_or_else(|| OsError::InvalidInput(format!("unmapped HID key code: {key:?}")))?;
         let src = Self::private_src();
-        let mut ev = cg::Event::keyboard(src.as_deref(), map_key(key), down)
+        let mut ev = cg::Event::keyboard(src.as_deref(), cg_code, down)
             .ok_or_else(|| OsError::ActionFailed("create keyboard event".into()))?;
         if key == KeyCode::CapsLock {
             if down {
@@ -301,23 +301,15 @@ mod tests {
         for k in keys {
             let _ = map_key(k);
         }
-        assert_eq!(map_key(KeyCode::Raw(0xFE)), 0xFE);
-        assert_eq!(
-            canonicalize_key(KeyCode::Raw(cg::key_code::ANSI_A)),
-            KeyCode::A
-        );
-        assert_eq!(
-            canonicalize_key(KeyCode::Raw(cg::key_code::RIGHT_SHIFT)),
-            KeyCode::RightShift
-        );
-        assert_eq!(
-            canonicalize_key(KeyCode::Raw(cg::key_code::F1)),
-            KeyCode::F1
-        );
-        assert_eq!(
-            canonicalize_key(KeyCode::Raw(cg::key_code::ANSI_SLASH)),
-            KeyCode::Slash
-        );
+        assert_eq!(map_key(KeyCode::Raw(0xFE)), None);
+        assert_eq!(map_key(KeyCode::Raw(0x00)), None);
+        assert_eq!(map_key(KeyCode::Raw(0x04)), Some(cg::key_code::ANSI_A));
+        assert_eq!(map_key(KeyCode::Raw(0x2C)), Some(cg::key_code::SPACE));
+        assert_eq!(canonicalize_key(KeyCode::Raw(0x00)), KeyCode::Raw(0x00));
+        assert_eq!(canonicalize_key(KeyCode::Raw(0x04)), KeyCode::A);
+        assert_eq!(canonicalize_key(KeyCode::Raw(0x2C)), KeyCode::Space);
+        assert_eq!(canonicalize_key(KeyCode::Raw(0x3C)), KeyCode::F3);
+        assert_eq!(canonicalize_key(KeyCode::Raw(0xE5)), KeyCode::RightShift);
         assert_eq!(modifier_flag(KeyCode::Shift), Some(cg::EventFlags::SHIFT));
         assert_eq!(modifier_flag(KeyCode::A), None);
         assert_eq!(mouse_button_number(MouseButton::Back), Some(3));

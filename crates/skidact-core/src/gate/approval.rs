@@ -1,7 +1,8 @@
 use core::fmt;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use crate::SecretBytes;
 use crate::auth::{NodeId, encode_hex, random_ticket_id};
 use crate::gate::{ApprovalStatus, ExecutionLease, GateError, GateErrorKind, PendingApproval};
 
@@ -22,10 +23,34 @@ impl<M> Default for StoreState<M> {
     }
 }
 
+pub(super) struct LeaseRollbackGuard<M> {
+    store: Weak<Mutex<StoreState<M>>>,
+    approval_id: String,
+    ticket_bytes: SecretBytes,
+    approver_id: NodeId,
+}
+
+impl<M> Drop for LeaseRollbackGuard<M> {
+    fn drop(&mut self) {
+        if let Some(state) = self.store.upgrade()
+            && let Ok(mut g) = state.lock()
+            && let Some(item) = g.items.get_mut(&self.approval_id)
+            && matches!(item.status, ApprovalStatus::Executing)
+        {
+            item.status = ApprovalStatus::Approved {
+                ticket_bytes: self.ticket_bytes.clone(),
+                approver_id: self.approver_id,
+            };
+        }
+    }
+}
+
 /// Bounded pending-approval state machine with atomic `Approved -> Executing` transition.
+///
+/// Capacity is clamped to `1..=MAX_PENDING_APPROVALS` (`128`).
 pub struct PendingApprovalStore<M = ()> {
     max_entries: usize,
-    state: Mutex<StoreState<M>>,
+    state: Arc<Mutex<StoreState<M>>>,
 }
 
 impl<M> fmt::Debug for PendingApprovalStore<M> {
@@ -43,12 +68,19 @@ impl<M: Clone> Default for PendingApprovalStore<M> {
 }
 
 impl<M: Clone> PendingApprovalStore<M> {
+    /// Creates a pending-approval store with `max_entries` clamped to `1..=MAX_PENDING_APPROVALS` (`128`).
     #[must_use]
     pub fn new(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.clamp(1, MAX_PENDING_APPROVALS),
-            state: Mutex::new(StoreState::default()),
+            state: Arc::new(Mutex::new(StoreState::default())),
         }
+    }
+
+    /// Returns the configured maximum number of entries retained by this store (`1..=128`).
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.max_entries
     }
 
     fn lock_and_advance_hw(
@@ -123,26 +155,28 @@ impl<M: Clone> PendingApprovalStore<M> {
         Ok(())
     }
 
-    #[must_use]
-    pub fn list_pending(&self, now_unix_s: u64) -> Vec<PendingApproval<M>> {
-        let Ok(g) = self.lock_and_advance_hw(now_unix_s) else {
-            return Vec::new();
-        };
+    pub fn list_pending(&self, now_unix_s: u64) -> Result<Vec<PendingApproval<M>>, GateError> {
+        let g = self.lock_and_advance_hw(now_unix_s)?;
         let eff_now = g.high_water_unix_s;
-        g.items
+        Ok(g.items
             .values()
             .filter(|v| {
                 matches!(v.status, ApprovalStatus::Pending) && v.expires_at_unix_s > eff_now
             })
             .cloned()
-            .collect()
+            .collect())
     }
 
-    #[must_use]
-    pub fn get(&self, approval_id: &str, now_unix_s: u64) -> Option<PendingApproval<M>> {
-        let mut g = self.lock_and_advance_hw(now_unix_s).ok()?;
+    pub fn get(
+        &self,
+        approval_id: &str,
+        now_unix_s: u64,
+    ) -> Result<Option<PendingApproval<M>>, GateError> {
+        let mut g = self.lock_and_advance_hw(now_unix_s)?;
         let eff_now = g.high_water_unix_s;
-        let item = g.items.get_mut(approval_id)?;
+        let Some(item) = g.items.get_mut(approval_id) else {
+            return Ok(None);
+        };
         if matches!(
             item.status,
             ApprovalStatus::Pending | ApprovalStatus::Approved { .. }
@@ -150,13 +184,13 @@ impl<M: Clone> PendingApprovalStore<M> {
         {
             item.status = ApprovalStatus::Expired;
         }
-        Some(item.clone())
+        Ok(Some(item.clone()))
     }
 
     pub fn set_approved(
         &self,
         approval_id: &str,
-        ticket_bytes: Vec<u8>,
+        ticket_bytes: impl Into<SecretBytes>,
         approver_id: NodeId,
         now_unix_s: u64,
     ) -> Result<(), GateError> {
@@ -164,7 +198,7 @@ impl<M: Clone> PendingApprovalStore<M> {
             approval_id,
             now_unix_s,
             ApprovalStatus::Approved {
-                ticket_bytes,
+                ticket_bytes: ticket_bytes.into(),
                 approver_id,
             },
         )
@@ -207,6 +241,12 @@ impl<M: Clone> PendingApprovalStore<M> {
                     approval: item.clone(),
                     ticket_bytes: ticket_bytes.clone(),
                     approver_id: *approver_id,
+                    _rollback: LeaseRollbackGuard {
+                        store: Arc::downgrade(&self.state),
+                        approval_id: approval_id.to_owned(),
+                        ticket_bytes: ticket_bytes.clone(),
+                        approver_id: *approver_id,
+                    },
                 };
                 item.status = ApprovalStatus::Executing;
                 Ok(lease)
@@ -217,23 +257,30 @@ impl<M: Clone> PendingApprovalStore<M> {
     pub fn revert_to_approved(
         &self,
         approval_id: &str,
-        ticket_bytes: Vec<u8>,
+        ticket_bytes: impl Into<SecretBytes>,
         approver_id: NodeId,
-    ) {
-        if let Ok(mut g) = self.state.lock()
-            && let Some(item) = g.items.get_mut(approval_id)
+    ) -> Result<(), GateError> {
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
+        if let Some(item) = g.items.get_mut(approval_id)
             && matches!(item.status, ApprovalStatus::Executing)
         {
             item.status = ApprovalStatus::Approved {
-                ticket_bytes,
+                ticket_bytes: ticket_bytes.into(),
                 approver_id,
             };
         }
+        Ok(())
     }
 
-    pub fn remove_completed(&self, approval_id: &str) {
-        if let Ok(mut g) = self.state.lock() {
-            g.items.remove(approval_id);
-        }
+    pub fn remove_completed(&self, approval_id: &str) -> Result<(), GateError> {
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
+        g.items.remove(approval_id);
+        Ok(())
     }
 }

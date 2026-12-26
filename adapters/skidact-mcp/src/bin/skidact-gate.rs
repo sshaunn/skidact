@@ -107,10 +107,10 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let approver_inv = node.mint_invite(&kp, approver, 3600, vec!["skidact.approval".into()])?;
 
     if let Some(p) = arg_val(args, "--write-client-invite") {
-        write_secret_file(Path::new(&p), client_inv.as_bytes())?;
+        write_secret_file(Path::new(&p), client_inv.expose_str().as_bytes())?;
     }
     if let Some(p) = arg_val(args, "--write-approver-invite") {
-        write_secret_file(Path::new(&p), approver_inv.as_bytes())?;
+        write_secret_file(Path::new(&p), approver_inv.expose_str().as_bytes())?;
     }
     writeln!(std::io::stderr().lock(), "HOST_PK {}", kp.id().to_hex())?;
 

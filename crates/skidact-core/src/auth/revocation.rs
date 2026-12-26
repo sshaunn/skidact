@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,29 +49,48 @@ fn wall_now_s() -> Result<u64, AuthError> {
 }
 
 /// Bounded fail-closed replay cache with monotonic high-water mark and atomic WAL compaction.
-#[derive(Debug, Default)]
+///
+/// Capacity is clamped to `1..=65_536` (default [`MAX_REVOCATIONS`] = `4096`).
+#[derive(Debug)]
 pub struct RevocationSet {
+    capacity: usize,
     high_water: AtomicU64,
     state: Mutex<RevocationState>,
 }
 
+impl Default for RevocationSet {
+    fn default() -> Self {
+        Self::with_capacity(MAX_REVOCATIONS)
+    }
+}
+
 impl RevocationSet {
+    /// Creates an in-memory replay/revocation cache with default capacity ([`MAX_REVOCATIONS`]).
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates an in-memory replay/revocation cache with an explicit entry capacity.
+    /// Creates an in-memory replay/revocation cache with an explicit entry capacity
+    /// (clamped to `1..=65_536`).
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         let capacity = capacity.clamp(1, MAX_ALLOWED_REVOCATIONS);
         Self {
+            capacity,
             high_water: AtomicU64::new(0),
             state: Mutex::new(RevocationState {
                 capacity,
                 ..RevocationState::default()
             }),
         }
+    }
+
+    /// Returns the configured maximum number of live entries retained by this cache
+    /// (`1..=65_536`).
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 
     /// Creates or reloads a `0600` persistent WAL-backed replay cache (fsync-before-burn),
@@ -121,6 +139,7 @@ impl RevocationSet {
         }
 
         Ok(Self {
+            capacity,
             high_water: AtomicU64::new(eff_now),
             state: Mutex::new(RevocationState {
                 capacity,
@@ -133,6 +152,37 @@ impl RevocationSet {
                 }),
             }),
         })
+    }
+
+    /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
+    #[cfg(not(unix))]
+    pub fn with_wal(_path: impl Into<PathBuf>) -> Result<Self, AuthError> {
+        Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
+    }
+
+    /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
+    #[cfg(not(unix))]
+    pub fn with_wal_capacity(
+        _path: impl Into<PathBuf>,
+        _capacity: usize,
+    ) -> Result<Self, AuthError> {
+        Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
+    }
+
+    /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
+    #[cfg(not(unix))]
+    pub fn with_wal_at(_path: impl Into<PathBuf>, _now_unix_s: u64) -> Result<Self, AuthError> {
+        Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
+    }
+
+    /// Returns `AuthErrorKind::UnsupportedPlatform` on non-Unix targets.
+    #[cfg(not(unix))]
+    pub fn with_wal_at_capacity(
+        _path: impl Into<PathBuf>,
+        _now_unix_s: u64,
+        _capacity: usize,
+    ) -> Result<Self, AuthError> {
+        Err(AuthError::new(AuthErrorKind::UnsupportedPlatform))
     }
 
     /// Returns the monotonic high-water timestamp (seconds) observed by this replay cache.
@@ -191,7 +241,7 @@ impl RevocationSet {
         enforce_unexpired: bool,
     ) -> Result<(), AuthError> {
         let Ok(mut guard) = self.state.lock() else {
-            return Err(AuthError::new(AuthErrorKind::RevocationFull));
+            return Err(AuthError::new(AuthErrorKind::LockPoisoned));
         };
         let eff_now = guard.high_water_unix_s.max(now_unix_s);
         if enforce_unexpired && eff_now >= exp_unix_s {
@@ -274,7 +324,7 @@ mod tests {
             rev.record_burn(TicketId::from_bytes([1u8; 16]), 200, 100, 0)
                 .unwrap_err()
                 .kind(),
-            AuthErrorKind::RevocationFull
+            AuthErrorKind::LockPoisoned
         );
     }
 }

@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use iroh::endpoint::{ConnectionError, RecvStream, SendStream};
 use skidact_core::SharedBytes;
@@ -16,7 +15,6 @@ use crate::error_codes::{
     BAD_REQUEST, EXPIRED, PAYLOAD_TOO_LARGE, RATE_LIMITED, REVOKED, TIMEOUT_OR_CANCEL,
 };
 use crate::rpc::{PeerSession, SessionState, TicketCheck, UNI_PRIORITY};
-use crate::stats::TransportStats;
 use crate::uni_codec::{
     UniHeaderError, UniWriteError, read_uni_header, read_uni_payload, write_uni_frame,
 };
@@ -62,7 +60,7 @@ fn map_conn_err(err: ConnectionError) -> UniSendError {
         ConnectionError::LocallyClosed | ConnectionError::ApplicationClosed(_) => {
             UniSendError::new(UniSendErrorKind::Closed)
         }
-        other => UniSendError::with_detail(UniSendErrorKind::Transport, other.to_string()),
+        other => UniSendError::with_source(UniSendErrorKind::Transport, other.to_string(), other),
     }
 }
 
@@ -100,10 +98,13 @@ async fn send_uni_with_permits(
         }
         Ok(Err(UniWriteError::Stopped(code))) => {
             guard.0 = None;
-            Err(UniSendError::with_detail(
-                UniSendErrorKind::Transport,
-                format!("stopped: {code}"),
-            ))
+            let kind = match code {
+                REVOKED => UniSendErrorKind::UnauthorizedTopic,
+                RATE_LIMITED => UniSendErrorKind::QueueFull,
+                PAYLOAD_TOO_LARGE => UniSendErrorKind::PayloadTooLarge,
+                _ => UniSendErrorKind::Transport,
+            };
+            Err(UniSendError::with_detail(kind, format!("stopped: {code}")))
         }
         Ok(Err(UniWriteError::Closed)) => Err(UniSendError::new(UniSendErrorKind::Closed)),
         Ok(Err(UniWriteError::Other(msg))) => {
@@ -202,8 +203,20 @@ impl PeerSession {
             while tasks.try_join_next().is_some() {}
             tasks.spawn_on(
                 async move {
-                    let _ = send_uni_with_permits(st, &topic_owned, seq, payload, priority, sp, bp)
-                        .await;
+                    if send_uni_with_permits(
+                        Arc::clone(&st),
+                        &topic_owned,
+                        seq,
+                        payload,
+                        priority,
+                        sp,
+                        bp,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        st.uni_send_failures.fetch_add(1, Ordering::Relaxed);
+                    }
                 },
                 &rt,
             );
@@ -242,27 +255,6 @@ impl PeerSession {
             .uni_demux
             .subscribe_existing(queue, allowed_topics);
         self.ensure_bg_task(&self.uni_task, &self.state.uni_demux, accept_uni_loop);
-    }
-
-    fn with_selected_path<R>(&self, f: impl FnOnce(&iroh::endpoint::Path<'_>) -> R) -> Option<R> {
-        let paths = self.state.conn.paths();
-        let p = paths
-            .iter()
-            .find(|p| p.is_selected())
-            .or_else(|| paths.iter().next())?;
-        Some(f(&p))
-    }
-
-    pub fn path_rtt(&self) -> Option<Duration> {
-        self.with_selected_path(|p| p.rtt())
-    }
-
-    pub fn transport_stats(&self) -> Option<TransportStats> {
-        self.with_selected_path(|p| {
-            let ps = p.stats();
-            let path_id = p.id().to_string().parse::<u64>().unwrap_or(0);
-            TransportStats::from_path_stats(p.is_relay(), path_id, &ps)
-        })
     }
 }
 

@@ -98,20 +98,20 @@ fn schema_hash_and_action_digest_are_deterministic() {
     assert_eq!(h1, h2);
 
     let peer = NodeKeypair::generate().unwrap().id();
-    let d1 = action_digest(&peer, "tool", &h1, "{\"x\":1}", "appr_1");
-    let d2 = action_digest(&peer, "tool", &h1, "{\"x\":2}", "appr_1");
+    let d1 = action_digest(&peer, "tool", &h1, "{\"x\":1}", "appr_1").unwrap();
+    let d2 = action_digest(&peer, "tool", &h1, "{\"x\":2}", "appr_1").unwrap();
     assert_ne!(d1, d2);
     let topic = action_topic(&d1);
     assert!(topic.starts_with("a."));
     assert_eq!(topic.len(), 2 + 64);
 
     assert_ne!(
-        action_digest(&peer, "tool", &h1, "ab", "c"),
-        action_digest(&peer, "tool", &h1, "a", "bc")
+        action_digest(&peer, "tool", &h1, "ab", "c").unwrap(),
+        action_digest(&peer, "tool", &h1, "a", "bc").unwrap()
     );
     assert_ne!(
-        action_digest(&peer, "ab", &h1, "c", "id"),
-        action_digest(&peer, "a", &h1, "bc", "id")
+        action_digest(&peer, "ab", &h1, "c", "id").unwrap(),
+        action_digest(&peer, "a", &h1, "bc", "id").unwrap()
     );
 }
 
@@ -142,5 +142,41 @@ fn large_cjk_neg_zero_and_empty_depth_alignment() {
     assert_eq!(
         canonicalize_json_str(&too_deep_empty).unwrap_err().kind(),
         StrictJsonErrorKind::DepthExceeded
+    );
+}
+
+#[test]
+fn jcs_underflow_and_action_digest_bounds() {
+    for underflow in ["1e-500", "-1e-500", "1e-400", "1e-324"] {
+        assert_eq!(
+            canonicalize_json_str(underflow).unwrap_err().kind(),
+            StrictJsonErrorKind::UnsafeNumber,
+            "expected underflow rejection for {underflow}"
+        );
+    }
+    for zero in ["0", "0.0", "-0.0", "0e0", "0.0e-500", "-0.0e+100"] {
+        assert_eq!(canonicalize_json_str(zero).unwrap(), "0");
+    }
+
+    let peer = NodeKeypair::generate().unwrap().id();
+    let sh = schema_hash("{}").unwrap();
+    let oversized = "x".repeat(MAX_JSON_BYTES + 1);
+    assert_eq!(
+        action_digest(&peer, "tool", &sh, &oversized, "appr_1")
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::InputTooLarge
+    );
+    assert_eq!(
+        action_digest(&peer, &oversized, &sh, "{}", "appr_1")
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::InputTooLarge
+    );
+    assert_eq!(
+        action_digest(&peer, "tool", &sh, "{}", &oversized)
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::InputTooLarge
     );
 }

@@ -95,18 +95,8 @@ const KEY_MAP: &[(KeyCode, cg::KeyCode)] = &[
     (KeyCode::Grave, k::ANSI_GRAVE),
 ];
 
-pub(crate) fn canonicalize_key(key: KeyCode) -> KeyCode {
-    let KeyCode::Raw(code) = key else {
-        return key;
-    };
-    KEY_MAP
-        .iter()
-        .find_map(|&(kc, cg_code)| (cg_code == code).then_some(kc))
-        .unwrap_or(KeyCode::Raw(code))
-}
-
 pub(crate) fn modifier_flag(key: KeyCode) -> Option<cg::EventFlags> {
-    match canonicalize_key(key) {
+    match crate::input::canonicalize_key(key) {
         KeyCode::Shift | KeyCode::RightShift => Some(cg::EventFlags::SHIFT),
         KeyCode::Control | KeyCode::RightControl => Some(cg::EventFlags::CTRL),
         KeyCode::Alt | KeyCode::RightAlt => Some(cg::EventFlags::ALT),
@@ -116,13 +106,12 @@ pub(crate) fn modifier_flag(key: KeyCode) -> Option<cg::EventFlags> {
     }
 }
 
-pub(crate) fn map_key(key: KeyCode) -> cg::KeyCode {
-    match key {
-        KeyCode::Raw(code) => code,
+pub(crate) fn map_key(key: KeyCode) -> Option<cg::KeyCode> {
+    match crate::input::canonicalize_key(key) {
+        KeyCode::Raw(_) => None,
         other => KEY_MAP
             .iter()
-            .find_map(|&(kc, cg_code)| (kc == other).then_some(cg_code))
-            .unwrap_or(0),
+            .find_map(|&(kc, cg_code)| (kc == other).then_some(cg_code)),
     }
 }
 

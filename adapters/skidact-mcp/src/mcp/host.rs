@@ -9,6 +9,7 @@ use crate::mcp::wire::{
     McpRpcReq, McpRpcRes, ToolDefWire,
 };
 use crate::now_unix_s;
+use skidact_core::SecretBytes;
 use skidact_core::auth::{NodeId, decode_hex, encode_hex};
 use skidact_core::canonical::{action_digest, action_topic, canonicalize_json_str};
 use skidact_core::gate::{
@@ -91,21 +92,24 @@ impl McpHost {
             }
         };
         let res = match req {
-            ApprovalRpcReq::ListPending => ApprovalRpcRes::PendingList {
-                items: self
-                    .pending
-                    .list_pending(now_s)
-                    .into_iter()
-                    .map(to_inspect)
-                    .collect(),
+            ApprovalRpcReq::ListPending => match self.pending.list_pending(now_s) {
+                Ok(items) => ApprovalRpcRes::PendingList {
+                    items: items.into_iter().map(to_inspect).collect(),
+                },
+                Err(e) => ApprovalRpcRes::Err {
+                    message: e.to_string(),
+                },
             },
             ApprovalRpcReq::Inspect { approval_id } => {
                 match self.pending.get(&approval_id, now_s) {
-                    Some(p) => ApprovalRpcRes::Inspect {
+                    Ok(Some(p)) => ApprovalRpcRes::Inspect {
                         item: to_inspect(p),
                     },
-                    None => ApprovalRpcRes::Err {
+                    Ok(None) => ApprovalRpcRes::Err {
                         message: "ApprovalNotFound".into(),
+                    },
+                    Err(e) => ApprovalRpcRes::Err {
+                        message: e.to_string(),
                     },
                 }
             }
@@ -129,6 +133,7 @@ impl McpHost {
         let p = self
             .pending
             .get(approval_id, now_s)
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| "ApprovalNotFound".to_string())?;
         match decision {
             ApprovalDecision::Deny => self
@@ -137,7 +142,7 @@ impl McpHost {
                 .map_err(|e| e.to_string()),
             ApprovalDecision::Approve { ticket_hex } => {
                 let raw = decode_hex(&ticket_hex).map_err(|_| "bad ticket_hex".to_string())?;
-                let topic = approval_topic(&p);
+                let topic = approval_topic(&p)?;
                 let approved = self
                     .verifier
                     .dry_run_verify(&raw, &p.peer_id(), &topic, now_s)
@@ -178,7 +183,8 @@ impl McpHost {
         let approval_id = PendingApprovalStore::<McpApprovalMeta>::new_approval_id()
             .map_err(|e| e.to_string())?;
         let expires_at = now_s.saturating_add(MAX_APPROVAL_TTL_S);
-        let digest = action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id);
+        let digest = action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id)
+            .map_err(|e| format!("StrictJsonError: {e}"))?;
         let challenge = ApprovalChallenge {
             approval_id: approval_id.clone(),
             tool_name: name.clone(),
@@ -220,7 +226,7 @@ impl McpHost {
         let mut exec_guard = ExecutingGuard {
             pending: &self.pending,
             approval_id: approval_id.to_string(),
-            state: GuardState::Armed(lease.ticket_bytes().to_vec(), lease.approver_id()),
+            state: GuardState::Armed(lease.ticket_secret().clone(), lease.approver_id()),
         };
         let handler = self
             .registry
@@ -230,7 +236,7 @@ impl McpHost {
         if handler.def().schema_hash != *item.schema_hash() {
             return Err("SchemaMismatch: tool schema changed after approval".into());
         }
-        let expected_topic = approval_topic(&item);
+        let expected_topic = approval_topic(&item)?;
         self.verifier
             .dry_run_verify(exec_guard.ticket(), &item.peer_id(), &expected_topic, now_s)
             .map_err(|e| e.to_string())?;
@@ -250,7 +256,9 @@ impl McpHost {
         exec_guard.state = GuardState::Burned;
         let result = handler.execute(item.into_meta().args_value).await?;
         exec_guard.state = GuardState::Disarmed;
-        self.pending.remove_completed(approval_id);
+        self.pending
+            .remove_completed(approval_id)
+            .map_err(|e| e.to_string())?;
         Ok(McpRpcRes::Ok { result })
     }
 }
@@ -261,19 +269,20 @@ fn decode_strict_rpc<T: DeserializeOwned>(body: &[u8], label: &str) -> Result<T,
     serde_json::from_str(&canon).map_err(|e| format!("{label}: {e}"))
 }
 
-fn approval_topic(p: &PendingApproval<McpApprovalMeta>) -> String {
+fn approval_topic(p: &PendingApproval<McpApprovalMeta>) -> Result<String, String> {
     let d = action_digest(
         &p.peer_id(),
         p.action_name(),
         p.schema_hash(),
         &p.meta().canon_args,
         p.approval_id(),
-    );
-    action_topic(&d)
+    )
+    .map_err(|e| format!("StrictJsonError: {e}"))?;
+    Ok(action_topic(&d))
 }
 
 enum GuardState {
-    Armed(Vec<u8>, NodeId),
+    Armed(SecretBytes, NodeId),
     Burned,
     Disarmed,
 }
@@ -287,7 +296,7 @@ struct ExecutingGuard<'a> {
 impl ExecutingGuard<'_> {
     fn ticket(&self) -> &[u8] {
         match &self.state {
-            GuardState::Armed(t, _) => t,
+            GuardState::Armed(t, _) => t.expose_bytes(),
             _ => &[],
         }
     }
@@ -297,10 +306,13 @@ impl Drop for ExecutingGuard<'_> {
     fn drop(&mut self) {
         match std::mem::replace(&mut self.state, GuardState::Disarmed) {
             GuardState::Armed(ticket, approver_pk) => {
-                self.pending
+                let _ = self
+                    .pending
                     .revert_to_approved(&self.approval_id, ticket, approver_pk);
             }
-            GuardState::Burned => self.pending.remove_completed(&self.approval_id),
+            GuardState::Burned => {
+                let _ = self.pending.remove_completed(&self.approval_id);
+            }
             GuardState::Disarmed => {}
         }
     }

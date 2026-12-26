@@ -45,7 +45,7 @@ fn skinv2_and_skaddr2_ignore_unknown_optional_fields() {
         vec!["mcp".into()],
     )
     .unwrap();
-    let tk_b64 = BASE64URL_NOPAD.encode(&ticket);
+    let tk_b64 = BASE64URL_NOPAD.encode(ticket.expose_bytes());
 
     let addr_json = format!(
         r#"{{"v":2,"node_id":"{nid_hex}","relays":[],"addrs":["8.8.8.8:4433"],"future_opt":{{"a":[1,2]}}}}"#
@@ -61,7 +61,7 @@ fn skinv2_and_skaddr2_ignore_unknown_optional_fields() {
     let skinv = format!("skinv2_{}", BASE64URL_NOPAD.encode(inv_json.as_bytes()));
     let inv = Invite::decode(&skinv).unwrap();
     assert_eq!(inv.node_id(), kp.id());
-    assert_eq!(inv.ticket(), ticket.as_slice());
+    assert_eq!(inv.ticket(), ticket.expose_bytes());
 }
 
 #[tokio::test]
@@ -119,7 +119,10 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
         .await
         .unwrap();
     let (mut s0, mut r0) = conn_ok.open_bi().await.unwrap();
-    let payload_ok = encode_tlv_handshake(1, &[(0x0042, b"optional-meta"), (0x8001, &ticket)]);
+    let payload_ok = encode_tlv_handshake(
+        1,
+        &[(0x0042, b"optional-meta"), (0x8001, ticket.expose_bytes())],
+    );
     s0.write_all(&payload_ok).await.unwrap();
     s0.finish().unwrap();
     let mut ack = [0u8; 2];
@@ -133,7 +136,8 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
         .await
         .unwrap();
     let (mut s0, mut r0) = conn_crit.open_bi().await.unwrap();
-    let payload_crit = encode_tlv_handshake(1, &[(0x8042, b"crit"), (0x8001, &ticket)]);
+    let payload_crit =
+        encode_tlv_handshake(1, &[(0x8042, b"crit"), (0x8001, ticket.expose_bytes())]);
     s0.write_all(&payload_crit).await.unwrap();
     s0.finish().unwrap();
     r0.read_exact(&mut ack).await.unwrap();
@@ -145,7 +149,13 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
         .await
         .unwrap();
     let (mut s0, mut r0) = conn_dup.open_bi().await.unwrap();
-    let payload_dup = encode_tlv_handshake(1, &[(0x8001, &ticket), (0x8001, &ticket)]);
+    let payload_dup = encode_tlv_handshake(
+        1,
+        &[
+            (0x8001, ticket.expose_bytes()),
+            (0x8001, ticket.expose_bytes()),
+        ],
+    );
     s0.write_all(&payload_dup).await.unwrap();
     s0.finish().unwrap();
     r0.read_exact(&mut ack).await.unwrap();
@@ -158,7 +168,8 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
         .unwrap();
     let (mut s0, mut r0) = conn_big.open_bi().await.unwrap();
     let big_opt = vec![0xABu8; 10_000];
-    let payload_big = encode_tlv_handshake(1, &[(0x0042, &big_opt), (0x8001, &ticket)]);
+    let payload_big =
+        encode_tlv_handshake(1, &[(0x0042, &big_opt), (0x8001, ticket.expose_bytes())]);
     s0.write_all(&payload_big).await.unwrap();
     s0.finish().unwrap();
     r0.read_exact(&mut ack).await.unwrap();
@@ -167,7 +178,7 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
     // (e) Unsupported handshake version 2 -> ACK [1, 3]
     let conn_ver = ep.connect(raw_addr, b"skidact/net/3").await.unwrap();
     let (mut s0, mut r0) = conn_ver.open_bi().await.unwrap();
-    let payload_ver = encode_tlv_handshake(2, &[(0x8001, &ticket)]);
+    let payload_ver = encode_tlv_handshake(2, &[(0x8001, ticket.expose_bytes())]);
     s0.write_all(&payload_ver).await.unwrap();
     s0.finish().unwrap();
     r0.read_exact(&mut ack).await.unwrap();
@@ -260,7 +271,7 @@ async fn rpc_v1_error_split_cancel_reset_and_uni_dgram_roundtrip() {
     assert_eq!(still_ok.detail(), Some("boom"));
 
     // Uni & Datagram v1 roundtrip
-    let mut urx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
+    let mut urx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(4));
     let mut drx = hsess.open_datagram_receiver(4, Some(vec!["d.x".into()]));
     csess.send_uni("u.x", b"uni-v1".to_vec()).await.unwrap();
     csess.send_datagram("d.x", b"dgram-v1").unwrap();

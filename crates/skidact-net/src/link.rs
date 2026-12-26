@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use skidact_core::SharedBytes;
+use skidact_core::{SecretBytes, SharedBytes};
 use tokio::sync::{OnceCell, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -124,12 +124,10 @@ impl Drop for PeerLink {
 impl PeerLink {
     /// Connects to an `Invite` and waits until the initial session is established.
     pub async fn dial_invite(node: Arc<NetNode>, invite: &Invite) -> Result<Self, NetError> {
-        let addr = invite.peer_addr().clone();
-        let ticket = invite.ticket().to_vec();
+        let inv = invite.clone();
         Self::dial_inner(node, false, move || {
-            let a = addr.clone();
-            let t = ticket.clone();
-            async move { Ok((a, t)) }
+            let i = inv.clone();
+            async move { Ok(i) }
         })
         .await
     }
@@ -142,24 +140,24 @@ impl PeerLink {
     ) -> Result<Self, NetError>
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<Vec<u8>, NetError>> + Send + 'static,
+        Fut: Future<Output = Result<SecretBytes, NetError>> + Send + 'static,
     {
         Self::dial_inner(node, true, move || {
             let a = addr.clone();
             let fut = refresh();
-            async move { Ok((a, fut.await?)) }
+            async move { Ok(Invite::new(a, fut.await?)) }
         })
         .await
     }
 
-    /// Connects using a caller-supplied `(PeerAddr, ticket)` refresher on each dial/reconnect.
+    /// Connects using a caller-supplied [`Invite`] refresher on each dial/reconnect.
     pub async fn dial_with_addr_refresh<F, Fut>(
         node: Arc<NetNode>,
         refresh: F,
     ) -> Result<Self, NetError>
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(PeerAddr, Vec<u8>), NetError>> + Send + 'static,
+        Fut: Future<Output = Result<Invite, NetError>> + Send + 'static,
     {
         Self::dial_inner(node, true, refresh).await
     }
@@ -171,7 +169,7 @@ impl PeerLink {
     ) -> Result<Self, NetError>
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(PeerAddr, Vec<u8>), NetError>> + Send + 'static,
+        Fut: Future<Output = Result<Invite, NetError>> + Send + 'static,
     {
         let dial_timeout = node
             .cfg
@@ -259,6 +257,11 @@ impl PeerLink {
     #[must_use]
     pub fn transport_stats(&self) -> Option<TransportStats> {
         self.active_session().and_then(|s| s.transport_stats())
+    }
+
+    #[must_use]
+    pub fn uni_send_failures(&self) -> u64 {
+        self.active_session().map_or(0, |s| s.uni_send_failures())
     }
 
     #[must_use]

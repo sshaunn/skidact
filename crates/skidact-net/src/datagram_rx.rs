@@ -60,6 +60,10 @@ impl<T, E> FrameQueue<T, E> {
         self.dropped.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     pub(crate) fn dropped_count(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -179,7 +183,7 @@ impl DatagramFrame {
 
 pub(crate) type DatagramQueue = FrameQueue<DatagramFrame>;
 
-/// Bounded receiver for inbound unreliable QUIC datagrams.
+/// Bounded receiver for inbound unreliable QUIC datagrams (capacity clamped to `1..=4096`).
 pub struct DatagramReceiver {
     pub(crate) queue: Arc<DatagramQueue>,
 }
@@ -187,6 +191,7 @@ pub struct DatagramReceiver {
 impl fmt::Debug for DatagramReceiver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatagramReceiver")
+            .field("capacity", &self.capacity())
             .field("dropped_count", &self.dropped_count())
             .finish()
     }
@@ -201,6 +206,13 @@ impl DatagramReceiver {
         self.queue.try_recv()
     }
 
+    /// Returns the bounded queue capacity (clamped to `1..=4096`).
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.queue.capacity()
+    }
+
+    #[must_use]
     pub fn dropped_count(&self) -> u64 {
         self.queue.dropped_count()
     }

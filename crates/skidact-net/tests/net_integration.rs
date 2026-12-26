@@ -65,7 +65,7 @@ fn invite_ssrf_and_decode_guards() {
         "https://localhost./",
         "https://sub.localhost./",
     ] {
-        let enc = make_raw_invite_json(kp.id(), &[bad_relay], &ticket);
+        let enc = make_raw_invite_json(kp.id(), &[bad_relay], ticket.expose_bytes());
         assert!(
             Invite::decode(&enc).is_err_and(|e| e.kind() == NetErrorKind::InvalidRelayUrl),
             "decode must reject {bad_relay}"
@@ -97,7 +97,7 @@ async fn quic_one_way_handshake_rpc_and_peer_link() {
     let inv_str = host
         .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
         .unwrap();
-    let inv = Invite::decode(&inv_str).unwrap();
+    let inv = Invite::decode(inv_str.expose_str()).unwrap();
     assert_eq!(inv.node_id(), host_kp.id());
     assert!(inv.relay_urls().is_empty());
     assert!(!inv.direct_addrs().is_empty());
@@ -226,9 +226,9 @@ async fn net_config_invite_errors_and_short_ttl_expiry() {
     .await
     .unwrap();
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 3, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 3, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let host_c = Arc::clone(&host);
@@ -263,15 +263,15 @@ async fn max_peers_one_capacity_without_deadlock() {
     );
 
     let inv1 = Invite::decode(
-        &host
-            .mint_invite(&host_kp, c1_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, c1_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let inv2 = Invite::decode(
-        &host
-            .mint_invite(&host_kp, c2_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, c2_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
 
@@ -340,9 +340,9 @@ async fn expired_invite_hits_terminal_without_reconnect_storm() {
     );
 
     let valid_inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let expired_ticket = UnverifiedTicket::issue(
@@ -418,9 +418,9 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
         .unwrap(),
     );
     let valid_inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let bad_ticket = UnverifiedTicket::issue(
@@ -491,9 +491,10 @@ async fn net_error_display_relay_only_and_rejected_ticket() {
     .await
     .unwrap();
     let unreachable_inv = Invite::decode(
-        &closed_peer_node
+        closed_peer_node
             .mint_invite(&wrong_issuer, client_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     closed_peer_node.close().await;
@@ -571,7 +572,7 @@ fn invite_encode_decode_limits_and_ipv6_ssrf_edges() {
         "https://localhost/",
         "https://sub.localhost/",
     ] {
-        let enc = make_raw_invite_json(kp.id(), &[bad_relay], &ticket);
+        let enc = make_raw_invite_json(kp.id(), &[bad_relay], ticket.expose_bytes());
         assert!(
             Invite::decode(&enc).is_err_and(|e| e.kind() == NetErrorKind::InvalidRelayUrl),
             "expected InvalidRelayUrl for {bad_relay}"
@@ -609,9 +610,9 @@ async fn peer_link_reconnects_after_non_expired_drop_and_stops_on_expiry() {
         .unwrap(),
     );
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 3, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 3, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
 
@@ -702,9 +703,9 @@ async fn stalled_unauthenticated_peer_does_not_block_legitimate_peer() {
         .unwrap(),
     );
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, legit_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, legit_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
 
@@ -793,7 +794,7 @@ async fn setup_uni_pair(
     let inv_str = host
         .mint_invite(&host_kp, client_kp.id(), 60, pubs)
         .map_err(|e| e.to_string())?;
-    let inv = Invite::decode(&inv_str).map_err(|e| e.to_string())?;
+    let inv = Invite::decode(inv_str.expose_str()).map_err(|e| e.to_string())?;
     let (c_res, h_res) = tokio::join!(client.connect_invite(&inv), host.accept_peer());
     Ok((
         host,
@@ -885,15 +886,15 @@ async fn uni_stream_sktk_403_and_401_expiry() {
         .unwrap(),
     );
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 2, vec!["video.frame".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 2, vec!["video.frame".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let (c_res, h_res) = tokio::join!(client.connect_invite(&inv), host.accept_peer());
     let csess = c_res.unwrap();
     let hsess = h_res.unwrap();
-    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(8));
 
     // Unauthorized topic -> stream-only 403, session stays alive
     let _ = csess.send_uni("admin.exec", b"nope".to_vec()).await;
@@ -934,10 +935,8 @@ async fn uni_stream_host_to_client_allowed_topics() {
     .await
     .unwrap();
 
-    let mut rx = csess.open_uni_receiver_filtered(
-        UniBackpressure::DropOldest { capacity: 8 },
-        vec!["hud.overlay".into()],
-    );
+    let mut rx = csess
+        .open_uni_receiver_filtered(UniBackpressure::drop_oldest(8), vec!["hud.overlay".into()]);
 
     let _ = hsess.send_uni("secret.admin", b"blocked".to_vec()).await;
     hsess
@@ -972,7 +971,7 @@ async fn uni_stream_drop_oldest_and_drop_newest_429() {
     .unwrap();
 
     // 1. DropOldest { capacity: 2 }
-    let mut rx_oldest = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 2 });
+    let mut rx_oldest = hsess.open_uni_receiver(UniBackpressure::drop_oldest(2));
     for i in 1u8..=5 {
         csess.send_uni("video.frame", vec![i]).await.unwrap();
     }
@@ -988,7 +987,7 @@ async fn uni_stream_drop_oldest_and_drop_newest_429() {
     assert_eq!(got.len(), 2);
 
     // 2. DropNewest { capacity: 1 } sheds via 429 without stalling MAX_DATA
-    let mut rx_newest = hsess.open_uni_receiver(UniBackpressure::DropNewest { capacity: 1 });
+    let mut rx_newest = hsess.open_uni_receiver(UniBackpressure::drop_newest(1));
     for i in 1u8..=16 {
         let _ = csess.send_uni("video.frame", vec![i; 1024]).await;
         if rx_newest.dropped_count() >= 1 {
@@ -1054,9 +1053,9 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
         .unwrap(),
     );
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["video.frame".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 60, vec!["video.frame".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
 
@@ -1066,7 +1065,7 @@ async fn uni_stream_try_send_saturation_stats_and_peer_link() {
     );
     let link = link_res.unwrap();
     let hsess = h_res.unwrap();
-    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 32 });
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(32));
 
     // PeerLink::send_uni + try_send_uni saturation
     link.send_uni("video.frame", b"hello".to_vec())
@@ -1137,7 +1136,7 @@ async fn rpc_64b_non_starvation_under_uni_saturation() {
     .unwrap();
 
     hsess.serve(|_peer, _svc, body| async move { Ok(body) });
-    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 16 });
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(16));
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
 
     let csess = Arc::new(csess);
@@ -1190,7 +1189,7 @@ async fn drop_oldest_concurrent_topics_do_not_drop_each_other() {
     .await
     .unwrap();
 
-    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 64 });
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(64));
     let csess = Arc::new(csess);
     let s1 = Arc::clone(&csess);
     let s2 = Arc::clone(&csess);
@@ -1267,14 +1266,14 @@ async fn datagram_send_recv_filtered_and_peer_link() {
         .unwrap(),
     );
     let inv = Invite::decode(
-        &host
-            .mint_invite(
-                &host_kp,
-                client_kp.id(),
-                60,
-                vec!["dgram.ok".into(), "dgram.skip".into()],
-            )
-            .unwrap(),
+        host.mint_invite(
+            &host_kp,
+            client_kp.id(),
+            60,
+            vec!["dgram.ok".into(), "dgram.skip".into()],
+        )
+        .unwrap()
+        .expose_str(),
     )
     .unwrap();
 
@@ -1359,9 +1358,9 @@ async fn dynamic_peer_and_multi_issuer_plus_live_revocation() {
     )
     .unwrap();
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let inv2 = Invite::new(inv.peer_addr().clone(), tik);
@@ -1436,9 +1435,9 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
     );
 
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["u.stream".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 60, vec!["u.stream".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let addr = inv.peer_addr().clone();
@@ -1478,7 +1477,7 @@ async fn peer_link_dial_with_refresh_state_stats_and_uni_rebind() {
     assert!(link.state().is_connected());
     let _watch = link.watch_state();
     assert!(link.path_rtt().is_some());
-    let mut lrx = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+    let mut lrx = link.open_uni_receiver(UniBackpressure::drop_oldest(8));
     sess1
         .send_uni_with_priority("u.stream", b"one".to_vec(), 5)
         .await
@@ -1549,7 +1548,7 @@ async fn private_relay_config_window_overrides_and_network_change() {
     let raw = host
         .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
         .unwrap();
-    assert!(Invite::decode_with_options(&raw, true).is_ok());
+    assert!(Invite::decode_with_options(raw.expose_str(), true).is_ok());
     host.close().await;
 }
 
@@ -1586,9 +1585,9 @@ async fn dial_with_refresh_survives_expiry_and_stops_on_revocation_or_stale_refr
         .unwrap(),
     );
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let addr = inv.peer_addr().clone();
@@ -1736,9 +1735,9 @@ async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
         .unwrap(),
     );
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["v.seq".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 60, vec!["v.seq".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let h_acc = tokio::spawn({
@@ -1752,7 +1751,7 @@ async fn datagram_disabled_none_and_try_send_uni_monotonic_seq() {
     assert!(csess.max_datagram_size().is_none());
 
     // A4: rapid try_send_uni calls assign strictly monotonic seq before spawning.
-    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 16 });
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(16));
     for i in 0..8u8 {
         csess.try_send_uni("v.seq", vec![i]).unwrap();
     }
@@ -1825,14 +1824,14 @@ async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
     assert_eq!(decoded_addr.node_id(), host_kp.id());
 
     let inv = Invite::decode(
-        &host
-            .mint_invite(
-                &host_kp,
-                client_kp.id(),
-                60,
-                vec!["v.frame".into(), "a.audio".into()],
-            )
-            .unwrap(),
+        host.mint_invite(
+            &host_kp,
+            client_kp.id(),
+            60,
+            vec!["v.frame".into(), "a.audio".into()],
+        )
+        .unwrap()
+        .expose_str(),
     )
     .unwrap();
     let h_acc = tokio::spawn({
@@ -1841,8 +1840,8 @@ async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
     });
     let link = PeerLink::dial_with_addr_refresh(Arc::clone(&client), move || {
         let addr = decoded_addr.clone();
-        let t = inv.ticket().to_vec();
-        async move { Ok((addr, t)) }
+        let t = inv.ticket_secret().clone();
+        async move { Ok(Invite::new(addr, t)) }
     })
     .await
     .unwrap();
@@ -1854,14 +1853,10 @@ async fn bbr_stats_per_topic_demux_and_peer_addr_codec() {
     assert!(!hsess.can_pub("other.topic"));
 
     // Per-topic independent demuxing for uni-streams: burst on v.frame must NOT evict a.audio.
-    let mut rx_video = hsess.open_uni_receiver_filtered(
-        UniBackpressure::DropOldest { capacity: 1 },
-        vec!["v.frame".into()],
-    );
-    let mut rx_audio = hsess.open_uni_receiver_filtered(
-        UniBackpressure::DropNewest { capacity: 8 },
-        vec!["a.audio".into()],
-    );
+    let mut rx_video =
+        hsess.open_uni_receiver_filtered(UniBackpressure::drop_oldest(1), vec!["v.frame".into()]);
+    let mut rx_audio =
+        hsess.open_uni_receiver_filtered(UniBackpressure::drop_newest(8), vec!["a.audio".into()]);
 
     link.send_uni_with_priority("a.audio", b"aud-1".to_vec(), 10)
         .await
@@ -1956,9 +1951,9 @@ async fn replace_oldest_on_peer_limit_requires_auth_and_replaces_ghost() {
     );
 
     let inv = Invite::decode(
-        &host
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        host.mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let acc1 = tokio::spawn({
@@ -2099,7 +2094,7 @@ async fn v011_1_one_time_rejected_link_shutdown_closes_receivers_off_tokio_send_
     .await
     .unwrap();
     let hsess = acc.await.unwrap();
-    let mut l_uni = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
+    let mut l_uni = link.open_uni_receiver(UniBackpressure::drop_oldest(4));
     let mut l_dgram = link.open_datagram_receiver(4, None);
 
     // M6: Call try_send_uni_with_priority from a non-Tokio std::thread.
@@ -2236,7 +2231,7 @@ async fn wave1_peer_link_replaced_409_terminates_without_reconnect_loop() {
     let inv_a = host
         .mint_invite(&host_kp, client_kp.id(), 60, vec!["ping".into()])
         .unwrap();
-    let parsed_a = Invite::decode(&inv_a).unwrap();
+    let parsed_a = Invite::decode(inv_a.expose_str()).unwrap();
     let link_a = PeerLink::dial_invite(Arc::clone(&c_node_a), &parsed_a)
         .await
         .unwrap();
@@ -2245,7 +2240,7 @@ async fn wave1_peer_link_replaced_409_terminates_without_reconnect_loop() {
     let inv_b = host
         .mint_invite(&host_kp, client_kp.id(), 60, vec!["ping".into()])
         .unwrap();
-    let parsed_b = Invite::decode(&inv_b).unwrap();
+    let parsed_b = Invite::decode(inv_b.expose_str()).unwrap();
     let link_b = PeerLink::dial_invite(Arc::clone(&c_node_b), &parsed_b)
         .await
         .unwrap();
@@ -2314,7 +2309,7 @@ async fn wave1_sync_methods_work_from_non_tokio_os_thread() {
     let inv = host
         .mint_invite(&host_kp, client_kp.id(), 60, vec!["echo".into()])
         .unwrap();
-    let parsed = Invite::decode(&inv).unwrap();
+    let parsed = Invite::decode(inv.expose_str()).unwrap();
     let (link, host_sess) = tokio::join!(
         PeerLink::dial_invite(Arc::clone(&client), &parsed),
         host.accept_peer()
@@ -2324,7 +2319,7 @@ async fn wave1_sync_methods_work_from_non_tokio_os_thread() {
 
     let (link, mut uni_rx, mut dg_rx) = std::thread::spawn(move || {
         host_sess.serve(|_peer, _svc, body| async move { Ok(body) });
-        let u = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+        let u = link.open_uni_receiver(UniBackpressure::drop_oldest(8));
         let d = link.open_datagram_receiver(8, None);
         (link, u, d)
     })
@@ -2373,7 +2368,7 @@ async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
     let inv = host
         .mint_invite(&host_kp, client_kp.id(), 60, vec!["t".into()])
         .unwrap();
-    let parsed = Invite::decode(&inv).unwrap();
+    let parsed = Invite::decode(inv.expose_str()).unwrap();
     let (link, host_sess) = tokio::join!(
         PeerLink::dial_invite(Arc::clone(&client), &parsed),
         host.accept_peer()
@@ -2381,12 +2376,12 @@ async fn wave1_immediate_drop_of_link_receivers_and_clean_shutdown() {
     let link = link.unwrap();
     let host_sess = host_sess.unwrap();
 
-    let u = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
+    let u = link.open_uni_receiver(UniBackpressure::drop_oldest(4));
     let d = link.open_datagram_receiver(4, None);
     drop(u);
     drop(d);
 
-    let mut u2 = host_sess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
+    let mut u2 = host_sess.open_uni_receiver(UniBackpressure::drop_oldest(4));
     let mut d2 = host_sess.open_datagram_receiver(4, None);
     host_sess.shutdown().await;
     assert!(

@@ -137,7 +137,9 @@ fn pending_store_atomic_execute_and_display_sanitizer() {
     assert!(store.try_begin_execute("appr_1", &other, now).is_err());
     let lease = store.try_begin_execute("appr_1", &peer, now).unwrap();
     assert!(store.try_begin_execute("appr_1", &peer, now).is_err());
-    store.revert_to_approved("appr_1", lease.ticket_bytes().to_vec(), lease.approver_id());
+    store
+        .revert_to_approved("appr_1", lease.ticket_bytes().to_vec(), lease.approver_id())
+        .unwrap();
     assert!(store.try_begin_execute("appr_1", &peer, now).is_ok());
 
     let clean = sanitize_display("ok\x1b[31mred\x1b[0m\u{202E}evil");
@@ -312,20 +314,20 @@ for line in sys.stdin:
         .unwrap(),
     );
     let c_inv = Invite::decode(
-        &node
-            .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
-            .unwrap(),
+        node.mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+            .unwrap()
+            .expose_str(),
     )
     .unwrap();
     let a_inv = Invite::decode(
-        &node
-            .mint_invite(
-                &host_kp,
-                approver_kp.id(),
-                60,
-                vec!["skidact.approval".into()],
-            )
-            .unwrap(),
+        node.mint_invite(
+            &host_kp,
+            approver_kp.id(),
+            60,
+            vec!["skidact.approval".into()],
+        )
+        .unwrap()
+        .expose_str(),
     )
     .unwrap();
 
@@ -777,7 +779,7 @@ async fn mcp_host_error_and_auth_paths() {
 
 #[test]
 fn v011_1_approve_single_line_header_expiry_and_cli_help() {
-    use skidact_core::auth::{NodeKeypair, UnverifiedTicket, encode_hex};
+    use skidact_core::auth::{NodeKeypair, UnverifiedTicket, VerifyOptions, encode_hex};
     use skidact_core::canonical::{canonicalize_json_str, schema_hash};
     use skidact_mcp::cli::approve::{
         sanitize_display, sign_approval_decision, validate_and_render_inspect,
@@ -817,8 +819,14 @@ fn v011_1_approve_single_line_header_expiry_and_cli_help() {
     let uv = UnverifiedTicket::decode(&tik_bytes).unwrap();
     let rev = skidact_core::auth::RevocationSet::new();
     assert!(
-        uv.verify(&approver.id(), &peer.id(), now_s + 31, true, &rev, false)
-            .is_err()
+        uv.verify(
+            &approver.id(),
+            &peer.id(),
+            now_s + 31,
+            &rev,
+            VerifyOptions::new().require_one_time(true).burn(false),
+        )
+        .is_err()
     );
 
     let expired_item = ApprovalInspect {

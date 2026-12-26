@@ -48,8 +48,8 @@ fn fuzz_invite_decode_never_panics_and_guards_ssrf() {
         0,
         vec!["mcp".into()],
     )
-    .unwrap_or_default();
-    let ticket_b64 = BASE64URL_NOPAD.encode(&ticket);
+    .unwrap();
+    let ticket_b64 = BASE64URL_NOPAD.encode(ticket.expose_bytes());
 
     let ssrf_hosts = [
         "http://relay.example.com/",

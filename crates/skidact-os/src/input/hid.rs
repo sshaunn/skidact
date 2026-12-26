@@ -126,5 +126,17 @@ mod tests {
         }
         assert!(KeyCode::Raw(0xFE).to_hid_usage().is_none());
         assert_eq!(KeyCode::from_hid_usage(0x999), KeyCode::Raw(0x999));
+        assert_eq!(
+            crate::input::canonicalize_key(KeyCode::Raw(0x04)),
+            KeyCode::A
+        );
+        assert_eq!(
+            crate::input::canonicalize_key(KeyCode::Raw(0x2C)),
+            KeyCode::Space
+        );
+        assert_eq!(
+            crate::input::canonicalize_key(KeyCode::Raw(0x00)),
+            KeyCode::Raw(0x00)
+        );
     }
 }

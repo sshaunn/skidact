@@ -8,7 +8,7 @@ use iroh::{EndpointAddr, TransportAddr};
 use skidact_core::auth::{NodeId, RevocationSet};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
-use crate::error_codes::{CAPACITY_EXCEEDED, EXPIRED, REPLACED, REVOKED};
+use crate::error_codes::{CAPACITY_EXCEEDED, REPLACED, REVOKED, handshake_close_code};
 use crate::{NetConfig, NetError, NetErrorKind, PeerSession};
 
 pub(crate) fn is_poisoned_ip(ip: IpAddr) -> bool {
@@ -259,7 +259,8 @@ pub(crate) async fn accept_replacing_oldest(
     {
         Ok(v) => v,
         Err(e) => {
-            conn.close(EXPIRED.into(), b"unauthorized");
+            let (code, reason) = handshake_close_code(&e);
+            conn.close(code.into(), reason);
             let _ = ctx.accept_tx.try_send(Err(e));
             return;
         }

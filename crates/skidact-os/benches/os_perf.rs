@@ -556,13 +556,13 @@ app.run()
                     .map_err(|e| format!("open InputSession: {e}"))?;
             bench_loop(out, "macos_input_key_roundtrip", 20, 500, |_| {
                 session
-                    .key_down(KeyCode::Raw(0xFE))
+                    .key_down(KeyCode::F12)
                     .map_err(|e| format!("key_down: {e}"))?;
                 let _ = rx
                     .recv_timeout(Duration::from_secs(2))
                     .map_err(|e| format!("tap key_down timeout: {e}"))?;
                 session
-                    .key_up(KeyCode::Raw(0xFE))
+                    .key_up(KeyCode::F12)
                     .map_err(|e| format!("key_up: {e}"))?;
                 let _ = rx
                     .recv_timeout(Duration::from_secs(2))

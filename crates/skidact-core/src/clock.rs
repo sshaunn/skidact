@@ -81,9 +81,26 @@ impl FakeClock {
 
     pub fn advance_ms(&self, ms: u64) {
         self.mono_ms.fetch_add(ms, Ordering::SeqCst);
-        let total = self.rem_ms.load(Ordering::SeqCst).saturating_add(ms);
-        self.unix_s.fetch_add(total / 1000, Ordering::SeqCst);
-        self.rem_ms.store(total % 1000, Ordering::SeqCst);
+        let mut cur = self.rem_ms.load(Ordering::SeqCst);
+        loop {
+            let total = u128::from(cur) + u128::from(ms);
+            let carry = (total / 1000).min(u128::from(u64::MAX)) as u64;
+            let next_rem = (total % 1000) as u64;
+            match self.rem_ms.compare_exchange_weak(
+                cur,
+                next_rem,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => {
+                    if carry > 0 {
+                        self.unix_s.fetch_add(carry, Ordering::SeqCst);
+                    }
+                    break;
+                }
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     pub fn set_unix_s(&self, secs: u64) {

@@ -54,12 +54,36 @@ impl UniFrame {
     }
 }
 
-/// Bounded backpressure policy for `UniReceiver`.
+/// Bounded backpressure policy for [`UniReceiver`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UniBackpressure {
+    #[non_exhaustive]
     DropOldest { capacity: usize },
+    #[non_exhaustive]
     DropNewest { capacity: usize },
+}
+
+impl UniBackpressure {
+    /// Creates a drop-oldest policy with capacity clamped to `1..=4096` by [`UniReceiver`].
+    #[must_use]
+    pub fn drop_oldest(capacity: usize) -> Self {
+        Self::DropOldest { capacity }
+    }
+
+    /// Creates a drop-newest policy with capacity clamped to `1..=4096` by [`UniReceiver`].
+    #[must_use]
+    pub fn drop_newest(capacity: usize) -> Self {
+        Self::DropNewest { capacity }
+    }
+
+    /// Returns the configured queue capacity before clamping.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        match *self {
+            Self::DropOldest { capacity } | Self::DropNewest { capacity } => capacity,
+        }
+    }
 }
 
 const MAX_TRACKED_TOPICS: usize = 256;
@@ -161,7 +185,7 @@ impl UniQueue {
     }
 }
 
-/// Bounded receiver for inbound unidirectional stream frames.
+/// Bounded receiver for inbound unidirectional stream frames (capacity clamped to `1..=4096`).
 pub struct UniReceiver {
     pub(crate) queue: Arc<UniQueue>,
 }
@@ -169,6 +193,7 @@ pub struct UniReceiver {
 impl fmt::Debug for UniReceiver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UniReceiver")
+            .field("capacity", &self.capacity())
             .field("dropped_count", &self.dropped_count())
             .finish()
     }
@@ -183,6 +208,13 @@ impl UniReceiver {
         self.queue.inner.try_recv()
     }
 
+    /// Returns the bounded queue capacity (clamped to `1..=4096`).
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.queue.inner.capacity()
+    }
+
+    #[must_use]
     pub fn dropped_count(&self) -> u64 {
         self.queue.inner.dropped_count()
     }

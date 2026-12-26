@@ -56,14 +56,10 @@ pub(crate) fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
     Ok(())
 }
 
-fn canonicalize_key(key: KeyCode) -> KeyCode {
-    #[cfg(target_os = "macos")]
-    {
-        macos::canonicalize_key(key)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        key
+pub(crate) fn canonicalize_key(key: KeyCode) -> KeyCode {
+    match key {
+        KeyCode::Raw(usage) => KeyCode::from_hid_usage(usage),
+        other => other,
     }
 }
 

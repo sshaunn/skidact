@@ -179,6 +179,7 @@ pub struct RpcCallError {
     kind: RpcCallErrorKind,
     auth_kind: Option<AuthErrorKind>,
     detail: Option<String>,
+    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 }
 
 impl RpcCallError {
@@ -187,6 +188,20 @@ impl RpcCallError {
             kind,
             auth_kind: None,
             detail: Some(detail.into()),
+            source: None,
+        }
+    }
+
+    pub(crate) fn with_source(
+        kind: RpcCallErrorKind,
+        detail: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            kind,
+            auth_kind: None,
+            detail: Some(detail.into()),
+            source: Some(Box::new(source)),
         }
     }
 
@@ -195,6 +210,7 @@ impl RpcCallError {
             kind: RpcCallErrorKind::AuthRejected,
             auth_kind: Some(kind),
             detail: Some(format!("{kind:?}")),
+            source: None,
         }
     }
 
@@ -230,7 +246,13 @@ impl fmt::Display for RpcCallError {
     }
 }
 
-impl std::error::Error for RpcCallError {}
+impl std::error::Error for RpcCallError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|e| e as &(dyn std::error::Error + 'static))
+    }
+}
 
 /// Coarse category for [`UniSendError`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -250,17 +272,35 @@ pub enum UniSendErrorKind {
 pub struct UniSendError {
     kind: UniSendErrorKind,
     detail: Option<String>,
+    source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 }
 
 impl UniSendError {
     pub(crate) fn new(kind: UniSendErrorKind) -> Self {
-        Self { kind, detail: None }
+        Self {
+            kind,
+            detail: None,
+            source: None,
+        }
     }
 
     pub(crate) fn with_detail(kind: UniSendErrorKind, detail: impl Into<String>) -> Self {
         Self {
             kind,
             detail: Some(detail.into()),
+            source: None,
+        }
+    }
+
+    pub(crate) fn with_source(
+        kind: UniSendErrorKind,
+        detail: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            kind,
+            detail: Some(detail.into()),
+            source: Some(Box::new(source)),
         }
     }
 
@@ -281,4 +321,10 @@ impl fmt::Display for UniSendError {
     }
 }
 
-impl std::error::Error for UniSendError {}
+impl std::error::Error for UniSendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|e| e as &(dyn std::error::Error + 'static))
+    }
+}

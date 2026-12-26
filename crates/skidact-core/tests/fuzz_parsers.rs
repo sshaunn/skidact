@@ -1,6 +1,8 @@
 use std::time::Instant;
 
-use skidact_core::auth::{NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id};
+use skidact_core::auth::{
+    NodeKeypair, RevocationSet, UnverifiedTicket, VerifyOptions, random_ticket_id,
+};
 
 struct XorShift64(u64);
 
@@ -46,13 +48,13 @@ fn fuzz_unverified_ticket_decode_and_verify() {
         vec!["mcp".into()],
     );
     assert!(valid_raw.is_ok());
-    let valid_bytes = valid_raw.unwrap_or_default();
+    let valid_bytes = valid_raw.as_ref().map(|s| s.expose_bytes()).unwrap_or(&[]);
 
     let mut buf = Vec::with_capacity(512);
     for i in 0..12_000usize {
         buf.clear();
         if i % 4 == 0 && !valid_bytes.is_empty() {
-            buf.extend_from_slice(&valid_bytes);
+            buf.extend_from_slice(valid_bytes);
             let flips = 1 + rng.next_usize(4);
             for _ in 0..flips {
                 let idx = rng.next_usize(buf.len());
@@ -67,7 +69,13 @@ fn fuzz_unverified_ticket_decode_and_verify() {
         }
 
         if let Ok(unverified) = UnverifiedTicket::decode(&buf) {
-            let _ = unverified.verify(&issuer.id(), &peer.id(), 1_700_000_000, true, &rev, false);
+            let _ = unverified.verify(
+                &issuer.id(),
+                &peer.id(),
+                1_700_000_000,
+                &rev,
+                VerifyOptions::new().require_one_time(true),
+            );
         }
     }
 

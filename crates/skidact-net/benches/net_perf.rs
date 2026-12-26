@@ -102,7 +102,7 @@ async fn run_async() -> Result<(), String> {
         let mut drainers = Vec::new();
         while let Ok(sess) = host_accept.accept_peer().await {
             sess.serve(|_peer, _svc, body| async move { Ok(body) });
-            let mut rx = sess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 16 });
+            let mut rx = sess.open_uni_receiver(UniBackpressure::drop_oldest(16));
             drainers.push(tokio::spawn(
                 async move { while rx.recv().await.is_some() {} },
             ));
@@ -121,7 +121,7 @@ async fn run_async() -> Result<(), String> {
             vec!["bench.echo".to_string()],
         )
         .map_err(|e| format!("mint_invite: {e}"))?;
-    let inv = Invite::decode(&inv_str).map_err(|e| format!("decode invite: {e}"))?;
+    let inv = Invite::decode(inv_str.expose_str()).map_err(|e| format!("decode invite: {e}"))?;
 
     // 1. quic_handshake_with_ack
     for _ in 0..10 {

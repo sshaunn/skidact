@@ -18,6 +18,8 @@ pub enum AuthErrorKind {
     TtlExceeded,
     RevokedOrReplayed,
     RevocationFull,
+    LockPoisoned,
+    UnsupportedPlatform,
     PolicyDenied,
     InsecurePermissions,
     ClockAnomaly,
