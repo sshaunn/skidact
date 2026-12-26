@@ -63,7 +63,7 @@ pub(crate) fn convert_zpixmap(
 ) -> Result<Vec<u8>, OsError> {
     let bpp = usize::from(layout.bpp.max(8));
     let bytes_per_px = bpp / 8;
-    if !matches!(bytes_per_px, 2 | 3 | 4) {
+    if !matches!(bytes_per_px, 2..=4) {
         return Err(OsError::unsupported_platform());
     }
     let pad = usize::from(layout.scanline_pad.max(8));
