@@ -79,6 +79,20 @@ fn core_api_contract_send_sync_redaction_and_errors() {
         }
     }
     let store = PendingApprovalStore::<()>::new(1);
+    let item = PendingApproval::new(
+        "appr_contract".into(),
+        kp.id(),
+        "tool".into(),
+        [0u8; 32],
+        100,
+        (),
+    );
+    assert_eq!(item.approval_id(), "appr_contract");
+    assert_eq!(item.peer_id(), kp.id());
+    assert_eq!(item.action_name(), "tool");
+    assert_eq!(item.schema_hash(), &[0u8; 32]);
+    assert_eq!(item.expires_at_unix_s(), 100);
+    assert_eq!(item.status(), &ApprovalStatus::Pending);
     let ge = store.set_denied("missing", 1).unwrap_err();
     let _: &dyn std::error::Error = &ge;
     match ge.kind() {

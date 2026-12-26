@@ -9,15 +9,7 @@ use skidact_core::gate::{
 };
 
 fn mk_pending(id: &str, peer: NodeId, exp: u64) -> PendingApproval<()> {
-    PendingApproval {
-        approval_id: id.into(),
-        peer_id: peer,
-        action_name: "tool".into(),
-        schema_hash: [0u8; 32],
-        expires_at_unix_s: exp,
-        meta: (),
-        status: ApprovalStatus::Pending,
-    }
+    PendingApproval::new(id.into(), peer, "tool".into(), [0u8; 32], exp, ())
 }
 
 #[test]
@@ -172,7 +164,7 @@ fn gate_expiry_double_redeem_and_dry_run_vs_burn() {
 
     store.insert(mk_pending("a1", peer, 100), 50).unwrap();
     assert!(matches!(
-        store.get("a1", 100).unwrap().status,
+        store.get("a1", 100).unwrap().status(),
         ApprovalStatus::Expired
     ));
     assert_eq!(
@@ -313,8 +305,8 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
     // insert must evict denied_id, MUST NOT evict exec_id, and succeed for new_id!
     store.insert(mk_pending("new_id", peer, 250), 200).unwrap();
     assert_eq!(
-        store.get("exec_id", 200).unwrap().status,
-        ApprovalStatus::Executing
+        store.get("exec_id", 200).unwrap().status(),
+        &ApprovalStatus::Executing
     );
     assert!(store.get("denied_id", 200).is_none());
 
@@ -328,8 +320,7 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
     );
 
     // M3: non-Pending insert is rejected, and stale Executing is evicted after expires_at + MAX_APPROVAL_TTL_S.
-    let mut bad = mk_pending("bad", peer, 300);
-    bad.status = ApprovalStatus::Executing;
+    let bad = store.get("exec_id", 200).unwrap();
     assert_eq!(
         store.insert(bad, 200).unwrap_err().kind(),
         GateErrorKind::NotPending

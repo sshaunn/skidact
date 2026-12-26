@@ -43,13 +43,76 @@ impl fmt::Debug for ApprovalStatus {
 /// Protocol-agnostic pending approval item carrying caller-supplied opaque metadata `M`.
 #[derive(Debug, Clone)]
 pub struct PendingApproval<M = ()> {
-    pub approval_id: String,
-    pub peer_id: NodeId,
-    pub action_name: String,
-    pub schema_hash: [u8; 32],
-    pub expires_at_unix_s: u64,
-    pub meta: M,
-    pub status: ApprovalStatus,
+    approval_id: String,
+    peer_id: NodeId,
+    action_name: String,
+    schema_hash: [u8; 32],
+    expires_at_unix_s: u64,
+    meta: M,
+    status: ApprovalStatus,
+}
+
+impl<M> PendingApproval<M> {
+    /// Creates a new `Pending` approval item.
+    #[must_use]
+    pub fn new(
+        approval_id: String,
+        peer_id: NodeId,
+        action_name: String,
+        schema_hash: [u8; 32],
+        expires_at_unix_s: u64,
+        meta: M,
+    ) -> Self {
+        Self {
+            approval_id,
+            peer_id,
+            action_name,
+            schema_hash,
+            expires_at_unix_s,
+            meta,
+            status: ApprovalStatus::Pending,
+        }
+    }
+
+    #[must_use]
+    pub fn approval_id(&self) -> &str {
+        &self.approval_id
+    }
+
+    #[must_use]
+    pub fn peer_id(&self) -> NodeId {
+        self.peer_id
+    }
+
+    #[must_use]
+    pub fn action_name(&self) -> &str {
+        &self.action_name
+    }
+
+    #[must_use]
+    pub fn schema_hash(&self) -> &[u8; 32] {
+        &self.schema_hash
+    }
+
+    #[must_use]
+    pub fn expires_at_unix_s(&self) -> u64 {
+        self.expires_at_unix_s
+    }
+
+    #[must_use]
+    pub fn meta(&self) -> &M {
+        &self.meta
+    }
+
+    #[must_use]
+    pub fn into_meta(self) -> M {
+        self.meta
+    }
+
+    #[must_use]
+    pub fn status(&self) -> &ApprovalStatus {
+        &self.status
+    }
 }
 
 /// Opaque execution lease returned by `PendingApprovalStore::try_begin_execute`.
