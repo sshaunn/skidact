@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use crate::mcp::host::McpHost;
 use crate::mcp::wire::{McpRpcReq, McpRpcRes};
 use skidact_core::SharedBytes;
@@ -70,9 +73,21 @@ pub async fn dial_invite_link(
     Ok((node, link))
 }
 
+/// Calls a JSON RPC service over `PeerLink`, serializing `req` and deserializing `Res`.
+pub async fn call_json<Req: Serialize, Res: DeserializeOwned>(
+    link: &PeerLink,
+    service: &str,
+    req: &Req,
+) -> Result<Res, String> {
+    let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    let raw = link
+        .call(service, payload)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice(&raw).map_err(|e| e.to_string())
+}
+
 /// Calls `"mcp"` service directly over `PeerLink`.
 pub async fn call_mcp(link: &PeerLink, req: &McpRpcReq) -> Result<McpRpcRes, String> {
-    let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-    let raw = link.call("mcp", payload).await.map_err(|e| e.to_string())?;
-    serde_json::from_slice(&raw).map_err(|e| e.to_string())
+    call_json(link, "mcp", req).await
 }

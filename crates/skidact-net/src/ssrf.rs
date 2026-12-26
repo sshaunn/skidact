@@ -2,13 +2,16 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use iroh::RelayUrl;
 
-use crate::NetError;
+use crate::node_access::is_poisoned_ip;
+use crate::{NetError, NetErrorKind};
 
 pub(crate) fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
     if url.scheme() != "https" {
-        return Err(NetError::invalid_relay_url());
+        return Err(NetError::new(NetErrorKind::InvalidRelayUrl));
     }
-    let host = url.host_str().ok_or(NetError::invalid_relay_url())?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| NetError::new(NetErrorKind::InvalidRelayUrl))?;
     let unbracketed = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
@@ -19,37 +22,33 @@ pub(crate) fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
             IpAddr::V6(v6) => is_forbidden_v6(v6),
         };
         if forbidden {
-            return Err(NetError::invalid_relay_url());
+            return Err(NetError::new(NetErrorKind::InvalidRelayUrl));
         }
         return Ok(());
     }
     let lower = unbracketed.trim_end_matches('.').to_ascii_lowercase();
     if lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".localhost") {
-        return Err(NetError::invalid_relay_url());
+        return Err(NetError::new(NetErrorKind::InvalidRelayUrl));
     }
     Ok(())
 }
 
 fn is_forbidden_v4(v4: Ipv4Addr) -> bool {
     let [a, b, ..] = v4.octets();
-    v4.is_loopback()
+    is_poisoned_ip(IpAddr::V4(v4))
+        || v4.is_loopback()
         || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_unspecified()
-        || v4.is_multicast()
         || a == 0
         || a >= 240
-        || (a == 198 && (b == 18 || b == 19))
         || (a == 100 && (64..=127).contains(&b))
 }
 
 fn is_forbidden_v6(v6: Ipv6Addr) -> bool {
     let [s0, s1, s2, s3, s4, s5, ..] = v6.segments();
-    v6.is_loopback()
-        || v6.is_unspecified()
+    is_poisoned_ip(IpAddr::V6(v6))
+        || v6.is_loopback()
         || v6.is_unique_local()
         || v6.is_unicast_link_local()
-        || v6.is_multicast()
         || (s0 & 0xffc0) == 0xfec0
         || s0 == 0x2002
         || (s0 == 0x0100 && s1 == 0 && s2 == 0 && s3 == 0)

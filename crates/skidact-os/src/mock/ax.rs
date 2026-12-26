@@ -1,36 +1,34 @@
 use std::collections::HashMap;
+use std::sync::MutexGuard;
 
 use crate::ax::{
     AxAction, AxBounds, AxFilter, AxNode, AxRole, AxSnapshot, BackgroundAx, ElementHandle,
-    WindowId, WindowInfo,
+    WindowId, WindowInfo, handle_identity_matches,
 };
 use crate::error::OsError;
 use crate::mock::ax_walk::{WalkCtx, walk_mock};
-use crate::mock::{MockOs, RecordedAxAction};
+use crate::mock::{MockOs, MockOsState, RecordedAxAction};
 
 impl MockOs {
-    fn snapshot_impl(
-        &self,
+    fn lock(&self) -> Result<MutexGuard<'_, MockOsState>, OsError> {
+        self.state
+            .lock()
+            .map_err(|_| OsError::ActionFailed("mock lock poisoned".into()))
+    }
+
+    fn snapshot_node(
+        g: &mut MockOsState,
         window: WindowId,
+        node: &AxNode,
         bounds: AxBounds,
         filter: Option<&AxFilter>,
-    ) -> Result<AxSnapshot, OsError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| OsError::ActionFailed("mock lock poisoned".into()))?;
-        if !g.trusted {
-            return Err(OsError::NotTrusted);
-        }
+        merge: bool,
+    ) -> AxSnapshot {
         let bounds = bounds.clamp_with_config(g.config);
-        let tpl = g
-            .trees
-            .get(&window)
-            .cloned()
-            .ok_or(OsError::WindowNotFound)?;
+        let active_filter = filter.filter(|f| f.is_active());
         g.epoch = g.epoch.saturating_add(1);
         let epoch = g.epoch;
-        let max_visited = if filter.is_some() {
+        let max_visited = if active_filter.is_some() {
             bounds.max_nodes.saturating_mul(8).min(4096)
         } else {
             bounds.max_nodes
@@ -38,7 +36,7 @@ impl MockOs {
         let mut ctx = WalkCtx {
             window,
             bounds,
-            filter,
+            filter: active_filter,
             epoch,
             next_id: 0,
             visited: 0,
@@ -47,27 +45,49 @@ impl MockOs {
             handles: HashMap::new(),
             truncated: false,
         };
-        let root = walk_mock(&tpl, 1, &mut ctx).unwrap_or_else(|| AxNode {
+        let root = walk_mock(node, 1, &mut ctx).unwrap_or_else(|| AxNode {
             handle: ElementHandle::new(format!("e{epoch}:n0")),
             role: "AXWindow".to_string(),
             canonical_role: AxRole::Window,
             ..AxNode::default()
         });
-        let max_handles = g.config.max_handles;
-        g.handle_windows.retain(|(wid, _)| *wid != window);
-        while !g.handle_windows.is_empty()
-            && g.handle_windows.iter().map(|(_, t)| t.len()).sum::<usize>() + ctx.handles.len()
-                > max_handles
-        {
-            g.handle_windows.pop_front();
+        if merge {
+            g.handles.merge_window(
+                window,
+                ctx.handles,
+                g.config.max_handles,
+                g.config.max_handles_per_window,
+            );
+        } else {
+            g.handles
+                .insert_window(window, ctx.handles, g.config.max_handles);
         }
-        g.handle_windows.push_back((window, ctx.handles));
-        Ok(AxSnapshot {
+        AxSnapshot {
             window,
             epoch,
             truncated: ctx.truncated,
             root,
-        })
+        }
+    }
+
+    fn snapshot_impl(
+        &self,
+        window: WindowId,
+        bounds: AxBounds,
+        filter: Option<&AxFilter>,
+    ) -> Result<AxSnapshot, OsError> {
+        let mut g = self.lock()?;
+        if !g.trusted {
+            return Err(OsError::NotTrusted);
+        }
+        let node = g
+            .trees
+            .get(&window)
+            .cloned()
+            .ok_or(OsError::WindowNotFound)?;
+        Ok(Self::snapshot_node(
+            &mut g, window, &node, bounds, filter, false,
+        ))
     }
 }
 
@@ -77,10 +97,7 @@ impl BackgroundAx for MockOs {
     }
 
     fn list_windows(&self, pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
-        let g = self
-            .state
-            .lock()
-            .map_err(|_| OsError::ActionFailed("mock lock poisoned".into()))?;
+        let g = self.lock()?;
         if !g.trusted {
             return Err(OsError::NotTrusted);
         }
@@ -103,71 +120,19 @@ impl BackgroundAx for MockOs {
         handle: &ElementHandle,
         bounds: AxBounds,
     ) -> Result<AxSnapshot, OsError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| OsError::ActionFailed("mock lock poisoned".into()))?;
+        let mut g = self.lock()?;
         if !g.trusted {
             return Err(OsError::NotTrusted);
         }
-        let (window, tpl) = g
-            .handle_windows
-            .iter()
-            .rev()
-            .find_map(|(_, t)| t.get(handle.as_str()))
+        let (window, node) = g
+            .handles
+            .get(handle.as_str())
             .filter(|ent| ent.live_role == ent.expected_role)
-            .map(|ent| (ent.window, ent.tpl.clone()))
+            .map(|ent| (ent.window, ent.node.clone()))
             .ok_or(OsError::StaleHandle)?;
-        let bounds = bounds.clamp_with_config(g.config);
-        g.epoch = g.epoch.saturating_add(1);
-        let epoch = g.epoch;
-        let mut ctx = WalkCtx {
-            window,
-            bounds,
-            filter: None,
-            epoch,
-            next_id: 0,
-            visited: 0,
-            max_visited: bounds.max_nodes,
-            max_handles_per_window: g.config.max_handles_per_window,
-            handles: HashMap::new(),
-            truncated: false,
-        };
-        let root = walk_mock(&tpl, 1, &mut ctx).unwrap_or_default();
-        let mut merged =
-            if let Some(pos) = g.handle_windows.iter().position(|(wid, _)| *wid == window) {
-                g.handle_windows
-                    .remove(pos)
-                    .map_or_else(HashMap::new, |(_, h)| h)
-            } else {
-                HashMap::new()
-            };
-        merged.extend(ctx.handles);
-        let max_per_win = g.config.max_handles_per_window;
-        while merged.len() > max_per_win {
-            let Some(oldest_key) = merged
-                .iter()
-                .min_by_key(|(_, e)| (e.epoch, e.seq))
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            merged.remove(&oldest_key);
-        }
-        let max_handles = g.config.max_handles;
-        while !g.handle_windows.is_empty()
-            && g.handle_windows.iter().map(|(_, t)| t.len()).sum::<usize>() + merged.len()
-                > max_handles
-        {
-            g.handle_windows.pop_front();
-        }
-        g.handle_windows.push_back((window, merged));
-        Ok(AxSnapshot {
-            window,
-            epoch,
-            truncated: ctx.truncated,
-            root,
-        })
+        Ok(Self::snapshot_node(
+            &mut g, window, &node, bounds, None, true,
+        ))
     }
 
     fn snapshot_filtered(
@@ -176,36 +141,29 @@ impl BackgroundAx for MockOs {
         bounds: AxBounds,
         filter: &AxFilter,
     ) -> Result<AxSnapshot, OsError> {
-        let active = (!filter.roles.is_empty() || filter.interactive_only).then_some(filter);
-        self.snapshot_impl(window, bounds, active)
+        self.snapshot_impl(window, bounds, Some(filter))
     }
 
     fn perform(&self, handle: &ElementHandle, action: AxAction) -> Result<(), OsError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| OsError::ActionFailed("mock lock poisoned".into()))?;
+        let mut g = self.lock()?;
         if !g.trusted {
             return Err(OsError::NotTrusted);
         }
         if g.fail_perform {
             return Err(OsError::ActionFailed("injected perform fault".into()));
         }
-        let ent = g
-            .handle_windows
-            .iter()
-            .rev()
-            .find_map(|(_, t)| t.get(handle.as_str()))
-            .ok_or(OsError::StaleHandle)?;
-        if ent.live_role != ent.expected_role {
+        let ent = g.handles.get(handle.as_str()).ok_or(OsError::StaleHandle)?;
+        if ent.live_role != ent.expected_role
+            || !handle_identity_matches(
+                &ent.expected_raw_title,
+                &ent.live_title,
+                &ent.expected_identifier,
+                &ent.live_identifier,
+            )
+        {
             return Err(OsError::StaleHandle);
         }
-        if ent.live_title != ent.expected_raw_title {
-            match (&ent.expected_identifier, &ent.live_identifier) {
-                (Some(exp), Some(cur)) if !exp.is_empty() && exp == cur => {}
-                _ => return Err(OsError::StaleHandle),
-            }
-        }
+        action.validate()?;
         let recorded = match action {
             AxAction::Press => RecordedAxAction::Press {
                 handle: handle.as_str().to_string(),
@@ -214,31 +172,6 @@ impl BackgroundAx for MockOs {
                 handle: handle.as_str().to_string(),
                 value,
             },
-            AxAction::SetFloat(f) if !f.is_finite() => {
-                return Err(OsError::InvalidInput(
-                    "SetFloat requires a finite number".into(),
-                ));
-            }
-            AxAction::SetPosition { x, y } if !x.is_finite() || !y.is_finite() => {
-                return Err(OsError::InvalidInput(
-                    "SetPosition requires finite coordinates".into(),
-                ));
-            }
-            AxAction::SetSize { width, height }
-                if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 =>
-            {
-                return Err(OsError::InvalidInput(
-                    "SetSize requires finite non-negative dimensions".into(),
-                ));
-            }
-            AxAction::Custom(ref name)
-                if name.trim().is_empty()
-                    || name.trim().eq_ignore_ascii_case(concat!("ax", "raise")) =>
-            {
-                return Err(OsError::InvalidInput(
-                    "invalid or disallowed custom AX action".into(),
-                ));
-            }
             other => RecordedAxAction::Other {
                 handle: handle.as_str().to_string(),
                 action: format!("{other:?}"),
@@ -249,10 +182,7 @@ impl BackgroundAx for MockOs {
     }
 
     fn focused_app_pid(&self) -> Result<Option<i32>, OsError> {
-        let g = self
-            .state
-            .lock()
-            .map_err(|_| OsError::ActionFailed("mock lock poisoned".into()))?;
+        let g = self.lock()?;
         if !g.trusted {
             return Err(OsError::NotTrusted);
         }

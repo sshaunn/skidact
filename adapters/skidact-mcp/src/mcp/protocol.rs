@@ -6,9 +6,9 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::mcp::io::{LineRead, read_bounded_line};
-use crate::mcp::strict_json::{action_topic, canonicalize_json_str};
 use crate::mcp::wire::{McpRpcReq, McpRpcRes};
 use crate::{BoxFuture, RESERVED_EXECUTE_TOOL};
+use skidact_core::canonical::{action_topic, canonicalize_json_str};
 
 const MAX_CONCURRENT_CALLS: usize = 16;
 
@@ -40,19 +40,10 @@ impl McpServer {
     }
 
     async fn handle_line(&self, line: &str, out_tx: &mpsc::Sender<String>) {
-        let Ok(canon) = canonicalize_json_str(line) else {
-            let _ = send_err(out_tx, Value::Null, -32700, "parse error").await;
-            return;
+        let req = match parse_rpc_line(line) {
+            Ok(r) => r,
+            Err((id, code, msg)) => return send_err(out_tx, id, code, msg).await,
         };
-        let Ok(req) = serde_json::from_str::<JsonRpcReq>(&canon) else {
-            let _ = send_err(out_tx, Value::Null, -32600, "invalid request").await;
-            return;
-        };
-        if req.jsonrpc.as_deref() != Some("2.0") {
-            let id = req.id.unwrap_or(Value::Null);
-            let _ = send_err(out_tx, id, -32600, "invalid jsonrpc version").await;
-            return;
-        }
         let Some(id) = req.id else {
             return;
         };
@@ -74,15 +65,12 @@ impl McpServer {
             return;
         }
 
-        let initialized = self.initialized.lock().is_ok_and(|g| *g);
-        if !initialized {
-            let _ = send_err(out_tx, id, -32600, "server not initialized").await;
-            return;
+        if !self.initialized.lock().is_ok_and(|g| *g) {
+            return send_err(out_tx, id, -32600, "server not initialized").await;
         }
 
         let Ok(permit) = Arc::clone(&self.sem).try_acquire_owned() else {
-            let _ = send_err(out_tx, id, -32000, "too many concurrent requests").await;
-            return;
+            return send_err(out_tx, id, -32000, "too many concurrent requests").await;
         };
         let call_fn = Arc::clone(&self.call_fn);
         let tx = out_tx.clone();
@@ -138,28 +126,21 @@ async fn handle_tools_call(call_fn: &RpcCallFn, id: Value, params: Value) -> Val
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    if name == RESERVED_EXECUTE_TOOL {
+    let req = if name == RESERVED_EXECUTE_TOOL {
         let Some(aid) = args.get("approval_id").and_then(Value::as_str) else {
             return err_val(id, -32602, "missing approval_id");
         };
-        return match call_fn(McpRpcReq::ExecuteApproved {
+        McpRpcReq::ExecuteApproved {
             approval_id: aid.to_string(),
-        })
-        .await
-        {
-            Ok(McpRpcRes::Ok { result }) => tool_ok(id, result),
-            Ok(McpRpcRes::Err { message }) => tool_err(id, &message),
-            Ok(_) => tool_err(id, "unexpected redeem response"),
-            Err(e) => tool_err(id, &e),
-        };
-    }
+        }
+    } else {
+        McpRpcReq::Call {
+            name: name.to_string(),
+            arguments: args,
+        }
+    };
 
-    match call_fn(McpRpcReq::Call {
-        name: name.to_string(),
-        arguments: args,
-    })
-    .await
-    {
+    match call_fn(req).await {
         Ok(McpRpcRes::Ok { result }) => tool_ok(id, result),
         Ok(McpRpcRes::PendingApproval { challenge }) => {
             let topic = skidact_core::auth::decode_hex(&challenge.action_digest_hex)
@@ -179,7 +160,7 @@ async fn handle_tools_call(call_fn: &RpcCallFn, id: Value, params: Value) -> Val
             )
         }
         Ok(McpRpcRes::Err { message }) => tool_err(id, &message),
-        Ok(_) => tool_err(id, "unexpected call response"),
+        Ok(_) => tool_err(id, "unexpected tool call response"),
         Err(e) => tool_err(id, &e),
     }
 }
@@ -205,8 +186,22 @@ fn err_val(id: Value, code: i64, msg: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })
 }
 
-async fn send_err(tx: &mpsc::Sender<String>, id: Value, code: i64, msg: &str) -> bool {
-    tx.send(err_val(id, code, msg).to_string()).await.is_ok()
+fn parse_rpc_line(line: &str) -> Result<JsonRpcReq, (Value, i64, &'static str)> {
+    let canon = canonicalize_json_str(line).map_err(|_| (Value::Null, -32700, "parse error"))?;
+    let req: JsonRpcReq =
+        serde_json::from_str(&canon).map_err(|_| (Value::Null, -32600, "invalid request"))?;
+    if req.jsonrpc.as_deref() != Some("2.0") {
+        return Err((
+            req.id.unwrap_or(Value::Null),
+            -32600,
+            "invalid jsonrpc version",
+        ));
+    }
+    Ok(req)
+}
+
+async fn send_err(tx: &mpsc::Sender<String>, id: Value, code: i64, msg: &str) {
+    let _ = tx.send(err_val(id, code, msg).to_string()).await;
 }
 
 /// Serves bounded 256 KiB NDJSON MCP stdio traffic (`<= 4 MiB` oversized line drain cap).
@@ -238,7 +233,7 @@ where
         match read_bounded_line(&mut reader, &mut scratch).await {
             Ok(LineRead::Eof) => break,
             Ok(LineRead::TooLong) => {
-                let _ = send_err(&out_tx, Value::Null, -32600, "line exceeds 256 KiB limit").await;
+                send_err(&out_tx, Value::Null, -32600, "line exceeds 256 KiB limit").await;
             }
             Ok(LineRead::Line(line_bytes)) => {
                 let line = String::from_utf8_lossy(&line_bytes);

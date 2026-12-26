@@ -102,11 +102,7 @@ impl fmt::Debug for AuthError {
 
 impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (&self.detail, self.unsupported_version) {
-            (Some(d), _) => write!(f, "{:?}: {d}", self.kind),
-            (None, Some(v)) => write!(f, "{:?}({v})", self.kind),
-            (None, None) => write!(f, "{:?}", self.kind),
-        }
+        crate::error_fmt::fmt_kind_detail(f, &self.kind, self.detail.as_deref())
     }
 }
 

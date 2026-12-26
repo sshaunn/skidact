@@ -1,13 +1,17 @@
+use std::error::Error;
 use std::fs::{DirBuilder, File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::SecretString;
 use crate::auth::crc32c::crc32c;
-use crate::auth::{AuthError, AuthErrorKind, NodeKeypair, encode_hex, random_ticket_id};
+use crate::auth::{
+    AuthError, AuthErrorKind, NodeKeypair, encode_hex, put_slice, random_ticket_id, take_arr,
+    take_u8,
+};
 
 const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
 const KEY_MAGIC: &[u8; 4] = b"SKKY";
@@ -29,18 +33,11 @@ fn parent_dir(path: &Path) -> &Path {
     }
 }
 
-fn check_secure_meta(
-    meta: &Metadata,
-    expected_uid: Option<u32>,
-    expected_len: Option<u64>,
-) -> Result<(), AuthError> {
+fn check_secure_meta(meta: &Metadata, expected_uid: Option<u32>) -> Result<(), AuthError> {
     if !meta.is_file() || (meta.mode() & 0o7777) != 0o600 || meta.nlink() != 1 {
         return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
     }
     if expected_uid.is_some_and(|uid| meta.uid() != uid) {
-        return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
-    }
-    if expected_len.is_some_and(|len| meta.len() != len) {
         return Err(AuthError::new(AuthErrorKind::InsecurePermissions));
     }
     Ok(())
@@ -69,48 +66,27 @@ fn ensure_secure_dir(dir: &Path) -> Result<u32, AuthError> {
 fn encode_keypair_v1(keypair: &NodeKeypair) -> Zeroizing<[u8; KEY_V1_LEN]> {
     let seed = keypair.to_bytes();
     let mut buf = Zeroizing::new([0u8; KEY_V1_LEN]);
-    if let Some(s) = buf.get_mut(0..4) {
-        s.copy_from_slice(KEY_MAGIC);
-    }
-    if let Some(v) = buf.get_mut(4) {
-        *v = KEY_VERSION;
-    }
-    if let Some(a) = buf.get_mut(5) {
-        *a = KEY_ALG_ED25519;
-    }
-    if let Some(s) = buf.get_mut(6..38) {
-        s.copy_from_slice(seed.expose_bytes());
-    }
+    put_slice(&mut *buf, 0, KEY_MAGIC);
+    put_slice(&mut *buf, 4, &[KEY_VERSION, KEY_ALG_ED25519]);
+    put_slice(&mut *buf, 6, seed.expose_bytes());
     let csum = crc32c(buf.get(0..38).unwrap_or(&[]));
-    if let Some(s) = buf.get_mut(38..42) {
-        s.copy_from_slice(&csum.to_le_bytes());
-    }
+    put_slice(&mut *buf, 38, &csum.to_le_bytes());
     buf
 }
 
 fn decode_keypair_v1(buf: &[u8; KEY_V1_LEN]) -> Result<NodeKeypair, AuthError> {
-    if buf.get(0..4) != Some(KEY_MAGIC.as_slice()) {
+    if take_arr::<4>(buf, 0)? != *KEY_MAGIC {
         return Err(AuthError::new(AuthErrorKind::BadFormat));
     }
-    let ver = buf
-        .get(4)
-        .copied()
-        .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?;
+    let ver = take_u8(buf, 4)?;
     if ver != KEY_VERSION {
         return Err(AuthError::unsupported_version_err(ver));
     }
-    let alg = buf
-        .get(5)
-        .copied()
-        .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?;
+    let alg = take_u8(buf, 5)?;
     if alg != KEY_ALG_ED25519 {
         return Err(AuthError::unsupported_version_err(alg));
     }
-    let expected_crc = u32::from_le_bytes(
-        buf.get(38..42)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?,
-    );
+    let expected_crc = u32::from_le_bytes(take_arr(buf, 38)?);
     let actual_crc = crc32c(
         buf.get(0..38)
             .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?,
@@ -118,11 +94,7 @@ fn decode_keypair_v1(buf: &[u8; KEY_V1_LEN]) -> Result<NodeKeypair, AuthError> {
     if actual_crc != expected_crc {
         return Err(AuthError::new(AuthErrorKind::BadFormat));
     }
-    let mut seed = Zeroizing::new([0u8; 32]);
-    let raw_seed = buf
-        .get(6..38)
-        .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?;
-    seed.copy_from_slice(raw_seed);
+    let seed = Zeroizing::new(take_arr::<32>(buf, 6)?);
     Ok(NodeKeypair::from_bytes(&seed))
 }
 
@@ -131,28 +103,31 @@ enum SaveErr {
     Auth(AuthError),
 }
 
-fn save_keypair_exclusive(dir: &Path, keypair: &NodeKeypair) -> Result<(), SaveErr> {
-    ensure_secure_dir(dir).map_err(SaveErr::Auth)?;
-    let path = dir.join("node.key");
-    let tid = random_ticket_id().map_err(SaveErr::Auth)?;
-    let tmp = dir.join(format!(".sk-key-{}", encode_hex(tid.as_bytes())));
+fn create_synced_temp(dir: &Path, prefix: &str, bytes: &[u8]) -> Result<PathBuf, AuthError> {
+    ensure_secure_dir(dir)?;
+    let tid = random_ticket_id()?;
+    let tmp = dir.join(format!("{prefix}{}", encode_hex(tid.as_bytes())));
     let mut f = nofollow_opts()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| SaveErr::Auth(e.into()))?;
-    let encoded = encode_keypair_v1(keypair);
-    let write_res = (|| -> Result<(), AuthError> {
-        f.write_all(&*encoded)?;
-        f.sync_all()?;
-        Ok(())
+        .open(&tmp)?;
+    let write_res = (|| -> Result<(), std::io::Error> {
+        f.write_all(bytes)?;
+        f.sync_all()
     })();
     drop(f);
     if let Err(e) = write_res {
         let _ = std::fs::remove_file(&tmp);
-        return Err(SaveErr::Auth(e));
+        return Err(e.into());
     }
+    Ok(tmp)
+}
+
+fn save_keypair_exclusive(dir: &Path, keypair: &NodeKeypair) -> Result<(), SaveErr> {
+    let encoded = encode_keypair_v1(keypair);
+    let tmp = create_synced_temp(dir, ".sk-key-", &*encoded).map_err(SaveErr::Auth)?;
+    let path = dir.join("node.key");
     let link_res = std::fs::hard_link(&tmp, &path);
     let _ = std::fs::remove_file(&tmp);
     match link_res {
@@ -174,7 +149,7 @@ fn open_settled_keypair(path: &Path, dir_uid: u32) -> Result<Option<(File, Metad
             Err(e) => return Err(AuthError::io(e)),
         };
         let meta = f.metadata()?;
-        if check_secure_meta(&meta, Some(dir_uid), None).is_ok() {
+        if check_secure_meta(&meta, Some(dir_uid)).is_ok() {
             return Ok(Some((f, meta)));
         }
         let transient_link = meta.is_file()
@@ -182,7 +157,7 @@ fn open_settled_keypair(path: &Path, dir_uid: u32) -> Result<Option<(File, Metad
             && meta.uid() == dir_uid
             && (meta.nlink() == 2 || meta.nlink() == 0);
         if !transient_link || std::time::Instant::now() >= deadline {
-            check_secure_meta(&meta, Some(dir_uid), None)?;
+            check_secure_meta(&meta, Some(dir_uid))?;
         }
         std::thread::yield_now();
     }
@@ -207,15 +182,19 @@ fn load_keypair(dir: &Path) -> Result<Option<NodeKeypair>, AuthError> {
         let kp = NodeKeypair::from_bytes(&seed);
         if dir_mode == 0o700 {
             let upgraded = encode_keypair_v1(&kp);
-            match write_secret_file_raw(&path, &*upgraded) {
-                Ok(()) => {}
-                Err(WriteErr::Io(e))
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-                    ) => {}
-                Err(WriteErr::Auth(e)) => return Err(e),
-                Err(WriteErr::Io(e)) => return Err(e.into()),
+            if let Err(err) = write_secret_file(&path, &*upgraded) {
+                let ignorable = err
+                    .source()
+                    .and_then(|s| s.downcast_ref::<std::io::Error>())
+                    .is_some_and(|e| {
+                        matches!(
+                            e.kind(),
+                            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+                        )
+                    });
+                if !ignorable {
+                    return Err(err);
+                }
             }
         }
         return Ok(Some(kp));
@@ -238,43 +217,14 @@ pub fn load_or_create_keypair(dir: &Path) -> Result<NodeKeypair, AuthError> {
     }
 }
 
-enum WriteErr {
-    Io(std::io::Error),
-    Auth(AuthError),
-}
-
-fn write_secret_file_raw(path: &Path, bytes: &[u8]) -> Result<(), WriteErr> {
-    let parent = parent_dir(path);
-    ensure_secure_dir(parent).map_err(WriteErr::Auth)?;
-    let tid = random_ticket_id().map_err(WriteErr::Auth)?;
-    let tmp = parent.join(format!(".sk-tmp-{}", encode_hex(tid.as_bytes())));
-    let mut f = nofollow_opts()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(WriteErr::Io)?;
-    let res = (|| -> Result<(), std::io::Error> {
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)?;
-        let dir = nofollow_opts().read(true).open(parent_dir(path))?;
-        dir.sync_all()?;
-        Ok(())
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res.map_err(WriteErr::Io)
-}
-
 /// Atomically writes secret bytes (`0600` + `O_NOFOLLOW`) via a temp file + rename.
 pub fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
-    match write_secret_file_raw(path, bytes) {
-        Ok(()) => Ok(()),
-        Err(WriteErr::Io(e)) => Err(e.into()),
-        Err(WriteErr::Auth(e)) => Err(e),
+    let tmp = create_synced_temp(parent_dir(path), ".sk-tmp-", bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
     }
+    sync_parent_dir(path)
 }
 
 /// Reads a `0600` regular non-symlink secret file (`<= 64 KiB`) into a `SecretString`.
@@ -284,7 +234,7 @@ pub fn read_secret_file(path: &Path) -> Result<SecretString, AuthError> {
     let mut f = nofollow_opts().read(true).open(path)?;
     let meta = f.metadata()?;
     let expected_uid = ((dir_meta.mode() & 0o1000) == 0).then_some(dir_meta.uid());
-    check_secure_meta(&meta, expected_uid, None)?;
+    check_secure_meta(&meta, expected_uid)?;
     if meta.len() > MAX_SECRET_FILE_BYTES as u64 {
         return Err(AuthError::new(AuthErrorKind::BadFormat));
     }
@@ -319,7 +269,7 @@ pub(crate) fn open_wal_file(path: &Path) -> Result<File, AuthError> {
         .create(true)
         .mode(0o600)
         .open(path)?;
-    check_secure_meta(&f.metadata()?, Some(dir_uid), None)?;
+    check_secure_meta(&f.metadata()?, Some(dir_uid))?;
     Ok(f)
 }
 

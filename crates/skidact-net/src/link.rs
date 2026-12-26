@@ -9,10 +9,23 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::datagram_rx::DatagramQueue;
 use crate::link_dial::dial_loop;
+use crate::link_recv::RebindQueue;
+use crate::rpc::UNI_PRIORITY;
 use crate::uni_queue::UniQueue;
 use crate::{
-    Invite, NetError, NetNode, PeerAddr, PeerSession, RpcCallError, TransportStats, UniSendError,
+    Invite, NetError, NetErrorKind, NetNode, PeerAddr, PeerSession, RpcCallError, RpcCallErrorKind,
+    TransportStats, UniSendError, UniSendErrorKind,
 };
+
+fn close_weak_queues<Q: RebindQueue>(queues: &Mutex<Vec<Weak<Q>>>) {
+    if let Ok(mut g) = queues.lock() {
+        for w in g.drain(..) {
+            if let Some(q) = w.upgrade() {
+                q.close_queue();
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -63,7 +76,10 @@ impl LinkStateWatcher {
 
     /// Waits for the next state transition and returns the new state.
     pub async fn changed(&mut self) -> Result<LinkState, NetError> {
-        self.rx.changed().await.map_err(|_| NetError::closed())?;
+        self.rx
+            .changed()
+            .await
+            .map_err(|_| NetError::new(NetErrorKind::Closed))?;
         Ok(self.rx.borrow().clone())
     }
 }
@@ -191,17 +207,25 @@ impl PeerLink {
                 match &*wait_rx.borrow() {
                     LinkState::Connected => return Ok(()),
                     LinkState::Terminal(err) => return Err(err.clone_shallow()),
-                    LinkState::Stopped => return Err(NetError::transport("link stopped")),
+                    LinkState::Stopped => {
+                        return Err(NetError::with_detail(
+                            NetErrorKind::Transport,
+                            "link stopped",
+                        ));
+                    }
                     LinkState::Connecting => {}
                 }
                 if wait_rx.changed().await.is_err() {
-                    return Err(NetError::transport("link closed"));
+                    return Err(NetError::with_detail(
+                        NetErrorKind::Transport,
+                        "link closed",
+                    ));
                 }
             }
         };
         tokio::time::timeout(dial_timeout, wait_fut)
             .await
-            .map_err(|_| NetError::timeout())??;
+            .map_err(|_| NetError::new(NetErrorKind::Timeout))??;
         Ok(link)
     }
 
@@ -217,41 +241,40 @@ impl PeerLink {
         }
     }
 
+    fn active_session(&self) -> Option<Arc<PeerSession>> {
+        self.session_rx.borrow().clone()
+    }
+
+    fn require_uni_session(&self) -> Result<Arc<PeerSession>, UniSendError> {
+        self.active_session().ok_or_else(|| {
+            UniSendError::with_detail(UniSendErrorKind::NotSent, "link not connected")
+        })
+    }
+
     #[must_use]
     pub fn path_rtt(&self) -> Option<Duration> {
-        self.session_rx.borrow().as_ref().and_then(|s| s.path_rtt())
+        self.active_session().and_then(|s| s.path_rtt())
     }
 
     #[must_use]
     pub fn transport_stats(&self) -> Option<TransportStats> {
-        self.session_rx
-            .borrow()
-            .as_ref()
-            .and_then(|s| s.transport_stats())
+        self.active_session().and_then(|s| s.transport_stats())
     }
 
     #[must_use]
     pub fn max_datagram_size(&self) -> Option<usize> {
-        self.session_rx
-            .borrow()
-            .as_ref()
-            .and_then(|s| s.max_datagram_size())
+        self.active_session().and_then(|s| s.max_datagram_size())
     }
 
     #[must_use]
     pub fn max_datagram_payload_size(&self, topic: &str) -> Option<usize> {
-        self.session_rx
-            .borrow()
-            .as_ref()
+        self.active_session()
             .and_then(|s| s.max_datagram_payload_size(topic))
     }
 
     /// Sends one unreliable QUIC datagram over the active session.
     pub fn send_datagram(&self, topic: &str, payload: &[u8]) -> Result<(), UniSendError> {
-        let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::not_sent("link not connected"));
-        };
-        sess.send_datagram(topic, payload)
+        self.require_uni_session()?.send_datagram(topic, payload)
     }
 
     /// Sends one RPC over the active session; NEVER auto-retries after write starts.
@@ -260,9 +283,9 @@ impl PeerLink {
         service: &str,
         payload: impl Into<SharedBytes>,
     ) -> Result<SharedBytes, RpcCallError> {
-        let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(RpcCallError::not_sent("link not connected"));
-        };
+        let sess = self.active_session().ok_or_else(|| {
+            RpcCallError::with_detail(RpcCallErrorKind::NotSent, "link not connected")
+        })?;
         sess.call(service, payload).await
     }
 
@@ -272,10 +295,8 @@ impl PeerLink {
         topic: &str,
         payload: impl Into<SharedBytes>,
     ) -> Result<(), UniSendError> {
-        let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::not_sent("link not connected"));
-        };
-        sess.send_uni(topic, payload).await
+        self.send_uni_with_priority(topic, payload, UNI_PRIORITY)
+            .await
     }
 
     /// Sends one unidirectional frame with explicit priority over the active session.
@@ -285,10 +306,9 @@ impl PeerLink {
         payload: impl Into<SharedBytes>,
         priority: i32,
     ) -> Result<(), UniSendError> {
-        let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::not_sent("link not connected"));
-        };
-        sess.send_uni_with_priority(topic, payload, priority).await
+        self.require_uni_session()?
+            .send_uni_with_priority(topic, payload, priority)
+            .await
     }
 
     /// Non-blocking unidirectional frame send over the active session; never replays stale frames.
@@ -297,10 +317,7 @@ impl PeerLink {
         topic: &str,
         payload: impl Into<SharedBytes>,
     ) -> Result<(), UniSendError> {
-        let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::not_sent("link not connected"));
-        };
-        sess.try_send_uni(topic, payload)
+        self.try_send_uni_with_priority(topic, payload, UNI_PRIORITY)
     }
 
     /// Non-blocking unidirectional frame send with explicit priority over the active session.
@@ -310,27 +327,13 @@ impl PeerLink {
         payload: impl Into<SharedBytes>,
         priority: i32,
     ) -> Result<(), UniSendError> {
-        let Some(sess) = self.session_rx.borrow().clone() else {
-            return Err(UniSendError::not_sent("link not connected"));
-        };
-        sess.try_send_uni_with_priority(topic, payload, priority)
+        self.require_uni_session()?
+            .try_send_uni_with_priority(topic, payload, priority)
     }
 
     fn close_queues(&self) {
-        if let Ok(mut g) = self.uni_queues.lock() {
-            for w in g.drain(..) {
-                if let Some(q) = w.upgrade() {
-                    q.close();
-                }
-            }
-        }
-        if let Ok(mut g) = self.dgram_queues.lock() {
-            for w in g.drain(..) {
-                if let Some(q) = w.upgrade() {
-                    q.close();
-                }
-            }
-        }
+        close_weak_queues(&self.uni_queues);
+        close_weak_queues(&self.dgram_queues);
     }
 
     /// Deterministically shuts down the link, aborts, and drains all spawned tasks (concurrently idempotent).

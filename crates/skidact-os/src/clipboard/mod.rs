@@ -82,10 +82,29 @@ pub struct ClipboardSnapshot {
     pub complete: bool,
 }
 
-#[cfg(any(target_os = "macos", feature = "mock", feature = "test-util"))]
+#[cfg(any(target_os = "macos", feature = "mock"))]
 pub(crate) fn is_promise_uti(uti: &str) -> bool {
     let lower = uti.to_ascii_lowercase();
     lower.contains("promise") || lower.starts_with("com.apple.nsfilepromise")
+}
+
+#[cfg(any(target_os = "macos", feature = "mock"))]
+pub(crate) fn validate_clipboard_len(len: usize, label: &str) -> Result<(), OsError> {
+    if len > DEFAULT_MAX_CLIPBOARD_BYTES {
+        return Err(OsError::InvalidInput(format!(
+            "{label} size {len} exceeds max {DEFAULT_MAX_CLIPBOARD_BYTES}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", feature = "mock"))]
+pub(crate) fn validate_entries_size(entries: &[ClipboardEntry]) -> Result<(), OsError> {
+    let total = entries
+        .iter()
+        .try_fold(0usize, |acc, e| acc.checked_add(e.data.len()))
+        .ok_or_else(|| OsError::InvalidInput("clipboard entries size overflow".into()))?;
+    validate_clipboard_len(total, "clipboard entries")
 }
 
 /// Cross-platform clipboard interface with CAS snapshot/restore support.

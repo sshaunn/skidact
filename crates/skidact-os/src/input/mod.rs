@@ -49,7 +49,7 @@ pub trait ForegroundInputBackend: Send + Sync {
     fn cursor_position(&self) -> Result<(f64, f64), OsError>;
 }
 
-fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
+pub(crate) fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
     if !x.is_finite() || !y.is_finite() {
         return Err(OsError::InvalidInput("non-finite coordinates".into()));
     }

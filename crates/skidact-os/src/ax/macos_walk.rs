@@ -1,10 +1,11 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
 
+use crate::ax::handle_store::HandleStore;
 use crate::ax::macos_win::{
     read_bounds, read_label, read_role, read_role_and_subrole, read_str_attr, resolve_ax_window,
 };
@@ -17,86 +18,18 @@ use crate::error::OsError;
 const WALK_DEADLINE: Duration = Duration::from_secs(2);
 
 pub(crate) struct HandleEntry {
-    pub(crate) window: WindowId,
-    pub(crate) epoch: u64,
-    pub(crate) seq: usize,
     pub(crate) elem: arc::R<ax::UiElement>,
+    pub(crate) window: WindowId,
     pub(crate) expected_role: String,
     pub(crate) expected_raw_title: Option<String>,
     pub(crate) expected_identifier: Option<String>,
-}
-
-pub(crate) struct WindowHandles {
-    pub(crate) window: WindowId,
-    pub(crate) handles: HashMap<String, HandleEntry>,
 }
 
 pub(crate) struct WorkerState {
     pub(crate) epoch: u64,
     pub(crate) config: AxConfig,
     pub(crate) cancel: Arc<AtomicBool>,
-    pub(crate) windows: VecDeque<WindowHandles>,
-}
-
-impl WorkerState {
-    pub(crate) fn total_handles(&self) -> usize {
-        self.windows.iter().map(|w| w.handles.len()).sum()
-    }
-
-    pub(crate) fn insert_window(
-        &mut self,
-        window: WindowId,
-        handles: HashMap<String, HandleEntry>,
-    ) {
-        self.windows.retain(|w| w.window != window);
-        while !self.windows.is_empty()
-            && self.total_handles() + handles.len() > self.config.max_handles
-        {
-            self.windows.pop_front();
-        }
-        self.windows.push_back(WindowHandles { window, handles });
-    }
-
-    pub(crate) fn merge_window(
-        &mut self,
-        window: WindowId,
-        new_handles: HashMap<String, HandleEntry>,
-    ) {
-        let mut merged = if let Some(pos) = self.windows.iter().position(|w| w.window == window) {
-            self.windows
-                .remove(pos)
-                .map_or_else(HashMap::new, |w| w.handles)
-        } else {
-            HashMap::new()
-        };
-        merged.extend(new_handles);
-        while merged.len() > self.config.max_handles_per_window {
-            let Some(oldest_key) = merged
-                .iter()
-                .min_by_key(|(_, e)| (e.epoch, e.seq))
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            merged.remove(&oldest_key);
-        }
-        while !self.windows.is_empty()
-            && self.total_handles() + merged.len() > self.config.max_handles
-        {
-            self.windows.pop_front();
-        }
-        self.windows.push_back(WindowHandles {
-            window,
-            handles: merged,
-        });
-    }
-
-    pub(crate) fn get_handle(&self, handle: &str) -> Option<&HandleEntry> {
-        self.windows
-            .iter()
-            .rev()
-            .find_map(|w| w.handles.get(handle))
-    }
+    pub(crate) handles: HandleStore<HandleEntry>,
 }
 
 struct WalkCtx<'a> {
@@ -110,7 +43,7 @@ struct WalkCtx<'a> {
     visited: usize,
     max_visited: usize,
     max_handles_per_window: usize,
-    table: HashMap<String, HandleEntry>,
+    table: HashMap<String, (u64, usize, HandleEntry)>,
     truncated: bool,
 }
 
@@ -176,9 +109,6 @@ pub(crate) fn handle_snapshot(
     bounds: AxBounds,
     filter: Option<&AxFilter>,
 ) -> Result<AxSnapshot, OsError> {
-    if !ax::is_process_trusted() {
-        return Err(OsError::NotTrusted);
-    }
     let win_elem = resolve_ax_window(window)?;
     snapshot_from_elem(state, window, &win_elem, bounds, filter, false)
 }
@@ -188,11 +118,8 @@ pub(crate) fn handle_snapshot_subtree(
     handle: &str,
     bounds: AxBounds,
 ) -> Result<AxSnapshot, OsError> {
-    if !ax::is_process_trusted() {
-        return Err(OsError::NotTrusted);
-    }
     let (window, elem) = {
-        let ent = state.get_handle(handle).ok_or(OsError::StaleHandle)?;
+        let ent = state.handles.get(handle).ok_or(OsError::StaleHandle)?;
         let el = ent.elem.retained();
         let _ = el.set_messaging_timeout_secs(0.5);
         if read_role(&el) != ent.expected_role {
@@ -212,7 +139,7 @@ fn snapshot_from_elem(
     merge_handles: bool,
 ) -> Result<AxSnapshot, OsError> {
     let bounds = bounds.clamp_with_config(state.config);
-    let active_filter = filter.filter(|f| !f.roles.is_empty() || f.interactive_only);
+    let active_filter = filter.filter(|f| f.is_active());
     state.epoch = state.epoch.saturating_add(1);
     let epoch = state.epoch;
     let max_visited = if active_filter.is_some() {
@@ -242,9 +169,16 @@ fn snapshot_from_elem(
         ..AxNode::default()
     });
     if merge_handles {
-        state.merge_window(window, ctx.table);
+        state.handles.merge_window(
+            window,
+            ctx.table,
+            state.config.max_handles,
+            state.config.max_handles_per_window,
+        );
     } else {
-        state.insert_window(window, ctx.table);
+        state
+            .handles
+            .insert_window(window, ctx.table, state.config.max_handles);
     }
     Ok(AxSnapshot {
         window,
@@ -252,12 +186,6 @@ fn snapshot_from_elem(
         truncated: ctx.truncated,
         root,
     })
-}
-
-fn matches_filter(role: &str, actions: &[String], filter: &AxFilter) -> bool {
-    let role_ok = filter.roles.is_empty() || filter.roles.iter().any(|r| r == role);
-    let interactive_ok = !filter.interactive_only || !actions.is_empty();
-    role_ok && interactive_ok
 }
 
 fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<AxNode> {
@@ -272,9 +200,7 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         .actions()
         .map(|arr| arr.iter().map(|a| a.to_string()).collect())
         .unwrap_or_default();
-    let is_match = ctx
-        .filter
-        .is_none_or(|f| matches_filter(&role, &actions, f));
+    let is_match = ctx.filter.is_none_or(|f| f.matches(&role, &actions));
 
     let raw_title = read_label(elem);
     let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
@@ -288,15 +214,17 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
             let h = format!("e{}:n{id}", ctx.epoch);
             ctx.table.insert(
                 h.clone(),
-                HandleEntry {
-                    window: ctx.window,
-                    epoch: ctx.epoch,
-                    seq: id,
-                    elem: elem.retained(),
-                    expected_role: role.clone(),
-                    expected_raw_title: raw_title.clone(),
-                    expected_identifier: raw_identifier.clone(),
-                },
+                (
+                    ctx.epoch,
+                    id,
+                    HandleEntry {
+                        elem: elem.retained(),
+                        window: ctx.window,
+                        expected_role: role.clone(),
+                        expected_raw_title: raw_title.clone(),
+                        expected_identifier: raw_identifier.clone(),
+                    },
+                ),
             );
             h
         } else {
@@ -346,20 +274,17 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         });
     }
 
-    let title = raw_title
-        .as_deref()
-        .map(|s| sanitize_text(&role, s, ctx.bounds.max_text_bytes));
+    let san = |s: &str| sanitize_text(&role, s, ctx.bounds.max_text_bytes);
+    let title = raw_title.as_deref().map(san);
     let (value, typed_value) = read_value_and_typed(elem, &role, ctx.bounds.max_text_bytes);
-    let identifier = raw_identifier
-        .as_deref()
-        .map(|s| sanitize_text(&role, s, ctx.bounds.max_text_bytes));
+    let identifier = raw_identifier.as_deref().map(san);
     let enabled = read_bool_attr(elem, ax::attr::enabled());
     let selected = read_bool_attr(elem, ax::attr::selected());
     let placeholder = read_str_attr(elem, ax::attr::placeholder_value())
-        .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
-    let help = read_str_attr(elem, ax::attr::help())
-        .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
-    let url = read_url_attr(elem).map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes));
+        .as_deref()
+        .map(san);
+    let help = read_str_attr(elem, ax::attr::help()).as_deref().map(san);
+    let url = read_url_attr(elem).as_deref().map(san);
     let focused = read_bool_attr(elem, ax::attr::focused());
     let bounds = read_bounds(elem);
 

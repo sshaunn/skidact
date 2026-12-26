@@ -1,6 +1,8 @@
 use core::fmt;
 
-use crate::auth::{AuthError, AuthErrorKind, NodeId, NodeKeypair, RevocationSet, TicketId};
+use crate::auth::{
+    AuthError, AuthErrorKind, NodeId, NodeKeypair, RevocationSet, TicketId, take_arr, take_u8,
+};
 
 pub const TICKET_MAGIC: [u8; 4] = *b"SKTK";
 pub const TICKET_VERSION: u8 = 2;
@@ -157,24 +159,16 @@ impl UnverifiedTicket {
             body.get(0..4) == Some(&TICKET_MAGIC[..]),
             AuthErrorKind::BadFormat
         );
-        let ver = *body
-            .get(4)
-            .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?;
+        let ver = take_u8(body, 4)?;
         if ver != TICKET_VERSION {
             return Err(AuthError::unsupported_version_err(ver));
         }
-        let flags = *body
-            .get(5)
-            .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?;
+        let flags = take_u8(body, 5)?;
         req!(
             (flags & !FLAG_ONE_TIME) == 0 && body.get(6..8) == Some(&[0, 0][..]),
             AuthErrorKind::BadFormat
         );
-        let pub_n = usize::from(
-            *body
-                .get(104)
-                .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?,
-        );
+        let pub_n = usize::from(take_u8(body, 104)?);
         req!(pub_n <= MAX_PATTERNS, AuthErrorKind::TooManyPatterns);
         let mut off = 105usize;
         let allow_pub = parse_topics(body, &mut off, pub_n)?;
@@ -250,20 +244,10 @@ impl UnverifiedTicket {
     }
 }
 
-fn take_arr<const N: usize>(buf: &[u8], off: usize) -> Result<[u8; N], AuthError> {
-    buf.get(off..off + N)
-        .and_then(|s| s.try_into().ok())
-        .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))
-}
-
 fn parse_topics(body: &[u8], off: &mut usize, count: usize) -> Result<Vec<String>, AuthError> {
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        let len = usize::from(
-            *body
-                .get(*off)
-                .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))?,
-        );
+        let len = usize::from(take_u8(body, *off)?);
         *off += 1;
         let raw = body
             .get(*off..*off + len)

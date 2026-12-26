@@ -9,9 +9,9 @@ use skidact_core::auth::{NodeId, RevocationSet};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::error_codes::{CAPACITY_EXCEEDED, EXPIRED, REPLACED, REVOKED};
-use crate::{NetConfig, NetError, PeerSession};
+use crate::{NetConfig, NetError, NetErrorKind, PeerSession};
 
-fn is_poisoned_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_poisoned_ip(ip: IpAddr) -> bool {
     if ip.is_unspecified() || ip.is_multicast() {
         return true;
     }
@@ -56,7 +56,7 @@ impl AccessPolicy {
         Self {
             inner: Arc::new(Mutex::new(AccessState {
                 allow_peers: cfg.allow_peers().to_vec(),
-                issuers: cfg.effective_issuers(),
+                issuers: cfg.ticket_issuers(),
                 active_conns: HashMap::new(),
             })),
             next_conn_id: Arc::new(AtomicU64::new(1)),
@@ -170,12 +170,9 @@ pub(crate) struct PeerSlotGuard {
 }
 
 impl PeerSlotGuard {
-    pub(crate) fn try_attach_conn_if_allowed(
-        &mut self,
-        access: &AccessPolicy,
-        conn: Connection,
-    ) -> bool {
-        let Some(id) = access.register_conn_if_allowed(self.peer_id, conn) else {
+    pub(crate) fn attach_or_reject(&mut self, access: &AccessPolicy, conn: &Connection) -> bool {
+        let Some(id) = access.register_conn_if_allowed(self.peer_id, conn.clone()) else {
+            conn.close(REVOKED.into(), b"revoked");
             return false;
         };
         self.access = Some(access.clone());
@@ -213,13 +210,13 @@ pub(crate) fn acquire_peer_guards(
     // Acquire semaphore permit first so any failure cannot leak or deadlock peer_counts.
     let permit = Arc::clone(peer_sem)
         .try_acquire_owned()
-        .map_err(|_| NetError::capacity_exceeded())?;
+        .map_err(|_| NetError::new(NetErrorKind::CapacityExceeded))?;
     let mut g = peer_counts
         .lock()
-        .map_err(|_| NetError::capacity_exceeded())?;
+        .map_err(|_| NetError::new(NetErrorKind::CapacityExceeded))?;
     let cur = g.get(&peer_id).copied().unwrap_or(0);
-    if cur >= max_per_peer.max(1) {
-        return Err(NetError::capacity_exceeded());
+    if cur >= max_per_peer {
+        return Err(NetError::new(NetErrorKind::CapacityExceeded));
     }
     g.insert(peer_id, cur + 1);
     drop(g);
@@ -269,7 +266,9 @@ pub(crate) async fn accept_replacing_oldest(
     };
     if !ctx.access.is_peer_allowed(&peer_id) {
         conn.close(REVOKED.into(), b"revoked");
-        let _ = ctx.accept_tx.try_send(Err(NetError::unauthorized_peer()));
+        let _ = ctx
+            .accept_tx
+            .try_send(Err(NetError::new(NetErrorKind::UnauthorizedPeer)));
         return;
     }
     let evicted = ctx.access.evict_oldest_conn(&peer_id);
@@ -286,9 +285,10 @@ pub(crate) async fn accept_replacing_oldest(
             ctx.cfg.max_per_peer(),
             peer_id,
         ) {
-            if !slot.try_attach_conn_if_allowed(&ctx.access, conn.clone()) {
-                conn.close(REVOKED.into(), b"revoked");
-                let _ = ctx.accept_tx.try_send(Err(NetError::unauthorized_peer()));
+            if !slot.attach_or_reject(&ctx.access, &conn) {
+                let _ = ctx
+                    .accept_tx
+                    .try_send(Err(NetError::new(NetErrorKind::UnauthorizedPeer)));
                 return;
             }
             let sess = PeerSession::start_host_verified(
@@ -303,14 +303,14 @@ pub(crate) async fn accept_replacing_oldest(
             let _ = ctx.accept_tx.send(Ok(sess)).await;
             return;
         }
-        if !evicted || tokio::time::Instant::now() >= deadline {
+        if !evicted
+            || tokio::time::Instant::now() >= deadline
+            || tokio::time::timeout_at(deadline, notified).await.is_err()
+        {
             conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            let _ = ctx.accept_tx.try_send(Err(NetError::capacity_exceeded()));
-            return;
-        }
-        if tokio::time::timeout_at(deadline, notified).await.is_err() {
-            conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            let _ = ctx.accept_tx.try_send(Err(NetError::capacity_exceeded()));
+            let _ = ctx
+                .accept_tx
+                .try_send(Err(NetError::new(NetErrorKind::CapacityExceeded)));
             return;
         }
     }

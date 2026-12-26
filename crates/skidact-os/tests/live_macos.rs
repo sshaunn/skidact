@@ -258,9 +258,20 @@ app.run()
             .find(|w| w.id.os_window_id() == win_num)
             .expect("PassiveWindow in list_windows");
 
-        let snap = ax
-            .snapshot(target_win.id, AxBounds::default())
-            .expect("snapshot PassiveWindow");
+        let snap = {
+            let (_pause_tx, pause_rx) = mpsc::channel::<()>();
+            let mut attempt = 0;
+            loop {
+                match ax.snapshot(target_win.id, AxBounds::default()) {
+                    Ok(snap) => break snap,
+                    Err(OsError::WindowNotFound) if attempt < 20 => {
+                        attempt += 1;
+                        let _ = pause_rx.recv_timeout(Duration::from_millis(50));
+                    }
+                    Err(err) => panic!("snapshot PassiveWindow: {err:?}"),
+                }
+            }
+        };
 
         let secure_node = find_node(&snap.root, &|n| n.role == "AXSecureTextField")
             .expect("AXSecureTextField node");

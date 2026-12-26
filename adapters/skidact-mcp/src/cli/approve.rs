@@ -1,11 +1,12 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::mcp::strict_json::{action_digest, action_topic, canonicalize_json_str, schema_hash};
+use crate::mcp::net_helpers::call_json;
 use crate::mcp::wire::{ApprovalDecision, ApprovalInspect, ApprovalRpcReq, ApprovalRpcRes};
+use crate::now_unix_s;
 use skidact_core::auth::{
-    FLAG_ONE_TIME, NodeId, NodeKeypair, UnverifiedTicket, decode_hex, encode_hex, random_ticket_id,
+    FLAG_ONE_TIME, NodeId, NodeKeypair, UnverifiedTicket, encode_hex, random_ticket_id,
 };
+use skidact_core::canonical::{action_digest, action_topic, canonicalize_json_str, schema_hash};
 use skidact_net::PeerLink;
 
 pub struct ApprovalClient {
@@ -18,13 +19,7 @@ impl ApprovalClient {
     }
 
     async fn roundtrip(&self, req: &ApprovalRpcReq) -> Result<ApprovalRpcRes, String> {
-        let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-        let raw = self
-            .link
-            .call("skidact.approval", payload)
-            .await
-            .map_err(|e| e.to_string())?;
-        serde_json::from_slice(&raw).map_err(|e| e.to_string())
+        call_json(&self.link, "skidact.approval", req).await
     }
 
     pub async fn list_pending(&self) -> Result<Vec<ApprovalInspect>, String> {
@@ -71,8 +66,7 @@ impl ApprovalClient {
 /// renders a BiDi/ANSI-sanitized summary, and recomputes the exact 256-bit action topic.
 pub fn validate_and_render_inspect(item: &ApprovalInspect) -> Result<(String, String), String> {
     let computed_sh = schema_hash(&item.input_schema_canon).map_err(|e| e.to_string())?;
-    let expected_sh = encode_hex(&computed_sh);
-    if expected_sh != item.schema_hash_hex {
+    if encode_hex(&computed_sh) != item.schema_hash_hex {
         return Err("schema_hash mismatch between host digest and input_schema_canon".into());
     }
 
@@ -81,15 +75,11 @@ pub fn validate_and_render_inspect(item: &ApprovalInspect) -> Result<(String, St
     let args_val: serde_json::Value =
         serde_json::from_str(&args_canon).map_err(|e| format!("invalid args json: {e}"))?;
     let peer = NodeId::from_hex(&item.peer_id_hex).map_err(|e| format!("bad peer_id: {e}"))?;
-    let sh_bytes: [u8; 32] = decode_hex(&item.schema_hash_hex)
-        .map_err(|e| format!("bad schema_hash_hex: {e}"))?
-        .try_into()
-        .map_err(|_| "bad schema_hash len".to_string())?;
 
     let d = action_digest(
         &peer,
         &item.tool_name,
-        &sh_bytes,
+        &computed_sh,
         &args_canon,
         &item.approval_id,
     );
@@ -108,16 +98,7 @@ pub fn validate_and_render_inspect(item: &ApprovalInspect) -> Result<(String, St
 }
 
 fn sanitize_single_line(s: &str) -> String {
-    sanitize_display(s)
-        .chars()
-        .map(|c| {
-            if matches!(c, '\n' | '\r' | '\t') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect()
+    sanitize_display(s).replace(['\n', '\r', '\t'], " ")
 }
 
 pub fn sanitize_display(s: &str) -> String {
@@ -155,10 +136,7 @@ pub fn sign_approval_decision(
     topic: &str,
 ) -> Result<ApprovalDecision, String> {
     let subject = NodeId::from_hex(&item.peer_id_hex).map_err(|e| format!("bad peer: {e}"))?;
-    let now_s = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "system clock before unix epoch".to_string())?
-        .as_secs();
+    let now_s = now_unix_s()?;
     if now_s >= item.expires_at_unix_s {
         return Err("approval request already expired".to_string());
     }

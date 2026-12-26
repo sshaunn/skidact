@@ -7,6 +7,7 @@ pub mod bytes;
 #[cfg(feature = "canonical")]
 pub mod canonical;
 pub mod clock;
+mod error_fmt;
 pub mod gate;
 pub mod secret;
 

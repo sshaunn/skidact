@@ -13,14 +13,11 @@ pub(crate) const RATE_LIMITED: u32 = 429;
 pub(crate) const CAPACITY_EXCEEDED: u32 = 503;
 
 pub(crate) fn close_reason_from_code(code: VarInt) -> DisconnectReason {
-    if code == VarInt::from_u32(EXPIRED) {
-        DisconnectReason::Expired
-    } else if code == VarInt::from_u32(REVOKED) {
-        DisconnectReason::Revoked
-    } else if code == VarInt::from_u32(REPLACED) {
-        DisconnectReason::Replaced
-    } else {
-        DisconnectReason::Closed
+    match u32::try_from(code.into_inner()).ok() {
+        Some(EXPIRED) => DisconnectReason::Expired,
+        Some(REVOKED) => DisconnectReason::Revoked,
+        Some(REPLACED) => DisconnectReason::Replaced,
+        _ => DisconnectReason::Closed,
     }
 }
 

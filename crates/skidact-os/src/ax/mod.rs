@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "macos", feature = "mock"))]
+pub(crate) mod handle_store;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -72,14 +74,7 @@ impl WindowId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct WindowBounds {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-}
+pub type WindowBounds = crate::Rect;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -243,6 +238,60 @@ pub enum AxAction {
     ShowMenu,
     Pick,
     ScrollToVisible,
+}
+
+#[cfg(any(target_os = "macos", feature = "mock"))]
+impl AxFilter {
+    pub(crate) fn is_active(&self) -> bool {
+        !self.roles.is_empty() || self.interactive_only
+    }
+
+    pub(crate) fn matches(&self, role: &str, actions: &[String]) -> bool {
+        let role_ok = self.roles.is_empty() || self.roles.iter().any(|r| r == role);
+        let interactive_ok = !self.interactive_only || !actions.is_empty();
+        role_ok && interactive_ok
+    }
+}
+
+#[cfg(any(target_os = "macos", feature = "mock"))]
+impl AxAction {
+    pub(crate) fn validate(&self) -> Result<(), OsError> {
+        match self {
+            Self::SetFloat(f) if !f.is_finite() => Err(OsError::InvalidInput(
+                "SetFloat requires a finite number".into(),
+            )),
+            Self::SetPosition { x, y } if !x.is_finite() || !y.is_finite() => Err(
+                OsError::InvalidInput("SetPosition requires finite coordinates".into()),
+            ),
+            Self::SetSize { width, height }
+                if !width.is_finite() || !height.is_finite() || *width < 0.0 || *height < 0.0 =>
+            {
+                Err(OsError::InvalidInput(
+                    "SetSize requires finite non-negative dimensions".into(),
+                ))
+            }
+            Self::Custom(name)
+                if name.trim().is_empty()
+                    || name.trim().eq_ignore_ascii_case(concat!("ax", "raise")) =>
+            {
+                Err(OsError::InvalidInput(
+                    "invalid or disallowed custom AX action".into(),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", feature = "mock"))]
+pub(crate) fn handle_identity_matches(
+    expected_title: &Option<String>,
+    cur_title: &Option<String>,
+    expected_id: &Option<String>,
+    cur_id: &Option<String>,
+) -> bool {
+    cur_title == expected_title
+        || matches!((expected_id, cur_id), (Some(exp), Some(cur)) if !exp.is_empty() && exp == cur)
 }
 
 pub trait BackgroundAx: Send + Sync {

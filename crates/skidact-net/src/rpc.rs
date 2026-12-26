@@ -1,4 +1,5 @@
 use core::fmt;
+use std::future::Future;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
@@ -9,16 +10,16 @@ use tokio::time::timeout;
 
 use crate::codec::{
     RPC_STATUS_APP_ERROR, RPC_STATUS_AUTH_EXPIRED, RPC_STATUS_AUTH_REVOKED, RPC_STATUS_OK,
-    RPC_STATUS_PROTOCOL_ERROR, RPC_STATUS_UNAUTHORIZED_SERVICE, abort_stream, read_response,
-    watch_session_ttl, write_request,
+    RPC_STATUS_PROTOCOL_ERROR, RPC_STATUS_UNAUTHORIZED_SERVICE, abort_stream, now_unix_s,
+    read_response, watch_session_ttl, write_request,
 };
-use crate::config::{MAX_CONCURRENT_STREAMS, MAX_RPC_BYTES};
+use crate::config::MAX_RPC_BYTES;
 use crate::datagram::DatagramDemux;
 use crate::error_codes::EXPIRED;
 use crate::handshake::{client_handshake, host_handshake};
 use crate::node_access::PeerSlotGuard;
-use crate::uni_demux::UniDemux;
-use crate::{DisconnectReason, NetConfig, NetError, RpcCallError};
+use crate::uni_demux::{DemuxQueue, TopicDemux, UniDemux};
+use crate::{DisconnectReason, NetConfig, NetError, RpcCallError, RpcCallErrorKind};
 use skidact_core::SharedBytes;
 use skidact_core::auth::{
     AuthErrorKind, NodeId, RevocationSet, TicketId, VerifiedTicket, validate_topic_name,
@@ -44,6 +45,36 @@ pub(crate) struct SessionState {
     pub(crate) uni_demux: Arc<UniDemux>,
     pub(crate) dgram_demux: Arc<DatagramDemux>,
     pub(crate) uni_send_tasks: Mutex<JoinSet<()>>,
+}
+
+pub(crate) enum TicketCheck {
+    Ok,
+    Missing,
+    ClockAnomaly,
+    Expired,
+    Revoked,
+    UnauthorizedTopic,
+}
+
+impl SessionState {
+    pub(crate) fn check_inbound_ticket(&self, topic: &str) -> TicketCheck {
+        let Some(ref vt) = self.peer_vt else {
+            return TicketCheck::Missing;
+        };
+        let Ok(now_s) = now_unix_s() else {
+            return TicketCheck::ClockAnomaly;
+        };
+        if now_s.max(self.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
+            return TicketCheck::Expired;
+        }
+        if self.revocations.is_revoked(&vt.ticket_id()) {
+            return TicketCheck::Revoked;
+        }
+        if !vt.can_pub(topic) {
+            return TicketCheck::UnauthorizedTopic;
+        }
+        TicketCheck::Ok
+    }
 }
 
 struct RpcStreamGuard {
@@ -178,11 +209,8 @@ impl PeerSession {
         let (closed_tx, closed_rx) = watch::channel(None);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let exp = peer_vt.as_ref().map(VerifiedTicket::expires_at_unix_s);
-        let uni_permits = cfg.max_uni_streams().min(MAX_CONCURRENT_STREAMS) as usize;
-        let bytes_budget = cfg
-            .uni_send_bytes_budget()
-            .unwrap_or(UNI_SEND_BYTES_BUDGET)
-            .clamp(64 * 1024, 64 * 1024 * 1024);
+        let uni_permits = cfg.max_uni_streams() as usize;
+        let bytes_budget = cfg.uni_send_bytes_budget().unwrap_or(UNI_SEND_BYTES_BUDGET);
         let state = Arc::new(SessionState {
             peer_id,
             peer_vt,
@@ -220,6 +248,30 @@ impl PeerSession {
         }
     }
 
+    pub(crate) fn ensure_bg_task<Q: DemuxQueue, F, Fut>(
+        &self,
+        slot: &Mutex<Option<JoinHandle<()>>>,
+        demux: &TopicDemux<Q>,
+        make_fut: F,
+    ) where
+        F: FnOnce(Arc<SessionState>) -> Fut,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if let Ok(mut guard) = slot.lock() {
+            if *self.shutdown_tx.borrow() || self.state.closed_rx.borrow().is_some() {
+                demux.close_all();
+                return;
+            }
+            if guard.as_ref().is_none_or(JoinHandle::is_finished) {
+                *guard = Some(
+                    self.state
+                        .rt_handle
+                        .spawn(make_fut(Arc::clone(&self.state))),
+                );
+            }
+        }
+    }
+
     /// Sends one RPC request on a fresh bidirectional QUIC stream; never retries after write starts.
     pub async fn call(
         &self,
@@ -227,22 +279,21 @@ impl PeerSession {
         payload: impl Into<SharedBytes>,
     ) -> Result<SharedBytes, RpcCallError> {
         let payload = payload.into();
+        let not_sent = |m: &str| RpcCallError::with_detail(RpcCallErrorKind::NotSent, m);
         if !validate_topic_name(service) {
-            return Err(RpcCallError::not_sent("invalid service name"));
+            return Err(not_sent("invalid service name"));
         }
         if payload.len() > MAX_RPC_BYTES {
-            return Err(RpcCallError::not_sent("payload exceeds MAX_RPC_BYTES"));
+            return Err(not_sent("payload exceeds MAX_RPC_BYTES"));
         }
         if let Some(reason) = *self.state.closed_rx.borrow() {
-            return Err(RpcCallError::not_sent(format!(
-                "session closed: {reason:?}"
-            )));
+            return Err(not_sent(&format!("session closed: {reason:?}")));
         }
         let (send, recv) =
             match timeout(self.state.cfg.stream_timeout(), self.state.conn.open_bi()).await {
                 Ok(Ok(pair)) => pair,
-                Ok(Err(e)) => return Err(RpcCallError::not_sent(e.to_string())),
-                Err(_) => return Err(RpcCallError::not_sent("open_bi timeout")),
+                Ok(Err(e)) => return Err(not_sent(&e.to_string())),
+                Err(_) => return Err(not_sent("open_bi timeout")),
             };
         let _ = send.set_priority(RPC_PRIORITY);
         let mut guard = RpcStreamGuard {
@@ -262,7 +313,8 @@ impl PeerSession {
             }
             Ok(Ok((RPC_STATUS_APP_ERROR, err_body))) => {
                 guard.completed = true;
-                Err(RpcCallError::rejected(
+                Err(RpcCallError::with_detail(
+                    RpcCallErrorKind::Rejected,
                     String::from_utf8_lossy(&err_body).into_owned(),
                 ))
             }
@@ -284,19 +336,29 @@ impl PeerSession {
             }
             Ok(Ok((RPC_STATUS_PROTOCOL_ERROR, err_body))) => {
                 guard.completed = true;
-                Err(RpcCallError::protocol_error(
+                Err(RpcCallError::with_detail(
+                    RpcCallErrorKind::ProtocolError,
                     String::from_utf8_lossy(&err_body).into_owned(),
                 ))
             }
             Ok(Ok((status, err_body))) => {
                 guard.completed = true;
-                Err(RpcCallError::protocol_error(format!(
-                    "unknown rpc status {status}: {}",
-                    String::from_utf8_lossy(&err_body)
-                )))
+                Err(RpcCallError::with_detail(
+                    RpcCallErrorKind::ProtocolError,
+                    format!(
+                        "unknown rpc status {status}: {}",
+                        String::from_utf8_lossy(&err_body)
+                    ),
+                ))
             }
-            Ok(Err(msg)) => Err(RpcCallError::outcome_unknown(msg)),
-            Err(_) => Err(RpcCallError::outcome_unknown("stream timeout")),
+            Ok(Err(msg)) => Err(RpcCallError::with_detail(
+                RpcCallErrorKind::OutcomeUnknown,
+                msg,
+            )),
+            Err(_) => Err(RpcCallError::with_detail(
+                RpcCallErrorKind::OutcomeUnknown,
+                "stream timeout",
+            )),
         }
     }
 }
