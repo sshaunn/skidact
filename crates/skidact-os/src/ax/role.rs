@@ -44,7 +44,7 @@ macro_rules! role_table {
 
 const ROLE_TABLE: &[(AxRole, &str, &[&str])] = role_table! {
     Window: "window" => ["AXWindow", "Window", "frame", "dialog"],
-    Button: "button" => ["AXButton", "Button", "push-button"],
+    Button: "button" => ["AXButton", "Button", "button", "push-button"],
     TextField: "text_field" => ["AXTextField", "AXTextArea", "Edit", "Document", "text", "entry"],
     CheckBox: "check_box" => ["AXCheckBox", "CheckBox", "check-box"],
     RadioButton: "radio_button" => ["AXRadioButton", "RadioButton", "radio-button"],

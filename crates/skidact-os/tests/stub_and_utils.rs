@@ -119,6 +119,7 @@ fn ax_role_normalizes_cross_platform_names() {
     assert_eq!(AxRole::from_platform_role("AXButton"), AxRole::Button);
     assert_eq!(AxRole::from_platform_role("push-button"), AxRole::Button);
     assert_eq!(AxRole::from_platform_role("push button"), AxRole::Button);
+    assert_eq!(AxRole::from_platform_role("button"), AxRole::Button);
     assert_eq!(AxRole::from_platform_role("check-box"), AxRole::CheckBox);
     assert_eq!(AxRole::from_platform_role("check box"), AxRole::CheckBox);
     assert_eq!(

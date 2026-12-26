@@ -1,5 +1,6 @@
 use crate::WindowId;
 use crate::ax::role::AxRole;
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 use crate::error::OsError;
 
 pub const MAX_HANDLES: usize = 512;
