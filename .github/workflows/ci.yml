@@ -18,13 +18,22 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy, llvm-tools-preview
+      - run: rustup toolchain install nightly-2026-11-25 --profile minimal
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: taiki-e/install-action@cargo-deny
       - uses: taiki-e/install-action@cargo-hack
+      - uses: taiki-e/install-action@cargo-public-api
+      - uses: taiki-e/install-action@cargo-semver-checks
+      - run: cargo check --workspace --all-features --locked
+      - run: ./scripts/check_public_api.sh
+      - if: github.event_name == 'pull_request'
+        run: cargo semver-checks --workspace --all-features --baseline-rev "${{ github.event.pull_request.base.sha }}"
       - run: make verify
       - run: cargo clippy -p skidact-net --features tracing --all-targets -- -D warnings
       - run: cargo test -p skidact-net --features tracing --test api_contract_v1 --test current_thread_compat --test cancel_and_shutdown
@@ -34,13 +43,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy, llvm-tools-preview
+      - run: rustup toolchain install nightly-2026-11-25 --profile minimal
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: taiki-e/install-action@cargo-deny
       - uses: taiki-e/install-action@cargo-hack
+      - uses: taiki-e/install-action@cargo-public-api
+      - uses: taiki-e/install-action@cargo-semver-checks
+      - run: cargo check --workspace --all-features --locked
+      - run: ./scripts/check_public_api.sh
+      - if: github.event_name == 'pull_request'
+        run: cargo semver-checks --workspace --all-features --baseline-rev "${{ github.event.pull_request.base.sha }}"
       - run: cargo fmt --all -- --check
       - run: cargo fmt --manifest-path adapters/skidact-mcp/Cargo.toml -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -85,10 +103,10 @@ jobs:
       - run: |
           export RUSTUP_TOOLCHAIN=1.88.0
           rustc --version
-          cargo check -p skidact-core --all-features --all-targets
-          cargo check -p skidact-os --all-features --all-targets
+          cargo test --locked -p skidact-core --all-features
+          cargo test --locked -p skidact-os --all-features
       - run: |
           export RUSTUP_TOOLCHAIN=1.91.0
           rustc --version
-          cargo check -p skidact-net --all-features --all-targets
-          cargo check --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets
+          cargo test --locked -p skidact-net --all-features
+          cargo test --locked --manifest-path adapters/skidact-mcp/Cargo.toml

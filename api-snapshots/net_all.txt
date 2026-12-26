@@ -1,0 +1,628 @@
+pub mod skidact_net
+#[non_exhaustive] pub enum skidact_net::CongestionControl
+pub skidact_net::CongestionControl::Bbr
+pub skidact_net::CongestionControl::Default
+impl core::clone::Clone for skidact_net::CongestionControl
+pub fn skidact_net::CongestionControl::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::CongestionControl
+impl core::cmp::PartialEq for skidact_net::CongestionControl
+pub fn skidact_net::CongestionControl::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_net::CongestionControl
+pub fn skidact_net::CongestionControl::default() -> Self
+impl core::fmt::Debug for skidact_net::CongestionControl
+pub fn skidact_net::CongestionControl::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_net::CongestionControl
+impl core::marker::StructuralPartialEq for skidact_net::CongestionControl
+impl core::marker::Forget for skidact_net::CongestionControl
+impl core::marker::Freeze for skidact_net::CongestionControl
+impl core::marker::Move for skidact_net::CongestionControl
+impl core::marker::Send for skidact_net::CongestionControl
+impl core::marker::Sync for skidact_net::CongestionControl
+impl core::marker::Unpin for skidact_net::CongestionControl
+impl core::marker::UnsafeUnpin for skidact_net::CongestionControl
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::CongestionControl
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::CongestionControl
+#[non_exhaustive] pub enum skidact_net::DisconnectReason
+pub skidact_net::DisconnectReason::Closed
+pub skidact_net::DisconnectReason::Expired
+pub skidact_net::DisconnectReason::Replaced
+pub skidact_net::DisconnectReason::Revoked
+impl core::clone::Clone for skidact_net::DisconnectReason
+pub fn skidact_net::DisconnectReason::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::DisconnectReason
+impl core::cmp::PartialEq for skidact_net::DisconnectReason
+pub fn skidact_net::DisconnectReason::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::DisconnectReason
+pub fn skidact_net::DisconnectReason::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_net::DisconnectReason
+impl core::marker::StructuralPartialEq for skidact_net::DisconnectReason
+impl core::marker::Forget for skidact_net::DisconnectReason
+impl core::marker::Freeze for skidact_net::DisconnectReason
+impl core::marker::Move for skidact_net::DisconnectReason
+impl core::marker::Send for skidact_net::DisconnectReason
+impl core::marker::Sync for skidact_net::DisconnectReason
+impl core::marker::Unpin for skidact_net::DisconnectReason
+impl core::marker::UnsafeUnpin for skidact_net::DisconnectReason
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::DisconnectReason
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::DisconnectReason
+#[non_exhaustive] pub enum skidact_net::LinkState
+pub skidact_net::LinkState::Connected
+pub skidact_net::LinkState::Connecting
+pub skidact_net::LinkState::Stopped
+pub skidact_net::LinkState::Terminal(alloc::rcs::arc::Arc<skidact_net::NetError>)
+impl skidact_net::LinkState
+pub fn skidact_net::LinkState::is_connected(&self) -> bool
+pub fn skidact_net::LinkState::is_connecting(&self) -> bool
+pub fn skidact_net::LinkState::is_stopped(&self) -> bool
+pub fn skidact_net::LinkState::terminal_error(&self) -> core::option::Option<&skidact_net::NetError>
+impl core::clone::Clone for skidact_net::LinkState
+pub fn skidact_net::LinkState::clone(&self) -> Self
+impl core::fmt::Debug for skidact_net::LinkState
+pub fn skidact_net::LinkState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_net::LinkState
+impl core::marker::Freeze for skidact_net::LinkState
+impl core::marker::Move for skidact_net::LinkState
+impl core::marker::Send for skidact_net::LinkState
+impl core::marker::Sync for skidact_net::LinkState
+impl core::marker::Unpin for skidact_net::LinkState
+impl core::marker::UnsafeUnpin for skidact_net::LinkState
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::LinkState
+impl !core::panic::unwind_safe::UnwindSafe for skidact_net::LinkState
+#[non_exhaustive] pub enum skidact_net::NetErrorKind
+pub skidact_net::NetErrorKind::Auth
+pub skidact_net::NetErrorKind::CapacityExceeded
+pub skidact_net::NetErrorKind::Closed
+pub skidact_net::NetErrorKind::InvalidRelayUrl
+pub skidact_net::NetErrorKind::Protocol
+pub skidact_net::NetErrorKind::Rejected
+pub skidact_net::NetErrorKind::Timeout
+pub skidact_net::NetErrorKind::Transport
+pub skidact_net::NetErrorKind::UnauthorizedPeer
+impl core::clone::Clone for skidact_net::NetErrorKind
+pub fn skidact_net::NetErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::NetErrorKind
+impl core::cmp::PartialEq for skidact_net::NetErrorKind
+pub fn skidact_net::NetErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::NetErrorKind
+pub fn skidact_net::NetErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_net::NetErrorKind
+pub fn skidact_net::NetErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_net::NetErrorKind
+impl core::marker::StructuralPartialEq for skidact_net::NetErrorKind
+impl core::marker::Forget for skidact_net::NetErrorKind
+impl core::marker::Freeze for skidact_net::NetErrorKind
+impl core::marker::Move for skidact_net::NetErrorKind
+impl core::marker::Send for skidact_net::NetErrorKind
+impl core::marker::Sync for skidact_net::NetErrorKind
+impl core::marker::Unpin for skidact_net::NetErrorKind
+impl core::marker::UnsafeUnpin for skidact_net::NetErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::NetErrorKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::NetErrorKind
+#[non_exhaustive] pub enum skidact_net::RpcCallErrorKind
+pub skidact_net::RpcCallErrorKind::AuthRejected
+pub skidact_net::RpcCallErrorKind::NotSent
+pub skidact_net::RpcCallErrorKind::OutcomeUnknown
+pub skidact_net::RpcCallErrorKind::ProtocolError
+pub skidact_net::RpcCallErrorKind::Rejected
+impl core::clone::Clone for skidact_net::RpcCallErrorKind
+pub fn skidact_net::RpcCallErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::RpcCallErrorKind
+impl core::cmp::PartialEq for skidact_net::RpcCallErrorKind
+pub fn skidact_net::RpcCallErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::RpcCallErrorKind
+pub fn skidact_net::RpcCallErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_net::RpcCallErrorKind
+pub fn skidact_net::RpcCallErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_net::RpcCallErrorKind
+impl core::marker::StructuralPartialEq for skidact_net::RpcCallErrorKind
+impl core::marker::Forget for skidact_net::RpcCallErrorKind
+impl core::marker::Freeze for skidact_net::RpcCallErrorKind
+impl core::marker::Move for skidact_net::RpcCallErrorKind
+impl core::marker::Send for skidact_net::RpcCallErrorKind
+impl core::marker::Sync for skidact_net::RpcCallErrorKind
+impl core::marker::Unpin for skidact_net::RpcCallErrorKind
+impl core::marker::UnsafeUnpin for skidact_net::RpcCallErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::RpcCallErrorKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::RpcCallErrorKind
+#[non_exhaustive] pub enum skidact_net::TransportMode
+pub skidact_net::TransportMode::DirectAndRelay
+pub skidact_net::TransportMode::RelayOnly
+impl core::clone::Clone for skidact_net::TransportMode
+pub fn skidact_net::TransportMode::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::TransportMode
+impl core::cmp::PartialEq for skidact_net::TransportMode
+pub fn skidact_net::TransportMode::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_net::TransportMode
+pub fn skidact_net::TransportMode::default() -> Self
+impl core::fmt::Debug for skidact_net::TransportMode
+pub fn skidact_net::TransportMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_net::TransportMode
+impl core::marker::StructuralPartialEq for skidact_net::TransportMode
+impl core::marker::Forget for skidact_net::TransportMode
+impl core::marker::Freeze for skidact_net::TransportMode
+impl core::marker::Move for skidact_net::TransportMode
+impl core::marker::Send for skidact_net::TransportMode
+impl core::marker::Sync for skidact_net::TransportMode
+impl core::marker::Unpin for skidact_net::TransportMode
+impl core::marker::UnsafeUnpin for skidact_net::TransportMode
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::TransportMode
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::TransportMode
+#[non_exhaustive] pub enum skidact_net::UniBackpressure
+#[non_exhaustive] pub skidact_net::UniBackpressure::DropNewest
+pub skidact_net::UniBackpressure::DropNewest::capacity: usize
+#[non_exhaustive] pub skidact_net::UniBackpressure::DropOldest
+pub skidact_net::UniBackpressure::DropOldest::capacity: usize
+impl skidact_net::UniBackpressure
+pub fn skidact_net::UniBackpressure::capacity(&self) -> usize
+pub fn skidact_net::UniBackpressure::drop_newest(usize) -> Self
+pub fn skidact_net::UniBackpressure::drop_oldest(usize) -> Self
+impl core::clone::Clone for skidact_net::UniBackpressure
+pub fn skidact_net::UniBackpressure::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::UniBackpressure
+impl core::cmp::PartialEq for skidact_net::UniBackpressure
+pub fn skidact_net::UniBackpressure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::UniBackpressure
+pub fn skidact_net::UniBackpressure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_net::UniBackpressure
+impl core::marker::Forget for skidact_net::UniBackpressure
+impl core::marker::Freeze for skidact_net::UniBackpressure
+impl core::marker::Move for skidact_net::UniBackpressure
+impl core::marker::Send for skidact_net::UniBackpressure
+impl core::marker::Sync for skidact_net::UniBackpressure
+impl core::marker::Unpin for skidact_net::UniBackpressure
+impl core::marker::UnsafeUnpin for skidact_net::UniBackpressure
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::UniBackpressure
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::UniBackpressure
+#[non_exhaustive] pub enum skidact_net::UniSendErrorKind
+pub skidact_net::UniSendErrorKind::Closed
+pub skidact_net::UniSendErrorKind::NotSent
+pub skidact_net::UniSendErrorKind::PayloadTooLarge
+pub skidact_net::UniSendErrorKind::QueueFull
+pub skidact_net::UniSendErrorKind::Timeout
+pub skidact_net::UniSendErrorKind::Transport
+pub skidact_net::UniSendErrorKind::UnauthorizedTopic
+impl core::clone::Clone for skidact_net::UniSendErrorKind
+pub fn skidact_net::UniSendErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::UniSendErrorKind
+impl core::cmp::PartialEq for skidact_net::UniSendErrorKind
+pub fn skidact_net::UniSendErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::UniSendErrorKind
+pub fn skidact_net::UniSendErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_net::UniSendErrorKind
+pub fn skidact_net::UniSendErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_net::UniSendErrorKind
+impl core::marker::StructuralPartialEq for skidact_net::UniSendErrorKind
+impl core::marker::Forget for skidact_net::UniSendErrorKind
+impl core::marker::Freeze for skidact_net::UniSendErrorKind
+impl core::marker::Move for skidact_net::UniSendErrorKind
+impl core::marker::Send for skidact_net::UniSendErrorKind
+impl core::marker::Sync for skidact_net::UniSendErrorKind
+impl core::marker::Unpin for skidact_net::UniSendErrorKind
+impl core::marker::UnsafeUnpin for skidact_net::UniSendErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::UniSendErrorKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::UniSendErrorKind
+pub struct skidact_net::DatagramFrame
+impl skidact_net::DatagramFrame
+pub fn skidact_net::DatagramFrame::into_payload(self) -> skidact_core::bytes::SharedBytes
+pub fn skidact_net::DatagramFrame::payload(&self) -> &skidact_core::bytes::SharedBytes
+pub fn skidact_net::DatagramFrame::peer_id(&self) -> skidact_core::auth::keypair::NodeId
+pub fn skidact_net::DatagramFrame::topic(&self) -> &str
+impl core::clone::Clone for skidact_net::DatagramFrame
+pub fn skidact_net::DatagramFrame::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::DatagramFrame
+impl core::cmp::PartialEq for skidact_net::DatagramFrame
+pub fn skidact_net::DatagramFrame::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::DatagramFrame
+pub fn skidact_net::DatagramFrame::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_net::DatagramFrame
+impl core::marker::Forget for skidact_net::DatagramFrame
+impl core::marker::Freeze for skidact_net::DatagramFrame
+impl core::marker::Move for skidact_net::DatagramFrame
+impl core::marker::Send for skidact_net::DatagramFrame
+impl core::marker::Sync for skidact_net::DatagramFrame
+impl core::marker::Unpin for skidact_net::DatagramFrame
+impl core::marker::UnsafeUnpin for skidact_net::DatagramFrame
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::DatagramFrame
+impl !core::panic::unwind_safe::UnwindSafe for skidact_net::DatagramFrame
+pub struct skidact_net::DatagramReceiver
+impl skidact_net::DatagramReceiver
+pub fn skidact_net::DatagramReceiver::capacity(&self) -> usize
+pub fn skidact_net::DatagramReceiver::dropped_count(&self) -> u64
+pub async fn skidact_net::DatagramReceiver::recv(&mut self) -> core::option::Option<skidact_net::DatagramFrame>
+pub fn skidact_net::DatagramReceiver::try_recv(&mut self) -> core::option::Option<skidact_net::DatagramFrame>
+impl core::fmt::Debug for skidact_net::DatagramReceiver
+pub fn skidact_net::DatagramReceiver::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_net::DatagramReceiver
+pub fn skidact_net::DatagramReceiver::drop(&mut self)
+impl core::marker::Forget for skidact_net::DatagramReceiver
+impl core::marker::Freeze for skidact_net::DatagramReceiver
+impl core::marker::Move for skidact_net::DatagramReceiver
+impl core::marker::Send for skidact_net::DatagramReceiver
+impl core::marker::Sync for skidact_net::DatagramReceiver
+impl core::marker::Unpin for skidact_net::DatagramReceiver
+impl core::marker::UnsafeUnpin for skidact_net::DatagramReceiver
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::DatagramReceiver
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::DatagramReceiver
+pub struct skidact_net::Invite
+impl skidact_net::Invite
+pub fn skidact_net::Invite::decode(&str) -> core::result::Result<Self, skidact_net::NetError>
+pub fn skidact_net::Invite::decode_with_options(&str, bool) -> core::result::Result<Self, skidact_net::NetError>
+pub fn skidact_net::Invite::direct_addrs(&self) -> alloc::vec::Vec<core::net::socket_addr::SocketAddr>
+pub fn skidact_net::Invite::encode(&self) -> core::result::Result<skidact_core::secret::SecretString, skidact_net::NetError>
+pub fn skidact_net::Invite::encode_with_options(&self, bool) -> core::result::Result<skidact_core::secret::SecretString, skidact_net::NetError>
+pub fn skidact_net::Invite::new(skidact_net::PeerAddr, impl core::convert::Into<skidact_core::secret::SecretBytes>) -> Self
+pub fn skidact_net::Invite::node_id(&self) -> skidact_core::auth::keypair::NodeId
+pub fn skidact_net::Invite::peer_addr(&self) -> &skidact_net::PeerAddr
+pub fn skidact_net::Invite::relay_urls(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn skidact_net::Invite::ticket(&self) -> &[u8]
+pub fn skidact_net::Invite::ticket_secret(&self) -> &skidact_core::secret::SecretBytes
+impl core::clone::Clone for skidact_net::Invite
+pub fn skidact_net::Invite::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::Invite
+impl core::cmp::PartialEq for skidact_net::Invite
+pub fn skidact_net::Invite::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::Invite
+pub fn skidact_net::Invite::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_net::Invite
+impl core::marker::Forget for skidact_net::Invite
+impl core::marker::Freeze for skidact_net::Invite
+impl core::marker::Move for skidact_net::Invite
+impl core::marker::Send for skidact_net::Invite
+impl core::marker::Sync for skidact_net::Invite
+impl core::marker::Unpin for skidact_net::Invite
+impl core::marker::UnsafeUnpin for skidact_net::Invite
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::Invite
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::Invite
+pub struct skidact_net::LinkStateWatcher
+impl skidact_net::LinkStateWatcher
+pub async fn skidact_net::LinkStateWatcher::changed(&mut self) -> core::result::Result<skidact_net::LinkState, skidact_net::NetError>
+pub fn skidact_net::LinkStateWatcher::current(&self) -> skidact_net::LinkState
+impl core::clone::Clone for skidact_net::LinkStateWatcher
+pub fn skidact_net::LinkStateWatcher::clone(&self) -> Self
+impl core::fmt::Debug for skidact_net::LinkStateWatcher
+pub fn skidact_net::LinkStateWatcher::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_net::LinkStateWatcher
+impl core::marker::Freeze for skidact_net::LinkStateWatcher
+impl core::marker::Move for skidact_net::LinkStateWatcher
+impl core::marker::Send for skidact_net::LinkStateWatcher
+impl core::marker::Sync for skidact_net::LinkStateWatcher
+impl core::marker::Unpin for skidact_net::LinkStateWatcher
+impl core::marker::UnsafeUnpin for skidact_net::LinkStateWatcher
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::LinkStateWatcher
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::LinkStateWatcher
+pub struct skidact_net::NetConfig
+impl skidact_net::NetConfig
+pub fn skidact_net::NetConfig::allow_peers(&self) -> &[skidact_core::auth::keypair::NodeId]
+pub fn skidact_net::NetConfig::allow_private_relays(&self) -> bool
+pub fn skidact_net::NetConfig::congestion_control(&self) -> skidact_net::CongestionControl
+pub fn skidact_net::NetConfig::datagram_buffer_bytes(&self) -> core::option::Option<usize>
+pub fn skidact_net::NetConfig::datagram_send_buffer_bytes(&self) -> core::option::Option<usize>
+pub fn skidact_net::NetConfig::has_relay_auth_token(&self) -> bool
+pub fn skidact_net::NetConfig::io_timeout(&self) -> core::time::Duration
+pub fn skidact_net::NetConfig::max_peers(&self) -> usize
+pub fn skidact_net::NetConfig::max_per_peer(&self) -> usize
+pub fn skidact_net::NetConfig::max_uni_bytes(&self) -> usize
+pub fn skidact_net::NetConfig::max_uni_streams(&self) -> u32
+pub fn skidact_net::NetConfig::receive_window_bytes(&self) -> core::option::Option<u32>
+pub fn skidact_net::NetConfig::relay_ca_certs_der(&self) -> &[alloc::vec::Vec<u8>]
+pub fn skidact_net::NetConfig::relay_urls(&self) -> &[alloc::string::String]
+pub fn skidact_net::NetConfig::replace_oldest_on_peer_limit(&self) -> bool
+pub fn skidact_net::NetConfig::send_window_bytes(&self) -> core::option::Option<u64>
+pub fn skidact_net::NetConfig::stream_receive_window_bytes(&self) -> core::option::Option<u32>
+pub fn skidact_net::NetConfig::stream_timeout(&self) -> core::time::Duration
+pub fn skidact_net::NetConfig::ticket_issuers(&self) -> alloc::vec::Vec<skidact_core::auth::keypair::NodeId>
+pub fn skidact_net::NetConfig::transport_mode(&self) -> skidact_net::TransportMode
+pub fn skidact_net::NetConfig::uni_send_bytes_budget(&self) -> core::option::Option<usize>
+pub fn skidact_net::NetConfig::with_allow_peers(self, alloc::vec::Vec<skidact_core::auth::keypair::NodeId>) -> Self
+pub fn skidact_net::NetConfig::with_allow_private_relays(self, bool) -> Self
+pub fn skidact_net::NetConfig::with_congestion_control(self, skidact_net::CongestionControl) -> Self
+pub fn skidact_net::NetConfig::with_datagram_buffer_bytes(self, core::option::Option<usize>) -> Self
+pub fn skidact_net::NetConfig::with_datagram_send_buffer_bytes(self, core::option::Option<usize>) -> Self
+pub fn skidact_net::NetConfig::with_io_timeout(self, core::time::Duration) -> Self
+pub fn skidact_net::NetConfig::with_max_peers(self, usize) -> Self
+pub fn skidact_net::NetConfig::with_max_per_peer(self, usize) -> Self
+pub fn skidact_net::NetConfig::with_max_uni_bytes(self, usize) -> Self
+pub fn skidact_net::NetConfig::with_max_uni_streams(self, u32) -> Self
+pub fn skidact_net::NetConfig::with_receive_window_bytes(self, core::option::Option<u32>) -> Self
+pub fn skidact_net::NetConfig::with_relay_auth_token(self, core::option::Option<skidact_core::secret::SecretString>) -> Self
+pub fn skidact_net::NetConfig::with_relay_ca_certs_der(self, alloc::vec::Vec<alloc::vec::Vec<u8>>) -> Self
+pub fn skidact_net::NetConfig::with_relay_urls(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn skidact_net::NetConfig::with_replace_oldest_on_peer_limit(self, bool) -> Self
+pub fn skidact_net::NetConfig::with_send_window_bytes(self, core::option::Option<u64>) -> Self
+pub fn skidact_net::NetConfig::with_stream_receive_window_bytes(self, core::option::Option<u32>) -> Self
+pub fn skidact_net::NetConfig::with_stream_timeout(self, core::time::Duration) -> Self
+pub fn skidact_net::NetConfig::with_ticket_issuer(self, skidact_core::auth::keypair::NodeId) -> Self
+pub fn skidact_net::NetConfig::with_ticket_issuers(self, alloc::vec::Vec<skidact_core::auth::keypair::NodeId>) -> Self
+pub fn skidact_net::NetConfig::with_transport_mode(self, skidact_net::TransportMode) -> Self
+pub fn skidact_net::NetConfig::with_uni_send_bytes_budget(self, core::option::Option<usize>) -> Self
+impl core::clone::Clone for skidact_net::NetConfig
+pub fn skidact_net::NetConfig::clone(&self) -> Self
+impl core::default::Default for skidact_net::NetConfig
+pub fn skidact_net::NetConfig::default() -> Self
+impl core::fmt::Debug for skidact_net::NetConfig
+pub fn skidact_net::NetConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_net::NetConfig
+impl core::marker::Freeze for skidact_net::NetConfig
+impl core::marker::Move for skidact_net::NetConfig
+impl core::marker::Send for skidact_net::NetConfig
+impl core::marker::Sync for skidact_net::NetConfig
+impl core::marker::Unpin for skidact_net::NetConfig
+impl core::marker::UnsafeUnpin for skidact_net::NetConfig
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::NetConfig
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::NetConfig
+pub struct skidact_net::NetError
+impl skidact_net::NetError
+pub fn skidact_net::NetError::auth_category(&self) -> core::option::Option<skidact_core::auth::error::AuthErrorKind>
+pub fn skidact_net::NetError::detail(&self) -> core::option::Option<&str>
+pub fn skidact_net::NetError::is_auth(&self) -> bool
+pub fn skidact_net::NetError::is_retryable(&self) -> bool
+pub fn skidact_net::NetError::kind(&self) -> skidact_net::NetErrorKind
+impl core::convert::From<skidact_core::auth::error::AuthError> for skidact_net::NetError
+pub fn skidact_net::NetError::from(skidact_core::auth::error::AuthError) -> Self
+impl core::error::Error for skidact_net::NetError
+pub fn skidact_net::NetError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for skidact_net::NetError
+pub fn skidact_net::NetError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_net::NetError
+pub fn skidact_net::NetError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_net::NetError
+impl core::marker::Freeze for skidact_net::NetError
+impl core::marker::Move for skidact_net::NetError
+impl core::marker::Send for skidact_net::NetError
+impl core::marker::Sync for skidact_net::NetError
+impl core::marker::Unpin for skidact_net::NetError
+impl core::marker::UnsafeUnpin for skidact_net::NetError
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::NetError
+impl !core::panic::unwind_safe::UnwindSafe for skidact_net::NetError
+pub struct skidact_net::NetNode
+impl skidact_net::NetNode
+pub async fn skidact_net::NetNode::accept_peer(&self) -> core::result::Result<skidact_net::PeerSession, skidact_net::NetError>
+pub fn skidact_net::NetNode::add_ticket_issuer(&self, skidact_core::auth::keypair::NodeId)
+pub fn skidact_net::NetNode::allow_peer(&self, skidact_core::auth::keypair::NodeId)
+pub async fn skidact_net::NetNode::bind(&skidact_core::auth::keypair::NodeKeypair, alloc::rcs::arc::Arc<skidact_core::auth::revocation::RevocationSet>, skidact_net::NetConfig) -> core::result::Result<Self, skidact_net::NetError>
+pub async fn skidact_net::NetNode::close(&self)
+pub async fn skidact_net::NetNode::connect_invite(&self, &skidact_net::Invite) -> core::result::Result<skidact_net::PeerSession, skidact_net::NetError>
+pub async fn skidact_net::NetNode::connect_peer(&self, &skidact_net::PeerAddr, impl core::convert::Into<skidact_core::secret::SecretBytes>) -> core::result::Result<skidact_net::PeerSession, skidact_net::NetError>
+pub fn skidact_net::NetNode::mint_invite(&self, &skidact_core::auth::keypair::NodeKeypair, skidact_core::auth::keypair::NodeId, u64, alloc::vec::Vec<alloc::string::String>) -> core::result::Result<skidact_core::secret::SecretString, skidact_net::NetError>
+pub async fn skidact_net::NetNode::network_change(&self)
+pub fn skidact_net::NetNode::node_id(&self) -> skidact_core::auth::keypair::NodeId
+pub fn skidact_net::NetNode::peer_addr(&self) -> skidact_net::PeerAddr
+pub fn skidact_net::NetNode::remove_ticket_issuer(&self, &skidact_core::auth::keypair::NodeId)
+pub fn skidact_net::NetNode::revoke_peer(&self, &skidact_core::auth::keypair::NodeId)
+pub async fn skidact_net::NetNode::wait_online(&self, core::time::Duration) -> core::result::Result<(), skidact_net::NetError>
+impl core::fmt::Debug for skidact_net::NetNode
+pub fn skidact_net::NetNode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_net::NetNode
+pub fn skidact_net::NetNode::drop(&mut self)
+impl core::marker::Forget for skidact_net::NetNode
+impl !core::marker::Freeze for skidact_net::NetNode
+impl core::marker::Move for skidact_net::NetNode
+impl core::marker::Send for skidact_net::NetNode
+impl core::marker::Sync for skidact_net::NetNode
+impl core::marker::Unpin for skidact_net::NetNode
+impl core::marker::UnsafeUnpin for skidact_net::NetNode
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::NetNode
+impl !core::panic::unwind_safe::UnwindSafe for skidact_net::NetNode
+pub struct skidact_net::PeerAddr(_)
+impl skidact_net::PeerAddr
+pub fn skidact_net::PeerAddr::decode(&str) -> core::result::Result<Self, skidact_net::NetError>
+pub fn skidact_net::PeerAddr::decode_with_options(&str, bool) -> core::result::Result<Self, skidact_net::NetError>
+pub fn skidact_net::PeerAddr::direct_addrs(&self) -> alloc::vec::Vec<core::net::socket_addr::SocketAddr>
+pub fn skidact_net::PeerAddr::encode(&self) -> core::result::Result<alloc::string::String, skidact_net::NetError>
+pub fn skidact_net::PeerAddr::encode_with_options(&self, bool) -> core::result::Result<alloc::string::String, skidact_net::NetError>
+pub fn skidact_net::PeerAddr::from_parts(skidact_core::auth::keypair::NodeId, alloc::vec::Vec<alloc::string::String>, alloc::vec::Vec<core::net::socket_addr::SocketAddr>, bool) -> core::result::Result<Self, skidact_net::NetError>
+pub fn skidact_net::PeerAddr::node_id(&self) -> skidact_core::auth::keypair::NodeId
+pub fn skidact_net::PeerAddr::relay_urls(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::clone::Clone for skidact_net::PeerAddr
+pub fn skidact_net::PeerAddr::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::PeerAddr
+impl core::cmp::PartialEq for skidact_net::PeerAddr
+pub fn skidact_net::PeerAddr::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::PeerAddr
+pub fn skidact_net::PeerAddr::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_net::PeerAddr
+impl core::marker::Forget for skidact_net::PeerAddr
+impl core::marker::Freeze for skidact_net::PeerAddr
+impl core::marker::Move for skidact_net::PeerAddr
+impl core::marker::Send for skidact_net::PeerAddr
+impl core::marker::Sync for skidact_net::PeerAddr
+impl core::marker::Unpin for skidact_net::PeerAddr
+impl core::marker::UnsafeUnpin for skidact_net::PeerAddr
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::PeerAddr
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::PeerAddr
+pub struct skidact_net::PeerLink
+impl skidact_net::PeerLink
+pub async fn skidact_net::PeerLink::call(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>) -> core::result::Result<skidact_core::bytes::SharedBytes, skidact_net::RpcCallError>
+pub async fn skidact_net::PeerLink::dial_invite(alloc::rcs::arc::Arc<skidact_net::NetNode>, &skidact_net::Invite) -> core::result::Result<Self, skidact_net::NetError>
+pub async fn skidact_net::PeerLink::dial_with_addr_refresh<F, Fut>(alloc::rcs::arc::Arc<skidact_net::NetNode>, F) -> core::result::Result<Self, skidact_net::NetError> where F: core::ops::function::FnMut() -> Fut + core::marker::Send + 'static, Fut: core::future::future::Future<Output = core::result::Result<skidact_net::Invite, skidact_net::NetError>> + core::marker::Send + 'static
+pub async fn skidact_net::PeerLink::dial_with_refresh<F, Fut>(alloc::rcs::arc::Arc<skidact_net::NetNode>, skidact_net::PeerAddr, F) -> core::result::Result<Self, skidact_net::NetError> where F: core::ops::function::FnMut() -> Fut + core::marker::Send + 'static, Fut: core::future::future::Future<Output = core::result::Result<skidact_core::secret::SecretBytes, skidact_net::NetError>> + core::marker::Send + 'static
+pub fn skidact_net::PeerLink::max_datagram_payload_size(&self, &str) -> core::option::Option<usize>
+pub fn skidact_net::PeerLink::max_datagram_size(&self) -> core::option::Option<usize>
+pub fn skidact_net::PeerLink::path_rtt(&self) -> core::option::Option<core::time::Duration>
+pub fn skidact_net::PeerLink::send_datagram(&self, &str, &[u8]) -> core::result::Result<(), skidact_net::UniSendError>
+pub async fn skidact_net::PeerLink::send_uni(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>) -> core::result::Result<(), skidact_net::UniSendError>
+pub async fn skidact_net::PeerLink::send_uni_with_priority(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>, i32) -> core::result::Result<(), skidact_net::UniSendError>
+pub async fn skidact_net::PeerLink::shutdown(&self)
+pub fn skidact_net::PeerLink::state(&self) -> skidact_net::LinkState
+pub fn skidact_net::PeerLink::transport_stats(&self) -> core::option::Option<skidact_net::TransportStats>
+pub fn skidact_net::PeerLink::try_send_uni(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>) -> core::result::Result<(), skidact_net::UniSendError>
+pub fn skidact_net::PeerLink::try_send_uni_with_priority(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>, i32) -> core::result::Result<(), skidact_net::UniSendError>
+pub fn skidact_net::PeerLink::uni_send_failures(&self) -> u64
+pub fn skidact_net::PeerLink::watch_state(&self) -> skidact_net::LinkStateWatcher
+impl skidact_net::PeerLink
+pub fn skidact_net::PeerLink::open_datagram_receiver(&self, usize, core::option::Option<alloc::vec::Vec<alloc::string::String>>) -> skidact_net::DatagramReceiver
+pub fn skidact_net::PeerLink::open_uni_receiver(&self, skidact_net::UniBackpressure) -> skidact_net::UniReceiver
+pub fn skidact_net::PeerLink::open_uni_receiver_filtered(&self, skidact_net::UniBackpressure, alloc::vec::Vec<alloc::string::String>) -> skidact_net::UniReceiver
+impl core::fmt::Debug for skidact_net::PeerLink
+pub fn skidact_net::PeerLink::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_net::PeerLink
+pub fn skidact_net::PeerLink::drop(&mut self)
+impl core::marker::Forget for skidact_net::PeerLink
+impl !core::marker::Freeze for skidact_net::PeerLink
+impl core::marker::Move for skidact_net::PeerLink
+impl core::marker::Send for skidact_net::PeerLink
+impl core::marker::Sync for skidact_net::PeerLink
+impl core::marker::Unpin for skidact_net::PeerLink
+impl core::marker::UnsafeUnpin for skidact_net::PeerLink
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::PeerLink
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::PeerLink
+pub struct skidact_net::PeerSession
+impl skidact_net::PeerSession
+pub fn skidact_net::PeerSession::allow_pub(&self) -> core::option::Option<&[alloc::string::String]>
+pub fn skidact_net::PeerSession::can_pub(&self, &str) -> bool
+pub fn skidact_net::PeerSession::expires_at_unix_s(&self) -> core::option::Option<u64>
+pub fn skidact_net::PeerSession::flags(&self) -> core::option::Option<u8>
+pub fn skidact_net::PeerSession::iat_unix_s(&self) -> core::option::Option<u64>
+pub fn skidact_net::PeerSession::issuer_id(&self) -> core::option::Option<skidact_core::auth::keypair::NodeId>
+pub fn skidact_net::PeerSession::peer_id(&self) -> skidact_core::auth::keypair::NodeId
+pub fn skidact_net::PeerSession::subject_id(&self) -> core::option::Option<skidact_core::auth::keypair::NodeId>
+pub fn skidact_net::PeerSession::ticket_id(&self) -> core::option::Option<skidact_core::auth::keypair::TicketId>
+pub fn skidact_net::PeerSession::uni_send_failures(&self) -> u64
+impl skidact_net::PeerSession
+pub async fn skidact_net::PeerSession::call(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>) -> core::result::Result<skidact_core::bytes::SharedBytes, skidact_net::RpcCallError>
+impl skidact_net::PeerSession
+pub fn skidact_net::PeerSession::max_datagram_payload_size(&self, &str) -> core::option::Option<usize>
+pub fn skidact_net::PeerSession::max_datagram_size(&self) -> core::option::Option<usize>
+pub fn skidact_net::PeerSession::open_datagram_receiver(&self, usize, core::option::Option<alloc::vec::Vec<alloc::string::String>>) -> skidact_net::DatagramReceiver
+pub fn skidact_net::PeerSession::send_datagram(&self, &str, &[u8]) -> core::result::Result<(), skidact_net::UniSendError>
+impl skidact_net::PeerSession
+pub fn skidact_net::PeerSession::open_uni_receiver(&self, skidact_net::UniBackpressure) -> skidact_net::UniReceiver
+pub fn skidact_net::PeerSession::open_uni_receiver_filtered(&self, skidact_net::UniBackpressure, alloc::vec::Vec<alloc::string::String>) -> skidact_net::UniReceiver
+pub async fn skidact_net::PeerSession::send_uni(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>) -> core::result::Result<(), skidact_net::UniSendError>
+pub async fn skidact_net::PeerSession::send_uni_with_priority(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>, i32) -> core::result::Result<(), skidact_net::UniSendError>
+pub fn skidact_net::PeerSession::try_send_uni(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>) -> core::result::Result<(), skidact_net::UniSendError>
+pub fn skidact_net::PeerSession::try_send_uni_with_priority(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>, i32) -> core::result::Result<(), skidact_net::UniSendError>
+impl skidact_net::PeerSession
+pub fn skidact_net::PeerSession::path_rtt(&self) -> core::option::Option<core::time::Duration>
+pub fn skidact_net::PeerSession::transport_stats(&self) -> core::option::Option<skidact_net::TransportStats>
+impl skidact_net::PeerSession
+pub fn skidact_net::PeerSession::serve<F, Fut>(&self, F) where F: core::ops::function::Fn(skidact_core::auth::keypair::NodeId, alloc::string::String, skidact_core::bytes::SharedBytes) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<skidact_core::bytes::SharedBytes, alloc::string::String>> + core::marker::Send + 'static
+pub async fn skidact_net::PeerSession::shutdown(&self)
+pub async fn skidact_net::PeerSession::wait_closed(&self) -> skidact_net::DisconnectReason
+impl core::fmt::Debug for skidact_net::PeerSession
+pub fn skidact_net::PeerSession::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_net::PeerSession
+pub fn skidact_net::PeerSession::drop(&mut self)
+impl core::marker::Forget for skidact_net::PeerSession
+impl !core::marker::Freeze for skidact_net::PeerSession
+impl core::marker::Move for skidact_net::PeerSession
+impl core::marker::Send for skidact_net::PeerSession
+impl core::marker::Sync for skidact_net::PeerSession
+impl core::marker::Unpin for skidact_net::PeerSession
+impl core::marker::UnsafeUnpin for skidact_net::PeerSession
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::PeerSession
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::PeerSession
+pub struct skidact_net::RpcCallError
+impl skidact_net::RpcCallError
+pub fn skidact_net::RpcCallError::auth_category(&self) -> core::option::Option<skidact_core::auth::error::AuthErrorKind>
+pub fn skidact_net::RpcCallError::detail(&self) -> core::option::Option<&str>
+pub fn skidact_net::RpcCallError::is_not_sent(&self) -> bool
+pub fn skidact_net::RpcCallError::is_outcome_unknown(&self) -> bool
+pub fn skidact_net::RpcCallError::kind(&self) -> skidact_net::RpcCallErrorKind
+impl core::error::Error for skidact_net::RpcCallError
+pub fn skidact_net::RpcCallError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for skidact_net::RpcCallError
+pub fn skidact_net::RpcCallError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_net::RpcCallError
+pub fn skidact_net::RpcCallError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_net::RpcCallError
+impl core::marker::Freeze for skidact_net::RpcCallError
+impl core::marker::Move for skidact_net::RpcCallError
+impl core::marker::Send for skidact_net::RpcCallError
+impl core::marker::Sync for skidact_net::RpcCallError
+impl core::marker::Unpin for skidact_net::RpcCallError
+impl core::marker::UnsafeUnpin for skidact_net::RpcCallError
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::RpcCallError
+impl !core::panic::unwind_safe::UnwindSafe for skidact_net::RpcCallError
+pub struct skidact_net::TransportStats
+impl skidact_net::TransportStats
+pub fn skidact_net::TransportStats::bandwidth_estimate(&self) -> core::option::Option<u64>
+pub fn skidact_net::TransportStats::congestion_events(&self) -> u64
+pub fn skidact_net::TransportStats::current_mtu(&self) -> u16
+pub fn skidact_net::TransportStats::cwnd(&self) -> u64
+pub fn skidact_net::TransportStats::is_relay(&self) -> bool
+pub fn skidact_net::TransportStats::lost_bytes(&self) -> u64
+pub fn skidact_net::TransportStats::lost_packets(&self) -> u64
+pub fn skidact_net::TransportStats::path_id(&self) -> u64
+pub fn skidact_net::TransportStats::rtt(&self) -> core::time::Duration
+pub fn skidact_net::TransportStats::sent_bytes(&self) -> u64
+pub fn skidact_net::TransportStats::sent_packets(&self) -> u64
+impl core::clone::Clone for skidact_net::TransportStats
+pub fn skidact_net::TransportStats::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::TransportStats
+impl core::cmp::PartialEq for skidact_net::TransportStats
+pub fn skidact_net::TransportStats::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::TransportStats
+pub fn skidact_net::TransportStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_net::TransportStats
+impl core::marker::Forget for skidact_net::TransportStats
+impl core::marker::Freeze for skidact_net::TransportStats
+impl core::marker::Move for skidact_net::TransportStats
+impl core::marker::Send for skidact_net::TransportStats
+impl core::marker::Sync for skidact_net::TransportStats
+impl core::marker::Unpin for skidact_net::TransportStats
+impl core::marker::UnsafeUnpin for skidact_net::TransportStats
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::TransportStats
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::TransportStats
+pub struct skidact_net::UniFrame
+impl skidact_net::UniFrame
+pub fn skidact_net::UniFrame::into_payload(self) -> skidact_core::bytes::SharedBytes
+pub fn skidact_net::UniFrame::payload(&self) -> &skidact_core::bytes::SharedBytes
+pub fn skidact_net::UniFrame::peer_id(&self) -> skidact_core::auth::keypair::NodeId
+pub fn skidact_net::UniFrame::seq(&self) -> u64
+pub fn skidact_net::UniFrame::topic(&self) -> &str
+impl core::clone::Clone for skidact_net::UniFrame
+pub fn skidact_net::UniFrame::clone(&self) -> Self
+impl core::cmp::Eq for skidact_net::UniFrame
+impl core::cmp::PartialEq for skidact_net::UniFrame
+pub fn skidact_net::UniFrame::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_net::UniFrame
+pub fn skidact_net::UniFrame::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_net::UniFrame
+impl core::marker::Forget for skidact_net::UniFrame
+impl core::marker::Freeze for skidact_net::UniFrame
+impl core::marker::Move for skidact_net::UniFrame
+impl core::marker::Send for skidact_net::UniFrame
+impl core::marker::Sync for skidact_net::UniFrame
+impl core::marker::Unpin for skidact_net::UniFrame
+impl core::marker::UnsafeUnpin for skidact_net::UniFrame
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::UniFrame
+impl !core::panic::unwind_safe::UnwindSafe for skidact_net::UniFrame
+pub struct skidact_net::UniReceiver
+impl skidact_net::UniReceiver
+pub fn skidact_net::UniReceiver::capacity(&self) -> usize
+pub fn skidact_net::UniReceiver::dropped_count(&self) -> u64
+pub async fn skidact_net::UniReceiver::recv(&mut self) -> core::option::Option<skidact_net::UniFrame>
+pub fn skidact_net::UniReceiver::try_recv(&mut self) -> core::option::Option<skidact_net::UniFrame>
+impl core::fmt::Debug for skidact_net::UniReceiver
+pub fn skidact_net::UniReceiver::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_net::UniReceiver
+pub fn skidact_net::UniReceiver::drop(&mut self)
+impl core::marker::Forget for skidact_net::UniReceiver
+impl core::marker::Freeze for skidact_net::UniReceiver
+impl core::marker::Move for skidact_net::UniReceiver
+impl core::marker::Send for skidact_net::UniReceiver
+impl core::marker::Sync for skidact_net::UniReceiver
+impl core::marker::Unpin for skidact_net::UniReceiver
+impl core::marker::UnsafeUnpin for skidact_net::UniReceiver
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_net::UniReceiver
+impl core::panic::unwind_safe::UnwindSafe for skidact_net::UniReceiver
+pub struct skidact_net::UniSendError
+impl skidact_net::UniSendError
+pub fn skidact_net::UniSendError::detail(&self) -> core::option::Option<&str>
+pub fn skidact_net::UniSendError::kind(&self) -> skidact_net::UniSendErrorKind
+impl core::error::Error for skidact_net::UniSendError
+pub fn skidact_net::UniSendError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for skidact_net::UniSendError
+pub fn skidact_net::UniSendError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_net::UniSendError
+pub fn skidact_net::UniSendError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_net::UniSendError
+impl core::marker::Freeze for skidact_net::UniSendError
+impl core::marker::Move for skidact_net::UniSendError
+impl core::marker::Send for skidact_net::UniSendError
+impl core::marker::Sync for skidact_net::UniSendError
+impl core::marker::Unpin for skidact_net::UniSendError
+impl core::marker::UnsafeUnpin for skidact_net::UniSendError
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_net::UniSendError
+impl !core::panic::unwind_safe::UnwindSafe for skidact_net::UniSendError
