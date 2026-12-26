@@ -9,6 +9,7 @@ pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SharedBytes
     Vec::<u8>::deserialize(d).map(SharedBytes::from)
 }
 
+#[cfg(feature = "clipboard")]
 pub(crate) mod option {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use skidact_core::SharedBytes;
