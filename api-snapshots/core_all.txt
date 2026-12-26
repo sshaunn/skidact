@@ -1,0 +1,647 @@
+pub mod skidact_core
+pub mod skidact_core::auth
+#[non_exhaustive] pub enum skidact_core::auth::AuthErrorKind
+pub skidact_core::auth::AuthErrorKind::BadFormat
+pub skidact_core::auth::AuthErrorKind::BadSignature
+pub skidact_core::auth::AuthErrorKind::ClockAnomaly
+pub skidact_core::auth::AuthErrorKind::Expired
+pub skidact_core::auth::AuthErrorKind::InsecurePermissions
+pub skidact_core::auth::AuthErrorKind::InvalidPattern
+pub skidact_core::auth::AuthErrorKind::Io
+pub skidact_core::auth::AuthErrorKind::LockPoisoned
+pub skidact_core::auth::AuthErrorKind::NonCanonicalOrder
+pub skidact_core::auth::AuthErrorKind::NotYetValid
+pub skidact_core::auth::AuthErrorKind::PolicyDenied
+pub skidact_core::auth::AuthErrorKind::RevocationFull
+pub skidact_core::auth::AuthErrorKind::RevokedOrReplayed
+pub skidact_core::auth::AuthErrorKind::RngFailed
+pub skidact_core::auth::AuthErrorKind::TooManyPatterns
+pub skidact_core::auth::AuthErrorKind::TtlExceeded
+pub skidact_core::auth::AuthErrorKind::UnsupportedPlatform
+pub skidact_core::auth::AuthErrorKind::UnsupportedVersion
+pub skidact_core::auth::AuthErrorKind::WrongIssuer
+pub skidact_core::auth::AuthErrorKind::WrongSubject
+impl core::clone::Clone for skidact_core::auth::AuthErrorKind
+pub fn skidact_core::auth::AuthErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::auth::AuthErrorKind
+impl core::cmp::PartialEq for skidact_core::auth::AuthErrorKind
+pub fn skidact_core::auth::AuthErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_core::auth::AuthErrorKind
+pub fn skidact_core::auth::AuthErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_core::auth::AuthErrorKind
+pub fn skidact_core::auth::AuthErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_core::auth::AuthErrorKind
+impl core::marker::StructuralPartialEq for skidact_core::auth::AuthErrorKind
+impl core::marker::Forget for skidact_core::auth::AuthErrorKind
+impl core::marker::Freeze for skidact_core::auth::AuthErrorKind
+impl core::marker::Move for skidact_core::auth::AuthErrorKind
+impl core::marker::Send for skidact_core::auth::AuthErrorKind
+impl core::marker::Sync for skidact_core::auth::AuthErrorKind
+impl core::marker::Unpin for skidact_core::auth::AuthErrorKind
+impl core::marker::UnsafeUnpin for skidact_core::auth::AuthErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::AuthErrorKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::AuthErrorKind
+pub struct skidact_core::auth::AuthError
+impl skidact_core::auth::AuthError
+pub fn skidact_core::auth::AuthError::is_expired(&self) -> bool
+pub fn skidact_core::auth::AuthError::is_revoked(&self) -> bool
+pub fn skidact_core::auth::AuthError::kind(&self) -> skidact_core::auth::AuthErrorKind
+pub fn skidact_core::auth::AuthError::unsupported_version(&self) -> core::option::Option<u8>
+impl core::convert::From<core::io::error::Error> for skidact_core::auth::AuthError
+pub fn skidact_core::auth::AuthError::from(core::io::error::Error) -> Self
+impl core::error::Error for skidact_core::auth::AuthError
+pub fn skidact_core::auth::AuthError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for skidact_core::auth::AuthError
+pub fn skidact_core::auth::AuthError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_core::auth::AuthError
+pub fn skidact_core::auth::AuthError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::auth::AuthError
+impl core::marker::Freeze for skidact_core::auth::AuthError
+impl core::marker::Move for skidact_core::auth::AuthError
+impl core::marker::Send for skidact_core::auth::AuthError
+impl core::marker::Sync for skidact_core::auth::AuthError
+impl core::marker::Unpin for skidact_core::auth::AuthError
+impl core::marker::UnsafeUnpin for skidact_core::auth::AuthError
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::AuthError
+impl !core::panic::unwind_safe::UnwindSafe for skidact_core::auth::AuthError
+pub struct skidact_core::auth::NodeId(_)
+impl skidact_core::auth::NodeId
+pub const fn skidact_core::auth::NodeId::as_bytes(&self) -> &[u8; 32]
+pub const fn skidact_core::auth::NodeId::from_bytes([u8; 32]) -> Self
+pub fn skidact_core::auth::NodeId::from_hex(&str) -> core::result::Result<Self, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::NodeId::to_hex(&self) -> alloc::string::String
+pub fn skidact_core::auth::NodeId::verify(&self, &[u8], &[u8; 64]) -> core::result::Result<(), skidact_core::auth::AuthError>
+impl core::clone::Clone for skidact_core::auth::NodeId
+pub fn skidact_core::auth::NodeId::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::auth::NodeId
+impl core::cmp::Ord for skidact_core::auth::NodeId
+pub fn skidact_core::auth::NodeId::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for skidact_core::auth::NodeId
+pub fn skidact_core::auth::NodeId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_core::auth::NodeId
+pub fn skidact_core::auth::NodeId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for skidact_core::auth::NodeId
+pub fn skidact_core::auth::NodeId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_core::auth::NodeId
+pub fn skidact_core::auth::NodeId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_core::auth::NodeId
+pub fn skidact_core::auth::NodeId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_core::auth::NodeId
+impl core::marker::StructuralPartialEq for skidact_core::auth::NodeId
+impl core::marker::Forget for skidact_core::auth::NodeId
+impl core::marker::Freeze for skidact_core::auth::NodeId
+impl core::marker::Move for skidact_core::auth::NodeId
+impl core::marker::Send for skidact_core::auth::NodeId
+impl core::marker::Sync for skidact_core::auth::NodeId
+impl core::marker::Unpin for skidact_core::auth::NodeId
+impl core::marker::UnsafeUnpin for skidact_core::auth::NodeId
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::NodeId
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::NodeId
+pub struct skidact_core::auth::NodeKeypair(_)
+impl skidact_core::auth::NodeKeypair
+pub fn skidact_core::auth::NodeKeypair::from_bytes(&[u8; 32]) -> Self
+pub fn skidact_core::auth::NodeKeypair::generate() -> core::result::Result<Self, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::NodeKeypair::id(&self) -> skidact_core::auth::NodeId
+pub fn skidact_core::auth::NodeKeypair::sign(&self, &[u8]) -> [u8; 64]
+pub fn skidact_core::auth::NodeKeypair::to_bytes(&self) -> skidact_core::SecretBytes
+impl core::fmt::Debug for skidact_core::auth::NodeKeypair
+pub fn skidact_core::auth::NodeKeypair::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::auth::NodeKeypair
+impl core::marker::Freeze for skidact_core::auth::NodeKeypair
+impl core::marker::Move for skidact_core::auth::NodeKeypair
+impl core::marker::Send for skidact_core::auth::NodeKeypair
+impl core::marker::Sync for skidact_core::auth::NodeKeypair
+impl core::marker::Unpin for skidact_core::auth::NodeKeypair
+impl core::marker::UnsafeUnpin for skidact_core::auth::NodeKeypair
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::NodeKeypair
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::NodeKeypair
+pub struct skidact_core::auth::RevocationSet
+impl skidact_core::auth::RevocationSet
+pub fn skidact_core::auth::RevocationSet::capacity(&self) -> usize
+pub fn skidact_core::auth::RevocationSet::high_water_unix_s(&self) -> u64
+pub fn skidact_core::auth::RevocationSet::is_revoked(&self, &skidact_core::auth::TicketId) -> bool
+pub fn skidact_core::auth::RevocationSet::new() -> Self
+pub fn skidact_core::auth::RevocationSet::revoke(&self, skidact_core::auth::TicketId, u64, u64) -> core::result::Result<(), skidact_core::auth::AuthError>
+pub fn skidact_core::auth::RevocationSet::with_capacity(usize) -> Self
+pub fn skidact_core::auth::RevocationSet::with_wal(impl core::convert::Into<std::path::PathBuf>) -> core::result::Result<Self, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::RevocationSet::with_wal_at(impl core::convert::Into<std::path::PathBuf>, u64) -> core::result::Result<Self, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::RevocationSet::with_wal_at_capacity(impl core::convert::Into<std::path::PathBuf>, u64, usize) -> core::result::Result<Self, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::RevocationSet::with_wal_capacity(impl core::convert::Into<std::path::PathBuf>, usize) -> core::result::Result<Self, skidact_core::auth::AuthError>
+impl core::default::Default for skidact_core::auth::RevocationSet
+pub fn skidact_core::auth::RevocationSet::default() -> Self
+impl core::fmt::Debug for skidact_core::auth::RevocationSet
+pub fn skidact_core::auth::RevocationSet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::auth::RevocationSet
+impl !core::marker::Freeze for skidact_core::auth::RevocationSet
+impl core::marker::Move for skidact_core::auth::RevocationSet
+impl core::marker::Send for skidact_core::auth::RevocationSet
+impl core::marker::Sync for skidact_core::auth::RevocationSet
+impl core::marker::Unpin for skidact_core::auth::RevocationSet
+impl core::marker::UnsafeUnpin for skidact_core::auth::RevocationSet
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::RevocationSet
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::RevocationSet
+pub struct skidact_core::auth::TicketId(_)
+impl skidact_core::auth::TicketId
+pub const fn skidact_core::auth::TicketId::as_bytes(&self) -> &[u8; 16]
+pub const fn skidact_core::auth::TicketId::from_bytes([u8; 16]) -> Self
+pub fn skidact_core::auth::TicketId::from_hex(&str) -> core::result::Result<Self, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::TicketId::to_hex(&self) -> alloc::string::String
+impl core::clone::Clone for skidact_core::auth::TicketId
+pub fn skidact_core::auth::TicketId::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::auth::TicketId
+impl core::cmp::Ord for skidact_core::auth::TicketId
+pub fn skidact_core::auth::TicketId::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for skidact_core::auth::TicketId
+pub fn skidact_core::auth::TicketId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_core::auth::TicketId
+pub fn skidact_core::auth::TicketId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for skidact_core::auth::TicketId
+pub fn skidact_core::auth::TicketId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_core::auth::TicketId
+pub fn skidact_core::auth::TicketId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_core::auth::TicketId
+pub fn skidact_core::auth::TicketId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_core::auth::TicketId
+impl core::marker::StructuralPartialEq for skidact_core::auth::TicketId
+impl core::marker::Forget for skidact_core::auth::TicketId
+impl core::marker::Freeze for skidact_core::auth::TicketId
+impl core::marker::Move for skidact_core::auth::TicketId
+impl core::marker::Send for skidact_core::auth::TicketId
+impl core::marker::Sync for skidact_core::auth::TicketId
+impl core::marker::Unpin for skidact_core::auth::TicketId
+impl core::marker::UnsafeUnpin for skidact_core::auth::TicketId
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::TicketId
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::TicketId
+pub struct skidact_core::auth::UnverifiedTicket
+impl skidact_core::auth::UnverifiedTicket
+pub fn skidact_core::auth::UnverifiedTicket::decode(&[u8]) -> core::result::Result<Self, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::UnverifiedTicket::flags(&self) -> u8
+pub fn skidact_core::auth::UnverifiedTicket::issue(&skidact_core::auth::NodeKeypair, skidact_core::auth::NodeId, skidact_core::auth::TicketId, u64, u64, u8, alloc::vec::Vec<alloc::string::String>) -> core::result::Result<skidact_core::SecretBytes, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::UnverifiedTicket::issuer_id(&self) -> skidact_core::auth::NodeId
+pub fn skidact_core::auth::UnverifiedTicket::verify(&self, &skidact_core::auth::NodeId, &skidact_core::auth::NodeId, u64, &skidact_core::auth::RevocationSet, skidact_core::auth::VerifyOptions) -> core::result::Result<skidact_core::auth::VerifiedTicket, skidact_core::auth::AuthError>
+impl core::clone::Clone for skidact_core::auth::UnverifiedTicket
+pub fn skidact_core::auth::UnverifiedTicket::clone(&self) -> Self
+impl core::fmt::Debug for skidact_core::auth::UnverifiedTicket
+pub fn skidact_core::auth::UnverifiedTicket::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::auth::UnverifiedTicket
+impl core::marker::Freeze for skidact_core::auth::UnverifiedTicket
+impl core::marker::Move for skidact_core::auth::UnverifiedTicket
+impl core::marker::Send for skidact_core::auth::UnverifiedTicket
+impl core::marker::Sync for skidact_core::auth::UnverifiedTicket
+impl core::marker::Unpin for skidact_core::auth::UnverifiedTicket
+impl core::marker::UnsafeUnpin for skidact_core::auth::UnverifiedTicket
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::UnverifiedTicket
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::UnverifiedTicket
+pub struct skidact_core::auth::VerifiedTicket
+impl skidact_core::auth::VerifiedTicket
+pub fn skidact_core::auth::VerifiedTicket::allow_pub(&self) -> &[alloc::string::String]
+pub fn skidact_core::auth::VerifiedTicket::can_pub(&self, &str) -> bool
+pub fn skidact_core::auth::VerifiedTicket::expires_at_unix_s(&self) -> u64
+pub fn skidact_core::auth::VerifiedTicket::flags(&self) -> u8
+pub fn skidact_core::auth::VerifiedTicket::iat_unix_s(&self) -> u64
+pub fn skidact_core::auth::VerifiedTicket::issuer_id(&self) -> skidact_core::auth::NodeId
+pub fn skidact_core::auth::VerifiedTicket::subject_id(&self) -> skidact_core::auth::NodeId
+pub fn skidact_core::auth::VerifiedTicket::ticket_id(&self) -> skidact_core::auth::TicketId
+impl core::clone::Clone for skidact_core::auth::VerifiedTicket
+pub fn skidact_core::auth::VerifiedTicket::clone(&self) -> Self
+impl core::fmt::Debug for skidact_core::auth::VerifiedTicket
+pub fn skidact_core::auth::VerifiedTicket::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::auth::VerifiedTicket
+impl core::marker::Freeze for skidact_core::auth::VerifiedTicket
+impl core::marker::Move for skidact_core::auth::VerifiedTicket
+impl core::marker::Send for skidact_core::auth::VerifiedTicket
+impl core::marker::Sync for skidact_core::auth::VerifiedTicket
+impl core::marker::Unpin for skidact_core::auth::VerifiedTicket
+impl core::marker::UnsafeUnpin for skidact_core::auth::VerifiedTicket
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::VerifiedTicket
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::VerifiedTicket
+#[non_exhaustive] pub struct skidact_core::auth::VerifyOptions
+impl skidact_core::auth::VerifyOptions
+pub const fn skidact_core::auth::VerifyOptions::burn(self, bool) -> Self
+pub const fn skidact_core::auth::VerifyOptions::is_burn(&self) -> bool
+pub const fn skidact_core::auth::VerifyOptions::is_require_one_time(&self) -> bool
+pub const fn skidact_core::auth::VerifyOptions::new() -> Self
+pub const fn skidact_core::auth::VerifyOptions::require_one_time(self, bool) -> Self
+impl core::clone::Clone for skidact_core::auth::VerifyOptions
+pub fn skidact_core::auth::VerifyOptions::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::auth::VerifyOptions
+impl core::cmp::PartialEq for skidact_core::auth::VerifyOptions
+pub fn skidact_core::auth::VerifyOptions::eq(&self, &Self) -> bool
+impl core::default::Default for skidact_core::auth::VerifyOptions
+pub fn skidact_core::auth::VerifyOptions::default() -> Self
+impl core::fmt::Debug for skidact_core::auth::VerifyOptions
+pub fn skidact_core::auth::VerifyOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_core::auth::VerifyOptions
+impl core::marker::StructuralPartialEq for skidact_core::auth::VerifyOptions
+impl core::marker::Forget for skidact_core::auth::VerifyOptions
+impl core::marker::Freeze for skidact_core::auth::VerifyOptions
+impl core::marker::Move for skidact_core::auth::VerifyOptions
+impl core::marker::Send for skidact_core::auth::VerifyOptions
+impl core::marker::Sync for skidact_core::auth::VerifyOptions
+impl core::marker::Unpin for skidact_core::auth::VerifyOptions
+impl core::marker::UnsafeUnpin for skidact_core::auth::VerifyOptions
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::auth::VerifyOptions
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::auth::VerifyOptions
+pub const skidact_core::auth::FLAG_ONE_TIME: u8
+pub const skidact_core::auth::MAX_REVOCATIONS: usize
+pub const skidact_core::auth::MAX_TICKET_BYTES: usize
+pub const skidact_core::auth::MAX_TOPIC_LEN: usize
+pub const skidact_core::auth::TICKET_MAGIC: [u8; 4]
+pub const skidact_core::auth::TICKET_VERSION: u8
+pub fn skidact_core::auth::decode_hex(&str) -> core::result::Result<alloc::vec::Vec<u8>, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::encode_hex(&[u8]) -> alloc::string::String
+pub fn skidact_core::auth::load_or_create_keypair(&std::path::Path) -> core::result::Result<skidact_core::auth::NodeKeypair, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::random_ticket_id() -> core::result::Result<skidact_core::auth::TicketId, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::read_secret_file(&std::path::Path) -> core::result::Result<skidact_core::SecretString, skidact_core::auth::AuthError>
+pub fn skidact_core::auth::validate_topic_name(&str) -> bool
+pub fn skidact_core::auth::write_secret_file(&std::path::Path, &[u8]) -> core::result::Result<(), skidact_core::auth::AuthError>
+pub mod skidact_core::canonical
+#[non_exhaustive] pub enum skidact_core::canonical::StrictJsonErrorKind
+pub skidact_core::canonical::StrictJsonErrorKind::DepthExceeded
+pub skidact_core::canonical::StrictJsonErrorKind::DuplicateKey
+pub skidact_core::canonical::StrictJsonErrorKind::InputTooLarge
+pub skidact_core::canonical::StrictJsonErrorKind::InvalidJson
+pub skidact_core::canonical::StrictJsonErrorKind::UnsafeNumber
+impl core::clone::Clone for skidact_core::canonical::StrictJsonErrorKind
+pub fn skidact_core::canonical::StrictJsonErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::canonical::StrictJsonErrorKind
+impl core::cmp::PartialEq for skidact_core::canonical::StrictJsonErrorKind
+pub fn skidact_core::canonical::StrictJsonErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_core::canonical::StrictJsonErrorKind
+pub fn skidact_core::canonical::StrictJsonErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_core::canonical::StrictJsonErrorKind
+pub fn skidact_core::canonical::StrictJsonErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_core::canonical::StrictJsonErrorKind
+impl core::marker::StructuralPartialEq for skidact_core::canonical::StrictJsonErrorKind
+impl core::marker::Forget for skidact_core::canonical::StrictJsonErrorKind
+impl core::marker::Freeze for skidact_core::canonical::StrictJsonErrorKind
+impl core::marker::Move for skidact_core::canonical::StrictJsonErrorKind
+impl core::marker::Send for skidact_core::canonical::StrictJsonErrorKind
+impl core::marker::Sync for skidact_core::canonical::StrictJsonErrorKind
+impl core::marker::Unpin for skidact_core::canonical::StrictJsonErrorKind
+impl core::marker::UnsafeUnpin for skidact_core::canonical::StrictJsonErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::canonical::StrictJsonErrorKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::canonical::StrictJsonErrorKind
+pub struct skidact_core::canonical::StrictJsonError
+impl skidact_core::canonical::StrictJsonError
+pub fn skidact_core::canonical::StrictJsonError::duplicate_key(&self) -> core::option::Option<&str>
+pub fn skidact_core::canonical::StrictJsonError::kind(&self) -> skidact_core::canonical::StrictJsonErrorKind
+impl core::error::Error for skidact_core::canonical::StrictJsonError
+impl core::fmt::Debug for skidact_core::canonical::StrictJsonError
+pub fn skidact_core::canonical::StrictJsonError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_core::canonical::StrictJsonError
+pub fn skidact_core::canonical::StrictJsonError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::canonical::StrictJsonError
+impl core::marker::Freeze for skidact_core::canonical::StrictJsonError
+impl core::marker::Move for skidact_core::canonical::StrictJsonError
+impl core::marker::Send for skidact_core::canonical::StrictJsonError
+impl core::marker::Sync for skidact_core::canonical::StrictJsonError
+impl core::marker::Unpin for skidact_core::canonical::StrictJsonError
+impl core::marker::UnsafeUnpin for skidact_core::canonical::StrictJsonError
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::canonical::StrictJsonError
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::canonical::StrictJsonError
+pub const skidact_core::canonical::MAX_JSON_BYTES: usize
+pub const skidact_core::canonical::MAX_JSON_DEPTH: usize
+pub const skidact_core::canonical::MAX_SAFE_INT: i64
+pub fn skidact_core::canonical::action_digest(&skidact_core::auth::NodeId, &str, &[u8; 32], &str, &str) -> core::result::Result<[u8; 32], skidact_core::canonical::StrictJsonError>
+pub fn skidact_core::canonical::action_topic(&[u8; 32]) -> alloc::string::String
+pub fn skidact_core::canonical::canonicalize_json_str(&str) -> core::result::Result<alloc::string::String, skidact_core::canonical::StrictJsonError>
+pub fn skidact_core::canonical::schema_hash(&str) -> core::result::Result<[u8; 32], skidact_core::canonical::StrictJsonError>
+pub mod skidact_core::clock
+pub struct skidact_core::clock::FakeClock
+impl skidact_core::clock::FakeClock
+pub fn skidact_core::clock::FakeClock::advance_ms(&self, u64)
+pub fn skidact_core::clock::FakeClock::advance_s(&self, u64)
+pub fn skidact_core::clock::FakeClock::new(u64, u64) -> Self
+pub fn skidact_core::clock::FakeClock::now_unix_s(&self) -> u64
+pub fn skidact_core::clock::FakeClock::set_ms(&self, u64)
+pub fn skidact_core::clock::FakeClock::set_unix_s(&self, u64)
+impl core::default::Default for skidact_core::clock::FakeClock
+pub fn skidact_core::clock::FakeClock::default() -> Self
+impl core::fmt::Debug for skidact_core::clock::FakeClock
+pub fn skidact_core::clock::FakeClock::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl skidact_core::clock::MonoClock for skidact_core::clock::FakeClock
+pub fn skidact_core::clock::FakeClock::now_ms(&self) -> u64
+impl core::marker::Forget for skidact_core::clock::FakeClock
+impl !core::marker::Freeze for skidact_core::clock::FakeClock
+impl core::marker::Move for skidact_core::clock::FakeClock
+impl core::marker::Send for skidact_core::clock::FakeClock
+impl core::marker::Sync for skidact_core::clock::FakeClock
+impl core::marker::Unpin for skidact_core::clock::FakeClock
+impl core::marker::UnsafeUnpin for skidact_core::clock::FakeClock
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::clock::FakeClock
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::clock::FakeClock
+pub struct skidact_core::clock::StdMonoClock
+impl skidact_core::clock::StdMonoClock
+pub fn skidact_core::clock::StdMonoClock::new() -> Self
+impl core::clone::Clone for skidact_core::clock::StdMonoClock
+pub fn skidact_core::clock::StdMonoClock::clone(&self) -> Self
+impl core::default::Default for skidact_core::clock::StdMonoClock
+pub fn skidact_core::clock::StdMonoClock::default() -> Self
+impl core::fmt::Debug for skidact_core::clock::StdMonoClock
+pub fn skidact_core::clock::StdMonoClock::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for skidact_core::clock::StdMonoClock
+impl skidact_core::clock::MonoClock for skidact_core::clock::StdMonoClock
+pub fn skidact_core::clock::StdMonoClock::now_ms(&self) -> u64
+impl core::marker::Forget for skidact_core::clock::StdMonoClock
+impl core::marker::Freeze for skidact_core::clock::StdMonoClock
+impl core::marker::Move for skidact_core::clock::StdMonoClock
+impl core::marker::Send for skidact_core::clock::StdMonoClock
+impl core::marker::Sync for skidact_core::clock::StdMonoClock
+impl core::marker::Unpin for skidact_core::clock::StdMonoClock
+impl core::marker::UnsafeUnpin for skidact_core::clock::StdMonoClock
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::clock::StdMonoClock
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::clock::StdMonoClock
+pub trait skidact_core::clock::MonoClock: core::marker::Send + core::marker::Sync
+pub fn skidact_core::clock::MonoClock::now_ms(&self) -> u64
+impl skidact_core::clock::MonoClock for skidact_core::clock::FakeClock
+pub fn skidact_core::clock::FakeClock::now_ms(&self) -> u64
+impl skidact_core::clock::MonoClock for skidact_core::clock::StdMonoClock
+pub fn skidact_core::clock::StdMonoClock::now_ms(&self) -> u64
+impl<T: skidact_core::clock::MonoClock + ?core::marker::Sized> skidact_core::clock::MonoClock for &T
+pub fn &T::now_ms(&self) -> u64
+impl<T: skidact_core::clock::MonoClock + ?core::marker::Sized> skidact_core::clock::MonoClock for alloc::boxed::Box<T>
+pub fn alloc::boxed::Box<T>::now_ms(&self) -> u64
+impl<T: skidact_core::clock::MonoClock + ?core::marker::Sized> skidact_core::clock::MonoClock for alloc::rcs::arc::Arc<T>
+pub fn alloc::rcs::arc::Arc<T>::now_ms(&self) -> u64
+pub mod skidact_core::gate
+#[non_exhaustive] pub enum skidact_core::gate::ApprovalStatus
+#[non_exhaustive] pub skidact_core::gate::ApprovalStatus::Approved
+pub skidact_core::gate::ApprovalStatus::Approved::approver_id: skidact_core::auth::NodeId
+pub skidact_core::gate::ApprovalStatus::Approved::ticket_bytes: skidact_core::SecretBytes
+pub skidact_core::gate::ApprovalStatus::Denied
+pub skidact_core::gate::ApprovalStatus::Executing
+pub skidact_core::gate::ApprovalStatus::Expired
+pub skidact_core::gate::ApprovalStatus::Pending
+impl skidact_core::gate::ApprovalStatus
+pub fn skidact_core::gate::ApprovalStatus::approved(impl core::convert::Into<skidact_core::SecretBytes>, skidact_core::auth::NodeId) -> Self
+impl core::clone::Clone for skidact_core::gate::ApprovalStatus
+pub fn skidact_core::gate::ApprovalStatus::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::gate::ApprovalStatus
+impl core::cmp::PartialEq for skidact_core::gate::ApprovalStatus
+pub fn skidact_core::gate::ApprovalStatus::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_core::gate::ApprovalStatus
+pub fn skidact_core::gate::ApprovalStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for skidact_core::gate::ApprovalStatus
+impl core::marker::Forget for skidact_core::gate::ApprovalStatus
+impl core::marker::Freeze for skidact_core::gate::ApprovalStatus
+impl core::marker::Move for skidact_core::gate::ApprovalStatus
+impl core::marker::Send for skidact_core::gate::ApprovalStatus
+impl core::marker::Sync for skidact_core::gate::ApprovalStatus
+impl core::marker::Unpin for skidact_core::gate::ApprovalStatus
+impl core::marker::UnsafeUnpin for skidact_core::gate::ApprovalStatus
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::gate::ApprovalStatus
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::gate::ApprovalStatus
+#[non_exhaustive] pub enum skidact_core::gate::GateErrorKind
+pub skidact_core::gate::GateErrorKind::AlreadyExecuting
+pub skidact_core::gate::GateErrorKind::AlreadyExists
+pub skidact_core::gate::GateErrorKind::AuthDenied
+pub skidact_core::gate::GateErrorKind::Denied
+pub skidact_core::gate::GateErrorKind::Expired
+pub skidact_core::gate::GateErrorKind::InvalidTicket
+pub skidact_core::gate::GateErrorKind::LockPoisoned
+pub skidact_core::gate::GateErrorKind::NotFound
+pub skidact_core::gate::GateErrorKind::NotPending
+pub skidact_core::gate::GateErrorKind::PeerMismatch
+pub skidact_core::gate::GateErrorKind::RngFailed
+pub skidact_core::gate::GateErrorKind::StillPending
+pub skidact_core::gate::GateErrorKind::StoreFull
+impl core::clone::Clone for skidact_core::gate::GateErrorKind
+pub fn skidact_core::gate::GateErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::gate::GateErrorKind
+impl core::cmp::PartialEq for skidact_core::gate::GateErrorKind
+pub fn skidact_core::gate::GateErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_core::gate::GateErrorKind
+pub fn skidact_core::gate::GateErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_core::gate::GateErrorKind
+pub fn skidact_core::gate::GateErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_core::gate::GateErrorKind
+impl core::marker::StructuralPartialEq for skidact_core::gate::GateErrorKind
+impl core::marker::Forget for skidact_core::gate::GateErrorKind
+impl core::marker::Freeze for skidact_core::gate::GateErrorKind
+impl core::marker::Move for skidact_core::gate::GateErrorKind
+impl core::marker::Send for skidact_core::gate::GateErrorKind
+impl core::marker::Sync for skidact_core::gate::GateErrorKind
+impl core::marker::Unpin for skidact_core::gate::GateErrorKind
+impl core::marker::UnsafeUnpin for skidact_core::gate::GateErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::gate::GateErrorKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::gate::GateErrorKind
+pub struct skidact_core::gate::ApprovalVerifier
+impl skidact_core::gate::ApprovalVerifier
+pub fn skidact_core::gate::ApprovalVerifier::dry_run_verify(&self, &[u8], &skidact_core::auth::NodeId, &str, u64) -> core::result::Result<skidact_core::gate::VerifiedApproval, skidact_core::gate::GateError>
+pub fn skidact_core::gate::ApprovalVerifier::is_approver(&self, &skidact_core::auth::NodeId) -> bool
+pub fn skidact_core::gate::ApprovalVerifier::new(alloc::vec::Vec<skidact_core::auth::NodeId>, alloc::rcs::arc::Arc<skidact_core::auth::RevocationSet>) -> Self
+pub fn skidact_core::gate::ApprovalVerifier::verify_and_burn(&self, &[u8], &skidact_core::auth::NodeId, &str, u64) -> core::result::Result<skidact_core::gate::VerifiedApproval, skidact_core::gate::GateError>
+impl core::fmt::Debug for skidact_core::gate::ApprovalVerifier
+pub fn skidact_core::gate::ApprovalVerifier::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::gate::ApprovalVerifier
+impl core::marker::Freeze for skidact_core::gate::ApprovalVerifier
+impl core::marker::Move for skidact_core::gate::ApprovalVerifier
+impl core::marker::Send for skidact_core::gate::ApprovalVerifier
+impl core::marker::Sync for skidact_core::gate::ApprovalVerifier
+impl core::marker::Unpin for skidact_core::gate::ApprovalVerifier
+impl core::marker::UnsafeUnpin for skidact_core::gate::ApprovalVerifier
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::gate::ApprovalVerifier
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::gate::ApprovalVerifier
+pub struct skidact_core::gate::ExecutionLease<M>
+impl<M> skidact_core::gate::ExecutionLease<M>
+pub fn skidact_core::gate::ExecutionLease<M>::approval(&self) -> &skidact_core::gate::PendingApproval<M>
+pub fn skidact_core::gate::ExecutionLease<M>::approver_id(&self) -> skidact_core::auth::NodeId
+pub fn skidact_core::gate::ExecutionLease<M>::into_approval(self) -> skidact_core::gate::PendingApproval<M>
+pub fn skidact_core::gate::ExecutionLease<M>::ticket_bytes(&self) -> &[u8]
+pub fn skidact_core::gate::ExecutionLease<M>::ticket_secret(&self) -> &skidact_core::SecretBytes
+impl<M: core::fmt::Debug> core::fmt::Debug for skidact_core::gate::ExecutionLease<M>
+pub fn skidact_core::gate::ExecutionLease<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for skidact_core::gate::ExecutionLease<M>
+impl<M> core::marker::Freeze for skidact_core::gate::ExecutionLease<M> where M: core::marker::Freeze
+impl<M> core::marker::Move for skidact_core::gate::ExecutionLease<M>
+impl<M> core::marker::Send for skidact_core::gate::ExecutionLease<M> where M: core::marker::Send
+impl<M> core::marker::Sync for skidact_core::gate::ExecutionLease<M> where M: core::marker::Send + core::marker::Sync
+impl<M> core::marker::Unpin for skidact_core::gate::ExecutionLease<M> where M: core::marker::Unpin
+impl<M> core::marker::UnsafeUnpin for skidact_core::gate::ExecutionLease<M> where M: core::marker::UnsafeUnpin
+impl<M> core::panic::unwind_safe::RefUnwindSafe for skidact_core::gate::ExecutionLease<M> where M: core::panic::unwind_safe::RefUnwindSafe
+impl<M> core::panic::unwind_safe::UnwindSafe for skidact_core::gate::ExecutionLease<M> where M: core::panic::unwind_safe::UnwindSafe
+pub struct skidact_core::gate::GateError
+impl skidact_core::gate::GateError
+pub fn skidact_core::gate::GateError::kind(&self) -> skidact_core::gate::GateErrorKind
+impl core::error::Error for skidact_core::gate::GateError
+pub fn skidact_core::gate::GateError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for skidact_core::gate::GateError
+pub fn skidact_core::gate::GateError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_core::gate::GateError
+pub fn skidact_core::gate::GateError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::gate::GateError
+impl core::marker::Freeze for skidact_core::gate::GateError
+impl core::marker::Move for skidact_core::gate::GateError
+impl core::marker::Send for skidact_core::gate::GateError
+impl core::marker::Sync for skidact_core::gate::GateError
+impl core::marker::Unpin for skidact_core::gate::GateError
+impl core::marker::UnsafeUnpin for skidact_core::gate::GateError
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_core::gate::GateError
+impl !core::panic::unwind_safe::UnwindSafe for skidact_core::gate::GateError
+pub struct skidact_core::gate::PendingApproval<M>
+impl<M> skidact_core::gate::PendingApproval<M>
+pub fn skidact_core::gate::PendingApproval<M>::action_name(&self) -> &str
+pub fn skidact_core::gate::PendingApproval<M>::approval_id(&self) -> &str
+pub fn skidact_core::gate::PendingApproval<M>::expires_at_unix_s(&self) -> u64
+pub fn skidact_core::gate::PendingApproval<M>::into_meta(self) -> M
+pub fn skidact_core::gate::PendingApproval<M>::meta(&self) -> &M
+pub fn skidact_core::gate::PendingApproval<M>::new(alloc::string::String, skidact_core::auth::NodeId, alloc::string::String, [u8; 32], u64, M) -> Self
+pub fn skidact_core::gate::PendingApproval<M>::peer_id(&self) -> skidact_core::auth::NodeId
+pub fn skidact_core::gate::PendingApproval<M>::schema_hash(&self) -> &[u8; 32]
+pub fn skidact_core::gate::PendingApproval<M>::status(&self) -> &skidact_core::gate::ApprovalStatus
+impl<M: core::clone::Clone> core::clone::Clone for skidact_core::gate::PendingApproval<M>
+pub fn skidact_core::gate::PendingApproval<M>::clone(&self) -> Self
+impl<M: core::fmt::Debug> core::fmt::Debug for skidact_core::gate::PendingApproval<M>
+pub fn skidact_core::gate::PendingApproval<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for skidact_core::gate::PendingApproval<M>
+impl<M> core::marker::Freeze for skidact_core::gate::PendingApproval<M> where M: core::marker::Freeze
+impl<M> core::marker::Move for skidact_core::gate::PendingApproval<M>
+impl<M> core::marker::Send for skidact_core::gate::PendingApproval<M> where M: core::marker::Send
+impl<M> core::marker::Sync for skidact_core::gate::PendingApproval<M> where M: core::marker::Sync
+impl<M> core::marker::Unpin for skidact_core::gate::PendingApproval<M> where M: core::marker::Unpin
+impl<M> core::marker::UnsafeUnpin for skidact_core::gate::PendingApproval<M> where M: core::marker::UnsafeUnpin
+impl<M> core::panic::unwind_safe::RefUnwindSafe for skidact_core::gate::PendingApproval<M> where M: core::panic::unwind_safe::RefUnwindSafe
+impl<M> core::panic::unwind_safe::UnwindSafe for skidact_core::gate::PendingApproval<M> where M: core::panic::unwind_safe::UnwindSafe
+pub struct skidact_core::gate::PendingApprovalStore<M>
+impl<M: core::clone::Clone> skidact_core::gate::PendingApprovalStore<M>
+pub fn skidact_core::gate::PendingApprovalStore<M>::capacity(&self) -> usize
+pub fn skidact_core::gate::PendingApprovalStore<M>::get(&self, &str, u64) -> core::result::Result<core::option::Option<skidact_core::gate::PendingApproval<M>>, skidact_core::gate::GateError>
+pub fn skidact_core::gate::PendingApprovalStore<M>::insert(&self, skidact_core::gate::PendingApproval<M>, u64) -> core::result::Result<(), skidact_core::gate::GateError>
+pub fn skidact_core::gate::PendingApprovalStore<M>::list_pending(&self, u64) -> core::result::Result<alloc::vec::Vec<skidact_core::gate::PendingApproval<M>>, skidact_core::gate::GateError>
+pub fn skidact_core::gate::PendingApprovalStore<M>::new(usize) -> Self
+pub fn skidact_core::gate::PendingApprovalStore<M>::new_approval_id() -> core::result::Result<alloc::string::String, skidact_core::gate::GateError>
+pub fn skidact_core::gate::PendingApprovalStore<M>::remove_completed(&self, &str) -> core::result::Result<(), skidact_core::gate::GateError>
+pub fn skidact_core::gate::PendingApprovalStore<M>::revert_to_approved(&self, &str, impl core::convert::Into<skidact_core::SecretBytes>, skidact_core::auth::NodeId) -> core::result::Result<(), skidact_core::gate::GateError>
+pub fn skidact_core::gate::PendingApprovalStore<M>::set_approved(&self, &str, impl core::convert::Into<skidact_core::SecretBytes>, skidact_core::auth::NodeId, u64) -> core::result::Result<(), skidact_core::gate::GateError>
+pub fn skidact_core::gate::PendingApprovalStore<M>::set_denied(&self, &str, u64) -> core::result::Result<(), skidact_core::gate::GateError>
+pub fn skidact_core::gate::PendingApprovalStore<M>::try_begin_execute(&self, &str, &skidact_core::auth::NodeId, u64) -> core::result::Result<skidact_core::gate::ExecutionLease<M>, skidact_core::gate::GateError>
+impl<M: core::clone::Clone> core::default::Default for skidact_core::gate::PendingApprovalStore<M>
+pub fn skidact_core::gate::PendingApprovalStore<M>::default() -> Self
+impl<M> core::fmt::Debug for skidact_core::gate::PendingApprovalStore<M>
+pub fn skidact_core::gate::PendingApprovalStore<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for skidact_core::gate::PendingApprovalStore<M>
+impl<M> core::marker::Freeze for skidact_core::gate::PendingApprovalStore<M>
+impl<M> core::marker::Move for skidact_core::gate::PendingApprovalStore<M>
+impl<M> core::marker::Send for skidact_core::gate::PendingApprovalStore<M> where M: core::marker::Send
+impl<M> core::marker::Sync for skidact_core::gate::PendingApprovalStore<M> where M: core::marker::Send
+impl<M> core::marker::Unpin for skidact_core::gate::PendingApprovalStore<M>
+impl<M> core::marker::UnsafeUnpin for skidact_core::gate::PendingApprovalStore<M>
+impl<M> core::panic::unwind_safe::RefUnwindSafe for skidact_core::gate::PendingApprovalStore<M>
+impl<M> core::panic::unwind_safe::UnwindSafe for skidact_core::gate::PendingApprovalStore<M>
+pub struct skidact_core::gate::VerifiedApproval
+impl skidact_core::gate::VerifiedApproval
+pub fn skidact_core::gate::VerifiedApproval::approver_id(&self) -> skidact_core::auth::NodeId
+pub fn skidact_core::gate::VerifiedApproval::ticket(&self) -> &skidact_core::auth::VerifiedTicket
+impl core::clone::Clone for skidact_core::gate::VerifiedApproval
+pub fn skidact_core::gate::VerifiedApproval::clone(&self) -> Self
+impl core::fmt::Debug for skidact_core::gate::VerifiedApproval
+pub fn skidact_core::gate::VerifiedApproval::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for skidact_core::gate::VerifiedApproval
+impl core::marker::Freeze for skidact_core::gate::VerifiedApproval
+impl core::marker::Move for skidact_core::gate::VerifiedApproval
+impl core::marker::Send for skidact_core::gate::VerifiedApproval
+impl core::marker::Sync for skidact_core::gate::VerifiedApproval
+impl core::marker::Unpin for skidact_core::gate::VerifiedApproval
+impl core::marker::UnsafeUnpin for skidact_core::gate::VerifiedApproval
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::gate::VerifiedApproval
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::gate::VerifiedApproval
+pub const skidact_core::gate::MAX_APPROVAL_TTL_S: u64
+pub const skidact_core::gate::MAX_PENDING_APPROVALS: usize
+pub struct skidact_core::SecretBytes(_)
+impl skidact_core::SecretBytes
+pub fn skidact_core::SecretBytes::expose_bytes(&self) -> &[u8]
+pub fn skidact_core::SecretBytes::from_array<const N: usize>([u8; N]) -> Self
+pub fn skidact_core::SecretBytes::is_empty(&self) -> bool
+pub fn skidact_core::SecretBytes::len(&self) -> usize
+pub fn skidact_core::SecretBytes::new(alloc::vec::Vec<u8>) -> Self
+impl core::clone::Clone for skidact_core::SecretBytes
+pub fn skidact_core::SecretBytes::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::SecretBytes
+impl core::cmp::PartialEq for skidact_core::SecretBytes
+pub fn skidact_core::SecretBytes::eq(&self, &Self) -> bool
+impl core::convert::From<alloc::vec::Vec<u8>> for skidact_core::SecretBytes
+pub fn skidact_core::SecretBytes::from(alloc::vec::Vec<u8>) -> Self
+impl core::fmt::Debug for skidact_core::SecretBytes
+pub fn skidact_core::SecretBytes::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_core::SecretBytes
+pub fn skidact_core::SecretBytes::drop(&mut self)
+impl core::marker::Forget for skidact_core::SecretBytes
+impl core::marker::Freeze for skidact_core::SecretBytes
+impl core::marker::Move for skidact_core::SecretBytes
+impl core::marker::Send for skidact_core::SecretBytes
+impl core::marker::Sync for skidact_core::SecretBytes
+impl core::marker::Unpin for skidact_core::SecretBytes
+impl core::marker::UnsafeUnpin for skidact_core::SecretBytes
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::SecretBytes
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::SecretBytes
+pub struct skidact_core::SecretString(_)
+impl skidact_core::SecretString
+pub fn skidact_core::SecretString::expose_str(&self) -> &str
+pub fn skidact_core::SecretString::is_empty(&self) -> bool
+pub fn skidact_core::SecretString::len(&self) -> usize
+pub fn skidact_core::SecretString::new(alloc::string::String) -> Self
+impl core::clone::Clone for skidact_core::SecretString
+pub fn skidact_core::SecretString::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::SecretString
+impl core::cmp::PartialEq for skidact_core::SecretString
+pub fn skidact_core::SecretString::eq(&self, &Self) -> bool
+impl core::convert::From<alloc::string::String> for skidact_core::SecretString
+pub fn skidact_core::SecretString::from(alloc::string::String) -> Self
+impl core::fmt::Debug for skidact_core::SecretString
+pub fn skidact_core::SecretString::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for skidact_core::SecretString
+pub fn skidact_core::SecretString::drop(&mut self)
+impl core::marker::Forget for skidact_core::SecretString
+impl core::marker::Freeze for skidact_core::SecretString
+impl core::marker::Move for skidact_core::SecretString
+impl core::marker::Send for skidact_core::SecretString
+impl core::marker::Sync for skidact_core::SecretString
+impl core::marker::Unpin for skidact_core::SecretString
+impl core::marker::UnsafeUnpin for skidact_core::SecretString
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_core::SecretString
+impl core::panic::unwind_safe::UnwindSafe for skidact_core::SecretString
+pub struct skidact_core::SharedBytes
+impl skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::as_slice(&self) -> &[u8]
+pub fn skidact_core::SharedBytes::copy_from_slice(&[u8]) -> Self
+pub fn skidact_core::SharedBytes::from_owner<T: core::convert::AsRef<[u8]> + core::marker::Send + core::marker::Sync + 'static>(T) -> Self
+pub const fn skidact_core::SharedBytes::from_static(&'static [u8]) -> Self
+pub fn skidact_core::SharedBytes::is_empty(&self) -> bool
+pub fn skidact_core::SharedBytes::len(&self) -> usize
+pub const fn skidact_core::SharedBytes::new() -> Self
+pub fn skidact_core::SharedBytes::to_vec(&self) -> alloc::vec::Vec<u8>
+pub fn skidact_core::SharedBytes::try_slice(&self, core::ops::range::Range<usize>) -> core::option::Option<Self>
+impl core::clone::Clone for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::clone(&self) -> Self
+impl core::cmp::Eq for skidact_core::SharedBytes
+impl core::cmp::PartialEq for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::eq(&self, &Self) -> bool
+impl core::convert::AsRef<[u8]> for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::as_ref(&self) -> &[u8]
+impl core::convert::From<&'static [u8]> for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::from(&'static [u8]) -> Self
+impl core::convert::From<alloc::boxed::Box<[u8]>> for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::from(alloc::boxed::Box<[u8]>) -> Self
+impl core::convert::From<alloc::rcs::arc::Arc<[u8]>> for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::from(alloc::rcs::arc::Arc<[u8]>) -> Self
+impl core::convert::From<alloc::vec::Vec<u8>> for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::from(alloc::vec::Vec<u8>) -> Self
+impl core::default::Default for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::default() -> Self
+impl core::fmt::Debug for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_core::SharedBytes
+pub fn skidact_core::SharedBytes::hash<H: core::hash::Hasher>(&self, &mut H)
+impl core::ops::deref::Deref for skidact_core::SharedBytes
+pub type skidact_core::SharedBytes::Target = [u8]
+pub fn skidact_core::SharedBytes::deref(&self) -> &Self::Target
+impl core::marker::Forget for skidact_core::SharedBytes
+impl core::marker::Freeze for skidact_core::SharedBytes
+impl core::marker::Move for skidact_core::SharedBytes
+impl core::marker::Send for skidact_core::SharedBytes
+impl core::marker::Sync for skidact_core::SharedBytes
+impl core::marker::Unpin for skidact_core::SharedBytes
+impl core::marker::UnsafeUnpin for skidact_core::SharedBytes
+impl !core::panic::unwind_safe::RefUnwindSafe for skidact_core::SharedBytes
+impl !core::panic::unwind_safe::UnwindSafe for skidact_core::SharedBytes
