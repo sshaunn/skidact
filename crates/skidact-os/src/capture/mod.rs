@@ -34,6 +34,7 @@ pub(crate) struct CapturePlan {
     #[cfg(target_os = "macos")]
     pub validated_crop: Option<DisplayBounds>,
     pub content_rect: DisplayBounds,
+    #[cfg(any(target_os = "macos", feature = "mock"))]
     pub scale_factor_milli: u32,
     #[cfg(feature = "mock")]
     pub bytes_per_row: u32,
@@ -112,6 +113,7 @@ pub(crate) fn plan_capture_frame(
         #[cfg(target_os = "macos")]
         validated_crop,
         content_rect,
+        #[cfg(any(target_os = "macos", feature = "mock"))]
         scale_factor_milli: (scale * 1000.0).round().max(1000.0) as u32,
         #[cfg(feature = "mock")]
         bytes_per_row,

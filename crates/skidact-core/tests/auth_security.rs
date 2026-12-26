@@ -872,18 +872,21 @@ fn p2_20_sig_before_revocation_epoch_noop_revoke_and_0400_key() {
     );
 
     // 4. Owner read-only key file (0o400) is accepted, while group/world perms (0o440) are rejected.
-    let tmp = TempDir::new("ro_key_0400");
-    let key_dir = tmp.path().join("keys");
-    let kp = load_or_create_keypair(&key_dir).unwrap();
-    let key_path = key_dir.join("node.key");
-    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    assert_eq!(load_or_create_keypair(&key_dir).unwrap().id(), kp.id());
+    #[cfg(unix)]
+    {
+        let tmp = TempDir::new("ro_key_0400");
+        let key_dir = tmp.path().join("keys");
+        let kp = load_or_create_keypair(&key_dir).unwrap();
+        let key_path = key_dir.join("node.key");
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(load_or_create_keypair(&key_dir).unwrap().id(), kp.id());
 
-    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o440)).unwrap();
-    assert_eq!(
-        load_or_create_keypair(&key_dir).unwrap_err().kind(),
-        AuthErrorKind::InsecurePermissions
-    );
-    // Restore 0o600 so TempDir cleanup succeeds cleanly.
-    let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o440)).unwrap();
+        assert_eq!(
+            load_or_create_keypair(&key_dir).unwrap_err().kind(),
+            AuthErrorKind::InsecurePermissions
+        );
+        // Restore 0o600 so TempDir cleanup succeeds cleanly.
+        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+    }
 }
