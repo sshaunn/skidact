@@ -9,6 +9,7 @@
     all(target_os = "macos", feature = "ax")
 ))]
 
+#[cfg(unix)]
 use std::process::Command;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

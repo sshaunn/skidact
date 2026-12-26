@@ -198,6 +198,7 @@ pub(crate) fn read_x11_selection(
     conn.flush()?;
 
     let deadline = Instant::now() + READ_TIMEOUT;
+    let (_tx, rx) = std::sync::mpsc::channel::<()>();
     loop {
         if let Some(ev) = conn.poll_for_event()? {
             if let Event::SelectionNotify(sn) = ev
@@ -219,7 +220,7 @@ pub(crate) fn read_x11_selection(
             if Instant::now() >= deadline {
                 return Err(OsError::timeout());
             }
-            std::thread::sleep(Duration::from_millis(5));
+            let _ = rx.recv_timeout(Duration::from_millis(5));
         }
     }
 }
