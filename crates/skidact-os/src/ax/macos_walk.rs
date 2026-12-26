@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
@@ -11,7 +11,8 @@ use crate::ax::macos_win::{
 };
 use crate::ax::sanitize::sanitize_text;
 use crate::ax::{
-    AxBounds, AxConfig, AxFilter, AxNode, AxRole, AxSnapshot, AxValue, ElementHandle, WindowId,
+    AxBounds, AxConfig, AxFilter, AxNode, AxRole, AxSnapshot, AxValue, ElementHandle, WalkBudget,
+    WindowId,
 };
 use crate::error::OsError;
 
@@ -30,21 +31,6 @@ pub(crate) struct WorkerState {
     pub(crate) config: AxConfig,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) handles: HandleStore<HandleEntry>,
-}
-
-struct WalkCtx<'a> {
-    window: WindowId,
-    bounds: AxBounds,
-    filter: Option<&'a AxFilter>,
-    epoch: u64,
-    deadline: Instant,
-    cancel: &'a AtomicBool,
-    next_id: usize,
-    visited: usize,
-    max_visited: usize,
-    max_handles_per_window: usize,
-    table: HashMap<String, (u64, usize, HandleEntry)>,
-    truncated: bool,
 }
 
 fn cf_as_bool(v: &cf::Type) -> Option<bool> {
@@ -108,15 +94,17 @@ pub(crate) fn handle_snapshot(
     window: WindowId,
     bounds: AxBounds,
     filter: Option<&AxFilter>,
+    call_cancel: &AtomicBool,
 ) -> Result<AxSnapshot, OsError> {
     let win_elem = resolve_ax_window(window)?;
-    snapshot_from_elem(state, window, &win_elem, bounds, filter, false)
+    snapshot_from_elem(state, window, &win_elem, bounds, filter, false, call_cancel)
 }
 
 pub(crate) fn handle_snapshot_subtree(
     state: &mut WorkerState,
     handle: &str,
     bounds: AxBounds,
+    call_cancel: &AtomicBool,
 ) -> Result<AxSnapshot, OsError> {
     let (window, elem) = {
         let ent = state
@@ -130,7 +118,7 @@ pub(crate) fn handle_snapshot_subtree(
         }
         (ent.window, el)
     };
-    snapshot_from_elem(state, window, &elem, bounds, None, true)
+    snapshot_from_elem(state, window, &elem, bounds, None, true, call_cancel)
 }
 
 fn snapshot_from_elem(
@@ -140,54 +128,34 @@ fn snapshot_from_elem(
     bounds: AxBounds,
     filter: Option<&AxFilter>,
     merge_handles: bool,
+    call_cancel: &AtomicBool,
 ) -> Result<AxSnapshot, OsError> {
-    let bounds = bounds.clamp_with_config(state.config);
-    let active_filter = filter.filter(|f| f.is_active());
-    state.epoch = state.epoch.saturating_add(1);
-    let epoch = state.epoch;
-    let max_visited = if active_filter.is_some() {
-        bounds.max_nodes().saturating_mul(8).min(4096)
-    } else {
-        bounds.max_nodes()
-    };
     let cancel = Arc::clone(&state.cancel);
-    let mut ctx = WalkCtx {
-        window,
-        bounds,
-        filter: active_filter,
-        epoch,
-        deadline: Instant::now() + WALK_DEADLINE,
-        cancel: &cancel,
-        next_id: 0,
-        visited: 0,
-        max_visited,
-        max_handles_per_window: state.config.max_handles_per_window(),
-        table: HashMap::new(),
-        truncated: false,
-    };
-    let root = walk_ax(root_elem, 1, &mut ctx)
-        .unwrap_or_else(|| AxNode::new(ElementHandle::new(format!("e{epoch}:n0")), "AXWindow"));
-    if merge_handles {
-        state.handles.merge_window(
-            window,
-            ctx.table,
-            state.config.max_handles(),
-            state.config.max_handles_per_window(),
-        );
-    } else {
-        state
-            .handles
-            .insert_window(window, ctx.table, state.config.max_handles());
-    }
-    Ok(AxSnapshot::new(window, epoch, ctx.truncated, root))
+    let mut budget = WalkBudget::new(window, bounds, filter, &mut state.epoch, state.config)
+        .with_abort(Instant::now() + WALK_DEADLINE, &cancel, call_cancel);
+    let mut table: HashMap<String, (u64, usize, HandleEntry)> = HashMap::new();
+    let root = walk_ax(root_elem, 1, &mut budget, &mut table);
+    Ok(budget.finish_snapshot(
+        &mut state.handles,
+        table,
+        state.config,
+        merge_handles,
+        root,
+        "AXWindow",
+    ))
 }
 
-fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<AxNode> {
-    if ctx.cancel.load(Ordering::Relaxed) {
-        ctx.truncated = true;
+fn walk_ax(
+    elem: &ax::UiElement,
+    depth: usize,
+    budget: &mut WalkBudget<'_>,
+    table: &mut HashMap<String, (u64, usize, HandleEntry)>,
+) -> Option<AxNode> {
+    if budget.is_cancelled() {
+        budget.truncated = true;
         return None;
     }
-    ctx.visited = ctx.visited.saturating_add(1);
+    budget.visited = budget.visited.saturating_add(1);
     let _ = elem.set_messaging_timeout_secs(0.5);
     let (role, subrole) = read_role_and_subrole(elem);
     let actions: Vec<String> = elem
@@ -195,7 +163,7 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         .map(|arr| arr.iter().map(|a| a.to_string()).collect())
         .unwrap_or_default();
     let canonical_role = AxRole::from_platform_role(&role);
-    let is_match = ctx
+    let is_match = budget
         .filter
         .is_none_or(|f| f.matches(&canonical_role, &actions));
 
@@ -205,18 +173,15 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
 
     // Pre-order handle allocation ensures root & ancestors never become phantom handles when children hit the cap.
     let handle = if depth == 1 || is_match {
-        if ctx.next_id < ctx.bounds.max_nodes() && ctx.table.len() < ctx.max_handles_per_window {
-            let id = ctx.next_id;
-            ctx.next_id = ctx.next_id.saturating_add(1);
-            let h = format!("e{}:n{id}", ctx.epoch);
-            ctx.table.insert(
+        if let Some((id, h)) = budget.alloc_handle(table.len()) {
+            table.insert(
                 h.clone(),
                 (
-                    ctx.epoch,
+                    budget.epoch,
                     id,
                     HandleEntry {
                         elem: elem.retained(),
-                        window: ctx.window,
+                        window: budget.window,
                         expected_role: role.clone(),
                         expected_raw_title: raw_title.clone(),
                         expected_identifier: raw_identifier.clone(),
@@ -225,7 +190,6 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
             );
             h
         } else {
-            ctx.truncated = true;
             String::new()
         }
     } else {
@@ -233,25 +197,20 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
     };
 
     let mut children = Vec::new();
-    if depth < ctx.bounds.max_depth() {
+    if depth < budget.bounds.max_depth() {
         if let Ok(arr) = elem.children() {
             for ch in arr.iter() {
-                if ctx.next_id >= ctx.bounds.max_nodes()
-                    || ctx.visited >= ctx.max_visited
-                    || ctx.table.len() >= ctx.max_handles_per_window
-                    || ctx.cancel.load(Ordering::Relaxed)
-                    || Instant::now() >= ctx.deadline
-                {
-                    ctx.truncated = true;
+                if budget.should_stop(table.len()) {
+                    budget.truncated = true;
                     break;
                 }
-                if let Some(child_node) = walk_ax(ch, depth + 1, ctx) {
+                if let Some(child_node) = walk_ax(ch, depth + 1, budget, table) {
                     children.push(child_node);
                 }
             }
         }
     } else if elem.children().is_ok_and(|a| !a.is_empty()) {
-        ctx.truncated = true;
+        budget.truncated = true;
     }
 
     if depth > 1 && !is_match && children.is_empty() {
@@ -267,7 +226,7 @@ fn walk_ax(elem: &ax::UiElement, depth: usize, ctx: &mut WalkCtx<'_>) -> Option<
         );
     }
 
-    let max_text_bytes = ctx.bounds.max_text_bytes();
+    let max_text_bytes = budget.bounds.max_text_bytes();
     let san = |s: &str| sanitize_text(&role, s, max_text_bytes);
     let title = raw_title.as_deref().map(san);
     let (value, typed_value) = read_value_and_typed(elem, &role, max_text_bytes);

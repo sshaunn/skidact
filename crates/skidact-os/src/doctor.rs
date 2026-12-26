@@ -115,15 +115,38 @@ impl OsDoctor for NativeOsDoctor {
     }
 }
 
+/// Linux OS capability probe using AT-SPI2 D-Bus and X11 wire-protocol queries.
+///
+/// Probes:
+/// - `accessibility`: connects to `org.a11y.Bus` and opens the AT-SPI2 bus.
+/// - `screen_capture` / `input_post`: connects to X11 and queries the `XTEST`
+///   and `XWAYLAND` extensions plus RandR `XWAYLAND*` output names.
+/// - On pure Wayland (no X11/XWayland server), `screen_capture` and
+///   `input_post` report [`PermissionStatus::NotApplicable`].
+/// - If X11 is reachable but `XTEST` is missing, `input_post` reports
+///   [`PermissionStatus::Denied`].
+///
+/// # XWayland caveats
+///
+/// Under XWayland (`XWAYLAND` extension or `XWAYLAND*` RandR outputs present),
+/// X11 `GetImage` capture and `XTEST` input injection only see and target
+/// XWayland client windows; native Wayland surfaces may appear blank in root
+/// captures and may ignore synthetic `XTEST` events depending on compositor
+/// policy.
 #[cfg(target_os = "linux")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeOsDoctor;
 
 #[cfg(target_os = "linux")]
+struct X11Probe {
+    xtest_present: bool,
+    _is_xwayland: bool,
+}
+
+#[cfg(target_os = "linux")]
 impl OsDoctor for NativeOsDoctor {
     fn check(&self) -> DoctorReport {
         let ax_ok = probe_atspi_bus();
-        let x11_ok = x11rb::connect(None).is_ok();
         let status = |ok: bool| {
             if ok {
                 PermissionStatus::Granted
@@ -131,34 +154,63 @@ impl OsDoctor for NativeOsDoctor {
                 PermissionStatus::Denied
             }
         };
-        DoctorReport::new(
-            status(ax_ok),
-            status(x11_ok),
-            status(x11_ok),
-            PermissionStatus::NotApplicable,
-        )
+        match probe_x11() {
+            Some(x11) => DoctorReport::new(
+                status(ax_ok),
+                PermissionStatus::Granted,
+                status(x11.xtest_present),
+                PermissionStatus::NotApplicable,
+            ),
+            None => DoctorReport::new(
+                status(ax_ok),
+                PermissionStatus::NotApplicable,
+                PermissionStatus::NotApplicable,
+                PermissionStatus::NotApplicable,
+            ),
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
 fn probe_atspi_bus() -> bool {
-    let Ok(session) = zbus::blocking::Connection::session() else {
-        return false;
-    };
-    let Ok(proxy) =
-        zbus::blocking::Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
-    else {
-        return false;
-    };
-    let Ok(addr): Result<String, _> = proxy.call("GetAddress", &()) else {
-        return false;
-    };
-    if addr.is_empty() {
-        return false;
-    }
-    zbus::blocking::connection::Builder::address(addr.as_str())
-        .and_then(zbus::blocking::connection::Builder::build)
-        .is_ok()
+    crate::platform::connect_atspi().is_ok()
+}
+
+#[cfg(target_os = "linux")]
+fn probe_x11() -> Option<X11Probe> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::randr::ConnectionExt as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let xtest_present = conn
+        .query_extension(b"XTEST")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.present);
+    let xwayland_ext = conn
+        .query_extension(b"XWAYLAND")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.present);
+    let xwayland_randr = conn
+        .setup()
+        .roots
+        .get(screen_num)
+        .and_then(|s| conn.randr_get_screen_resources_current(s.root).ok())
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|res| {
+            res.outputs.into_iter().any(|output| {
+                conn.randr_get_output_info(output, res.config_timestamp)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .is_some_and(|info| info.name.starts_with(b"XWAYLAND"))
+            })
+        });
+    Some(X11Probe {
+        xtest_present,
+        _is_xwayland: xwayland_ext || xwayland_randr,
+    })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

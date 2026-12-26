@@ -1,21 +1,16 @@
 use std::collections::HashMap;
-use std::sync::MutexGuard;
 
 use crate::ax::{
-    AxAction, AxBounds, AxFilter, AxNode, AxSnapshot, BackgroundAx, ElementHandle, WindowId,
-    WindowInfo, handle_identity_matches,
+    AxAction, AxBounds, AxFilter, AxNode, AxSnapshot, BackgroundAx, ElementHandle, WalkBudget,
+    WindowId, WindowInfo, handle_identity_matches,
 };
 use crate::error::OsError;
-use crate::mock::ax_walk::{WalkCtx, walk_mock};
-use crate::mock::{MockOs, MockOsState, RecordedAxAction};
+use crate::mock::ax_walk::walk_mock;
+use crate::mock::{MockHandle, MockOs, MockOsState, RecordedAxAction};
+
+mock_lock!(MockOs, MockOsState, "mock lock poisoned");
 
 impl MockOs {
-    fn lock(&self) -> Result<MutexGuard<'_, MockOsState>, OsError> {
-        self.state
-            .lock()
-            .map_err(|_| OsError::action_failed("mock lock poisoned"))
-    }
-
     fn snapshot_node(
         g: &mut MockOsState,
         window: WindowId,
@@ -24,41 +19,10 @@ impl MockOs {
         filter: Option<&AxFilter>,
         merge: bool,
     ) -> AxSnapshot {
-        let bounds = bounds.clamp_with_config(g.config);
-        let active_filter = filter.filter(|f| f.is_active());
-        g.epoch = g.epoch.saturating_add(1);
-        let epoch = g.epoch;
-        let max_visited = if active_filter.is_some() {
-            bounds.max_nodes().saturating_mul(8).min(4096)
-        } else {
-            bounds.max_nodes()
-        };
-        let mut ctx = WalkCtx {
-            window,
-            bounds,
-            filter: active_filter,
-            epoch,
-            next_id: 0,
-            visited: 0,
-            max_visited,
-            max_handles_per_window: g.config.max_handles_per_window(),
-            handles: HashMap::new(),
-            truncated: false,
-        };
-        let root = walk_mock(node, 1, &mut ctx)
-            .unwrap_or_else(|| AxNode::new(ElementHandle::new(format!("e{epoch}:n0")), "AXWindow"));
-        if merge {
-            g.handles.merge_window(
-                window,
-                ctx.handles,
-                g.config.max_handles(),
-                g.config.max_handles_per_window(),
-            );
-        } else {
-            g.handles
-                .insert_window(window, ctx.handles, g.config.max_handles());
-        }
-        AxSnapshot::new(window, epoch, ctx.truncated, root)
+        let mut budget = WalkBudget::new(window, bounds, filter, &mut g.epoch, g.config);
+        let mut handles: HashMap<String, (u64, usize, MockHandle)> = HashMap::new();
+        let root = walk_mock(node, 1, &mut budget, &mut handles);
+        budget.finish_snapshot(&mut g.handles, handles, g.config, merge, root, "AXWindow")
     }
 
     fn snapshot_impl(

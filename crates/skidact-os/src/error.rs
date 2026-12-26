@@ -60,6 +60,17 @@ pub struct OsError {
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
+macro_rules! const_err_ctors {
+    ($($name:ident => $kind:expr),+ $(,)?) => {
+        $(
+            #[must_use]
+            pub const fn $name() -> Self {
+                Self::new($kind)
+            }
+        )+
+    };
+}
+
 impl OsError {
     /// Creates an error with the given [`OsErrorKind`].
     #[must_use]
@@ -101,9 +112,13 @@ impl OsError {
         self.kind
     }
 
-    #[must_use]
-    pub const fn not_trusted() -> Self {
-        Self::new(OsErrorKind::NotTrusted)
+    const_err_ctors! {
+        not_trusted => OsErrorKind::NotTrusted,
+        window_not_found => OsErrorKind::WindowNotFound,
+        stale_handle => OsErrorKind::StaleHandle,
+        unsupported_platform => OsErrorKind::UnsupportedPlatform,
+        watchdog_triggered => OsErrorKind::WatchdogTriggered,
+        timeout => OsErrorKind::Timeout,
     }
 
     #[must_use]
@@ -112,33 +127,8 @@ impl OsError {
     }
 
     #[must_use]
-    pub const fn window_not_found() -> Self {
-        Self::new(OsErrorKind::WindowNotFound)
-    }
-
-    #[must_use]
-    pub const fn stale_handle() -> Self {
-        Self::new(OsErrorKind::StaleHandle)
-    }
-
-    #[must_use]
-    pub const fn unsupported_platform() -> Self {
-        Self::new(OsErrorKind::UnsupportedPlatform)
-    }
-
-    #[must_use]
     pub fn invalid_input(msg: impl Into<String>) -> Self {
         Self::with_message(OsErrorKind::InvalidInput, msg)
-    }
-
-    #[must_use]
-    pub const fn watchdog_triggered() -> Self {
-        Self::new(OsErrorKind::WatchdogTriggered)
-    }
-
-    #[must_use]
-    pub const fn timeout() -> Self {
-        Self::new(OsErrorKind::Timeout)
     }
 
     #[must_use]
@@ -178,28 +168,35 @@ impl std::error::Error for OsError {
     target_os = "linux",
     any(
         feature = "doctor",
+        feature = "ax",
         feature = "foreground-input",
         feature = "capture",
         feature = "clipboard"
     )
 ))]
-impl From<x11rb::errors::ReplyError> for OsError {
-    fn from(err: x11rb::errors::ReplyError) -> Self {
-        Self::action_failed(format!("x11 reply error: {err}"))
-    }
+macro_rules! impl_x11_from {
+    ($($ty:ty => $label:expr),+ $(,)?) => {
+        $(
+            impl From<$ty> for OsError {
+                fn from(err: $ty) -> Self {
+                    Self::action_failed(format!("{}: {err}", $label))
+                }
+            }
+        )+
+    };
 }
 
 #[cfg(all(
     target_os = "linux",
     any(
         feature = "doctor",
+        feature = "ax",
         feature = "foreground-input",
         feature = "capture",
         feature = "clipboard"
     )
 ))]
-impl From<x11rb::errors::ConnectionError> for OsError {
-    fn from(err: x11rb::errors::ConnectionError) -> Self {
-        Self::action_failed(format!("x11 connection error: {err}"))
-    }
-}
+impl_x11_from!(
+    x11rb::errors::ReplyError => "x11 reply error",
+    x11rb::errors::ConnectionError => "x11 connection error",
+);

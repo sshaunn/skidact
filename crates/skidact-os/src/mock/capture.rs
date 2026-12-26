@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use crate::capture::{
     CaptureOptions, CaptureTarget, DisplayBounds, DisplayId, DisplayInfo, RawFrame, ScreenCapture,
@@ -80,13 +80,9 @@ impl MockCapture {
             g.fill_byte = fill_byte;
         }
     }
-
-    fn lock(&self) -> Result<MutexGuard<'_, MockCaptureState>, OsError> {
-        self.state
-            .lock()
-            .map_err(|_| OsError::action_failed("mock capture mutex poisoned"))
-    }
 }
+
+mock_lock!(MockCapture, MockCaptureState, "mock capture mutex poisoned");
 
 impl ScreenCapture for MockCapture {
     fn is_permitted(&self) -> bool {

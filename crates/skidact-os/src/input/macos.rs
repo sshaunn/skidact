@@ -80,11 +80,9 @@ impl MacOsInputBackend {
             .ok_or_else(|| OsError::action_failed("create keyboard event"))?;
         if key == KeyCode::CapsLock {
             if down {
-                let prev = self.caps_lock_active.fetch_xor(true, Ordering::AcqRel);
-                let _ = prev;
+                let _ = self.caps_lock_active.fetch_xor(true, Ordering::AcqRel);
             }
             ev.set_type(cg::EventType::FLAGS_CHANGED);
-            self.apply_flags(&mut ev);
         } else if modifier_flag(key).is_some() {
             if let Ok(mut g) = self.held_mods.lock() {
                 if down {
@@ -94,12 +92,17 @@ impl MacOsInputBackend {
                 }
             }
             ev.set_type(cg::EventType::FLAGS_CHANGED);
-            self.apply_flags(&mut ev);
-        } else {
-            self.apply_flags(&mut ev);
         }
+        self.apply_flags(&mut ev);
         self.post_event(ev);
         Ok(())
+    }
+
+    fn set_mouse_button_fields(ev: &mut arc::R<cg::Event>, button: MouseButton, clicks: u32) {
+        ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
+        if let Some(num) = mouse_button_number(button) {
+            ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
+        }
     }
 
     fn top_drag_button(&self) -> Option<(MouseButton, u32)> {
@@ -125,10 +128,7 @@ impl MacOsInputBackend {
             ev.set_field_i64(cg::EventField::MOUSE_EVENT_DELTA_Y, i64::from(dy));
         }
         if let Some((btn, clicks)) = drag {
-            ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
-            if let Some(num) = mouse_button_number(btn) {
-                ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
-            }
+            Self::set_mouse_button_fields(&mut ev, btn, clicks);
         }
         self.apply_flags(&mut ev);
         self.post_event(ev);
@@ -162,10 +162,7 @@ impl MacOsInputBackend {
         let (ev_type, cg_btn) = map_mouse(button, down);
         let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
             .ok_or_else(|| OsError::action_failed("create mouse button event"))?;
-        ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
-        if let Some(num) = mouse_button_number(button) {
-            ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
-        }
+        Self::set_mouse_button_fields(&mut ev, button, clicks);
         self.apply_flags(&mut ev);
         if down && let Ok(mut g) = self.held_buttons.lock() {
             g.retain(|(b, _)| *b != button);
@@ -309,16 +306,13 @@ mod tests {
         assert_eq!(chunks[0].len(), 19);
         assert_eq!(chunks[1].len(), 2);
 
-        assert_eq!(
-            backend
-                .send_event(InputEvent::MouseMove {
-                    x: f64::NAN,
-                    y: 0.0
-                })
-                .unwrap_err()
-                .kind(),
-            OsErrorKind::InvalidInput
-        );
+        let err = backend
+            .send_event(InputEvent::MouseMove {
+                x: f64::NAN,
+                y: 0.0,
+            })
+            .unwrap_err();
+        assert_eq!(err.kind(), OsErrorKind::InvalidInput);
 
         for btn in [
             MouseButton::Left,

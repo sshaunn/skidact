@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use crate::error::{OsError, PermissionKind};
 use crate::input::{CursorPosition, ForegroundInputBackend, InputEvent, validate_coords};
@@ -54,12 +54,6 @@ impl MockInputBackend {
             .map_or_else(|_| Vec::new(), |g| g.events.clone())
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, State>, OsError> {
-        self.state
-            .lock()
-            .map_err(|_| OsError::action_failed("mock input lock poisoned"))
-    }
-
     fn push(&self, ev: RecordedInputEvent) -> Result<(), OsError> {
         let mut g = self.lock()?;
         if !g.permitted {
@@ -72,6 +66,8 @@ impl MockInputBackend {
         Ok(())
     }
 }
+
+mock_lock!(MockInputBackend, State, "mock input lock poisoned");
 
 impl ForegroundInputBackend for MockInputBackend {
     fn is_permitted(&self) -> bool {

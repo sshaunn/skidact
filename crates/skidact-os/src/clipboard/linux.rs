@@ -1,6 +1,6 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use skidact_core::SharedBytes;
@@ -12,7 +12,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use crate::clipboard::linux_x11::{
-    Atoms, create_hidden_window, owner_loop, parse_targets_formats, read_x11_selection,
+    Atoms, create_hidden_window, owner_loop, parse_targets_formats, read_owner_tag,
+    read_x11_selection,
 };
 use crate::clipboard::{
     Clipboard, ClipboardEntry, ClipboardFormats, ClipboardRead, ClipboardRevision,
@@ -29,11 +30,16 @@ struct Inner {
     atoms: Atoms,
     entries: Arc<Mutex<Vec<ClipboardEntry>>>,
     revision: Arc<AtomicU64>,
-    last_ext_owner: AtomicU64,
+    last_ext_sig: Mutex<(u32, u64)>,
     we_own: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
     write_lock: Mutex<()>,
+}
+
+fn lock_m<'a, T>(m: &'a Mutex<T>, label: &str) -> Result<MutexGuard<'a, T>, OsError> {
+    m.lock()
+        .map_err(|_| OsError::action_failed(format!("{label} lock poisoned")))
 }
 
 impl Inner {
@@ -43,7 +49,6 @@ impl Inner {
         let owner_win = create_hidden_window(&owner_conn, owner_screen)?;
         let atoms = Atoms::intern(&owner_conn)?;
         let owner_conn = Arc::new(owner_conn);
-
         let (reader_conn, reader_screen) = x11rb::connect(None)
             .map_err(|e| OsError::action_failed(format!("x11 connect: {e}")))?;
         let reader_win = create_hidden_window(&reader_conn, reader_screen)?;
@@ -53,16 +58,16 @@ impl Inner {
         let we_own = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
 
-        let t_conn = Arc::clone(&owner_conn);
-        let t_atoms = Atoms::intern(&owner_conn)?;
-        let t_entries = Arc::clone(&entries);
-        let t_rev = Arc::clone(&revision);
-        let t_own = Arc::clone(&we_own);
-        let t_stop = Arc::clone(&stop);
-
+        let (tc, te, tr, to, ts) = (
+            owner_conn.clone(),
+            entries.clone(),
+            revision.clone(),
+            we_own.clone(),
+            stop.clone(),
+        );
         let thread = std::thread::Builder::new()
-            .name("skidact-x11-clipboard".to_string())
-            .spawn(move || owner_loop(t_conn, owner_win, t_atoms, t_entries, t_rev, t_own, t_stop))
+            .name("skidact-x11-clipboard".into())
+            .spawn(move || owner_loop(tc, owner_win, atoms, te, tr, to, ts))
             .map_err(|e| OsError::action_failed(format!("spawn clipboard thread: {e}")))?;
 
         Ok(Self {
@@ -73,7 +78,7 @@ impl Inner {
             atoms,
             entries,
             revision,
-            last_ext_owner: AtomicU64::new(0),
+            last_ext_sig: Mutex::new((0, 0)),
             we_own,
             stop,
             thread: Mutex::new(Some(thread)),
@@ -89,11 +94,22 @@ impl Inner {
             .owner;
         if owner == self.owner_win {
             self.we_own.store(true, Ordering::Release);
-            self.last_ext_owner.store(0, Ordering::Release);
+            if let Ok(mut sig) = self.last_ext_sig.lock() {
+                *sig = (0, 0);
+            }
         } else {
             self.we_own.store(false, Ordering::Release);
-            let prev = self.last_ext_owner.swap(u64::from(owner), Ordering::AcqRel);
-            if prev != u64::from(owner) {
+            let tag = if owner == 0 {
+                0
+            } else {
+                self.reader_conn
+                    .lock()
+                    .map(|r| read_owner_tag(&r, self.reader_win, &self.atoms))
+                    .unwrap_or(0)
+            };
+            let mut sig = lock_m(&self.last_ext_sig, "clipboard sig")?;
+            if *sig != (owner, tag) {
+                *sig = (owner, tag);
                 self.revision.fetch_add(1, Ordering::AcqRel);
             }
         }
@@ -102,21 +118,13 @@ impl Inner {
         ))
     }
 
-    fn set_owned_entries(
-        &self,
-        new_entries: Vec<ClipboardEntry>,
-    ) -> Result<ClipboardRevision, OsError> {
-        {
-            let mut guard = self
-                .entries
-                .lock()
-                .map_err(|_| OsError::action_failed("clipboard entries lock poisoned"))?;
-            *guard = new_entries;
+    fn publish_owner(&self, owner: u32, we_own: bool) -> Result<ClipboardRevision, OsError> {
+        self.we_own.store(we_own, Ordering::Release);
+        if let Ok(mut sig) = self.last_ext_sig.lock() {
+            *sig = (0, 0);
         }
-        self.we_own.store(true, Ordering::Release);
-        self.last_ext_owner.store(0, Ordering::Release);
         self.owner_conn
-            .set_selection_owner(self.owner_win, self.atoms.clipboard, CURRENT_TIME)?;
+            .set_selection_owner(owner, self.atoms.clipboard, CURRENT_TIME)?;
         self.owner_conn.flush()?;
         let rev = self
             .revision
@@ -124,10 +132,21 @@ impl Inner {
             .saturating_add(1);
         Ok(ClipboardRevision::from_raw(rev))
     }
-}
 
-impl Drop for Inner {
-    fn drop(&mut self) {
+    fn set_owned_entries(
+        &self,
+        new_entries: Vec<ClipboardEntry>,
+    ) -> Result<ClipboardRevision, OsError> {
+        *lock_m(&self.entries, "clipboard entries")? = new_entries;
+        self.publish_owner(self.owner_win, true)
+    }
+
+    fn clear_owned(&self) -> Result<ClipboardRevision, OsError> {
+        lock_m(&self.entries, "clipboard entries")?.clear();
+        self.publish_owner(0, false)
+    }
+
+    fn signal_stop(&self) {
         self.stop.store(true, Ordering::Release);
         let msg = ClientMessageEvent {
             response_type: CLIENT_MESSAGE_EVENT,
@@ -141,6 +160,10 @@ impl Drop for Inner {
             .owner_conn
             .send_event(false, self.owner_win, EventMask::NO_EVENT, msg);
         let _ = self.owner_conn.flush();
+    }
+
+    fn shutdown(&self) {
+        self.signal_stop();
         if let Ok(mut guard) = self.thread.lock()
             && let Some(h) = guard.take()
         {
@@ -149,9 +172,15 @@ impl Drop for Inner {
     }
 }
 
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.signal_stop();
+    }
+}
+
 /// Native Linux X11 clipboard backed by a dedicated selection-owner thread.
 pub struct LinuxClipboard {
-    inner: OnceLock<Result<Arc<Inner>, String>>,
+    inner: Mutex<Option<Arc<Inner>>>,
 }
 
 impl fmt::Debug for LinuxClipboard {
@@ -164,16 +193,25 @@ impl LinuxClipboard {
     #[must_use]
     pub fn general() -> Self {
         Self {
-            inner: OnceLock::new(),
+            inner: Mutex::new(None),
         }
     }
 
-    fn get_inner(&self) -> Result<&Arc<Inner>, OsError> {
-        let res = self
-            .inner
-            .get_or_init(|| Inner::new().map(Arc::new).map_err(|e| e.to_string()));
-        res.as_ref()
-            .map_err(|msg| OsError::action_failed(msg.clone()))
+    fn get_inner(&self) -> Result<Arc<Inner>, OsError> {
+        let mut guard = lock_m(&self.inner, "clipboard init")?;
+        if let Some(ref inner) = *guard {
+            return Ok(Arc::clone(inner));
+        }
+        let inner = Arc::new(Inner::new()?);
+        *guard = Some(Arc::clone(&inner));
+        Ok(inner)
+    }
+
+    /// Stops the background X11 selection-owner thread and joins it deterministically.
+    pub fn shutdown(&self) {
+        if let Some(inner) = self.inner.lock().ok().and_then(|mut g| g.take()) {
+            inner.shutdown();
+        }
     }
 }
 
@@ -186,17 +224,13 @@ impl Clipboard for LinuxClipboard {
         let inner = self.get_inner()?;
         let rev = inner.sync_external_owner()?;
         if inner.we_own.load(Ordering::Acquire) {
-            let guard = inner
-                .entries
-                .lock()
-                .map_err(|_| OsError::action_failed("clipboard entries lock poisoned"))?;
-            let formats = guard.iter().map(|e| e.mime().to_string()).collect();
-            return Ok(ClipboardFormats::new(rev, formats));
+            let guard = lock_m(&inner.entries, "clipboard entries")?;
+            return Ok(ClipboardFormats::new(
+                rev,
+                guard.iter().map(|e| e.mime().to_string()).collect(),
+            ));
         }
-        let reader = inner
-            .reader_conn
-            .lock()
-            .map_err(|_| OsError::action_failed("clipboard reader lock poisoned"))?;
+        let reader = lock_m(&inner.reader_conn, "clipboard reader")?;
         let Some((_, raw)) = read_x11_selection(
             &reader,
             inner.reader_win,
@@ -207,21 +241,22 @@ impl Clipboard for LinuxClipboard {
         else {
             return Ok(ClipboardFormats::new(rev, Vec::new()));
         };
-        let formats = parse_targets_formats(&reader, &inner.atoms, &raw);
-        Ok(ClipboardFormats::new(rev, formats))
+        Ok(ClipboardFormats::new(
+            rev,
+            parse_targets_formats(&reader, &inner.atoms, &raw),
+        ))
     }
 
     fn read_text_with_revision(&self) -> Result<ClipboardText, OsError> {
         let read = self.read_format_with_revision("text/plain")?;
         let rev = read.revision();
-        let text = match read.into_data() {
-            Some(bytes) => {
-                let s = String::from_utf8(bytes.to_vec())
-                    .map_err(|_| OsError::invalid_input("clipboard text is not valid UTF-8"))?;
-                Some(s)
-            }
-            None => None,
-        };
+        let text = read
+            .into_data()
+            .map(|b| {
+                String::from_utf8(b.to_vec())
+                    .map_err(|_| OsError::invalid_input("clipboard text is not valid UTF-8"))
+            })
+            .transpose()?;
         Ok(ClipboardText::new(rev, text))
     }
 
@@ -229,20 +264,14 @@ impl Clipboard for LinuxClipboard {
         let inner = self.get_inner()?;
         let rev = inner.sync_external_owner()?;
         if inner.we_own.load(Ordering::Acquire) {
-            let guard = inner
-                .entries
-                .lock()
-                .map_err(|_| OsError::action_failed("clipboard entries lock poisoned"))?;
+            let guard = lock_m(&inner.entries, "clipboard entries")?;
             let data = guard
                 .iter()
                 .find(|e| e.mime() == mime)
                 .map(|e| e.data().clone());
             return Ok(ClipboardRead::new(rev, data));
         }
-        let reader = inner
-            .reader_conn
-            .lock()
-            .map_err(|_| OsError::action_failed("clipboard reader lock poisoned"))?;
+        let reader = lock_m(&inner.reader_conn, "clipboard reader")?;
         let target = if mime == "text/plain" || mime == "text/plain;charset=utf-8" {
             inner.atoms.utf8_string
         } else {
@@ -279,36 +308,14 @@ impl Clipboard for LinuxClipboard {
     ) -> Result<ClipboardRevision, OsError> {
         validate_entries_size(entries)?;
         let inner = self.get_inner()?;
-        let _guard = inner
-            .write_lock
-            .lock()
-            .map_err(|_| OsError::action_failed("clipboard write lock poisoned"))?;
+        let _guard = lock_m(&inner.write_lock, "clipboard write")?;
         inner.set_owned_entries(entries.to_vec())
     }
 
     fn clear(&self) -> Result<ClipboardRevision, OsError> {
         let inner = self.get_inner()?;
-        let _guard = inner
-            .write_lock
-            .lock()
-            .map_err(|_| OsError::action_failed("clipboard write lock poisoned"))?;
-        {
-            let mut entries = inner
-                .entries
-                .lock()
-                .map_err(|_| OsError::action_failed("clipboard entries lock poisoned"))?;
-            entries.clear();
-        }
-        inner.we_own.store(false, Ordering::Release);
-        inner
-            .owner_conn
-            .set_selection_owner(0u32, inner.atoms.clipboard, CURRENT_TIME)?;
-        inner.owner_conn.flush()?;
-        let rev = inner
-            .revision
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1);
-        Ok(ClipboardRevision::from_raw(rev))
+        let _guard = lock_m(&inner.write_lock, "clipboard write")?;
+        inner.clear_owned()
     }
 
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
@@ -319,8 +326,7 @@ impl Clipboard for LinuxClipboard {
         let mut total = 0usize;
         let mut complete = true;
         for mime in formats.formats() {
-            let read = self.read_format_with_revision(mime)?;
-            if let Some(data) = read.into_data() {
+            if let Some(data) = self.read_format_with_revision(mime)?.into_data() {
                 if total.saturating_add(data.len()) > cap {
                     complete = false;
                     break;
@@ -337,27 +343,16 @@ impl Clipboard for LinuxClipboard {
         snapshot: &ClipboardSnapshot,
         expected_revision: ClipboardRevision,
     ) -> Result<bool, OsError> {
+        if !snapshot.complete() {
+            return Err(OsError::invalid_input("incomplete clipboard snapshot"));
+        }
         let inner = self.get_inner()?;
-        let _guard = inner
-            .write_lock
-            .lock()
-            .map_err(|_| OsError::action_failed("clipboard write lock poisoned"))?;
-        let current = inner.sync_external_owner()?;
-        if current != expected_revision {
+        let _guard = lock_m(&inner.write_lock, "clipboard write")?;
+        if inner.sync_external_owner()? != expected_revision {
             return Ok(false);
         }
         if snapshot.entries().is_empty() {
-            let mut entries = inner
-                .entries
-                .lock()
-                .map_err(|_| OsError::action_failed("clipboard entries lock poisoned"))?;
-            entries.clear();
-            inner.we_own.store(false, Ordering::Release);
-            inner
-                .owner_conn
-                .set_selection_owner(0u32, inner.atoms.clipboard, CURRENT_TIME)?;
-            inner.owner_conn.flush()?;
-            inner.revision.fetch_add(1, Ordering::AcqRel);
+            inner.clear_owned()?;
         } else {
             inner.set_owned_entries(snapshot.entries().to_vec())?;
         }
