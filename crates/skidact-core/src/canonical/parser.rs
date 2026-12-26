@@ -166,6 +166,14 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn eat_digits(&mut self) -> bool {
+        let start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        self.pos > start
+    }
+
     fn parse_number(&mut self) -> Result<JsonVal<'a>, StrictJsonError> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
@@ -179,9 +187,7 @@ impl<'a> Parser<'a> {
                 }
             }
             Some(b'1'..=b'9') => {
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
+                self.eat_digits();
             }
             _ => return Err(err("invalid number")),
         }
@@ -189,11 +195,8 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'.') {
             is_float = true;
             self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+            if !self.eat_digits() {
                 return Err(err("invalid fraction"));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
@@ -202,11 +205,8 @@ impl<'a> Parser<'a> {
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+            if !self.eat_digits() {
                 return Err(err("invalid exponent"));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
             }
         }
         let text = self

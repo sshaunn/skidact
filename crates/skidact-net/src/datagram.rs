@@ -1,116 +1,38 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use skidact_core::SharedBytes;
 use skidact_core::auth::{MAX_TOPIC_LEN, validate_topic_name};
 
-use crate::UniSendError;
 use crate::bytes_bridge::from_bytes;
-use crate::codec::now_unix_s;
 use crate::datagram_rx::DatagramQueue;
 use crate::error_codes::{EXPIRED, REVOKED};
-use crate::rpc::{PeerSession, SessionState};
+use crate::rpc::{PeerSession, SessionState, TicketCheck};
+use crate::uni_demux::{CloseDemuxOnDrop, TopicDemux};
+use crate::{UniSendError, UniSendErrorKind};
 
 pub use crate::datagram_rx::{DatagramFrame, DatagramReceiver};
 
 const DGRAM_WIRE_VERSION: u8 = 1;
 
-struct DgramSub {
-    allowed: Option<HashSet<String>>,
-    queue: Weak<DatagramQueue>,
-    close_on_session_end: bool,
-}
-
-impl DgramSub {
-    fn matches(&self, topic: &str) -> bool {
-        self.allowed.as_ref().is_none_or(|set| set.contains(topic))
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct DatagramDemux {
-    subs: Mutex<Vec<DgramSub>>,
-}
-
-impl DatagramDemux {
-    fn subscribe(&self, capacity: usize, allowed: Option<HashSet<String>>) -> DatagramReceiver {
-        let queue = Arc::new(DatagramQueue::new(capacity));
-        self.push_sub(Arc::downgrade(&queue), allowed, true);
-        DatagramReceiver { queue }
-    }
-
-    pub(crate) fn subscribe_existing(
-        &self,
-        queue: Weak<DatagramQueue>,
-        allowed: Option<HashSet<String>>,
-    ) {
-        self.push_sub(queue, allowed, false);
-    }
-
-    fn push_sub(
-        &self,
-        queue: Weak<DatagramQueue>,
-        allowed: Option<HashSet<String>>,
-        close_on_session_end: bool,
-    ) {
-        if let Ok(mut g) = self.subs.lock() {
-            g.retain(|s| s.queue.strong_count() > 0 && !Weak::ptr_eq(&s.queue, &queue));
-            g.push(DgramSub {
-                allowed,
-                queue,
-                close_on_session_end,
-            });
-        }
-    }
-
-    fn dispatch(&self, frame: DatagramFrame) {
-        let targets: Vec<Arc<DatagramQueue>> = {
-            let Ok(mut g) = self.subs.lock() else {
-                return;
-            };
-            g.retain(|s| s.queue.strong_count() > 0);
-            g.iter()
-                .filter(|s| s.matches(frame.topic()))
-                .filter_map(|s| s.queue.upgrade())
-                .collect()
-        };
-        let mut iter = targets.into_iter().peekable();
-        while let Some(q) = iter.next() {
-            if iter.peek().is_none() {
-                q.push(frame);
-                break;
-            }
-            q.push(frame.clone());
-        }
-    }
-
-    pub(crate) fn close_all(&self) {
-        let Ok(mut g) = self.subs.lock() else {
-            return;
-        };
-        for s in g.drain(..) {
-            if s.close_on_session_end
-                && let Some(q) = s.queue.upgrade()
-            {
-                q.close();
-            }
-        }
-    }
-}
+pub(crate) type DatagramDemux = TopicDemux<DatagramQueue>;
 
 fn encode_datagram(topic: &str, payload: &[u8], max_wire: usize) -> Result<Vec<u8>, UniSendError> {
     if !validate_topic_name(topic) {
-        return Err(UniSendError::not_sent("invalid topic name"));
+        return Err(UniSendError::with_detail(
+            UniSendErrorKind::NotSent,
+            "invalid topic name",
+        ));
     }
     let topic_b = topic.as_bytes();
-    let topic_len =
-        u16::try_from(topic_b.len()).map_err(|_| UniSendError::not_sent("topic too long"))?;
+    let topic_len = u16::try_from(topic_b.len())
+        .map_err(|_| UniSendError::with_detail(UniSendErrorKind::NotSent, "topic too long"))?;
     let total = 1usize
         .saturating_add(2)
         .saturating_add(topic_b.len())
         .saturating_add(payload.len());
     if total > max_wire {
-        return Err(UniSendError::payload_too_large());
+        return Err(UniSendError::new(UniSendErrorKind::PayloadTooLarge));
     }
     let mut out = Vec::with_capacity(total);
     out.push(DGRAM_WIRE_VERSION);
@@ -162,18 +84,16 @@ impl PeerSession {
     /// Sends one unreliable QUIC datagram (RFC 9221) on `topic`.
     pub fn send_datagram(&self, topic: &str, payload: &[u8]) -> Result<(), UniSendError> {
         if self.state.closed_rx.borrow().is_some() {
-            return Err(UniSendError::closed());
+            return Err(UniSendError::new(UniSendErrorKind::Closed));
         }
-        let max_wire = self
-            .state
-            .conn
-            .max_datagram_size()
-            .ok_or_else(|| UniSendError::not_sent("datagrams unsupported by peer"))?;
+        let max_wire = self.state.conn.max_datagram_size().ok_or_else(|| {
+            UniSendError::with_detail(UniSendErrorKind::NotSent, "datagrams unsupported by peer")
+        })?;
         let wire = encode_datagram(topic, payload, max_wire)?;
         self.state
             .conn
             .send_datagram(wire.into())
-            .map_err(|e| UniSendError::transport(e.to_string()))
+            .map_err(|e| UniSendError::with_detail(UniSendErrorKind::Transport, e.to_string()))
     }
 
     /// Opens a bounded receiver for inbound unreliable QUIC datagrams (supports multiple filtered
@@ -184,9 +104,14 @@ impl PeerSession {
         allowed_topics: Option<Vec<String>>,
     ) -> DatagramReceiver {
         let allowed = allowed_topics.map(|v| v.into_iter().collect::<HashSet<String>>());
-        let rx = self.state.dgram_demux.subscribe(capacity, allowed);
-        self.ensure_datagram_task();
-        rx
+        let queue = Arc::new(DatagramQueue::new(capacity, ()));
+        self.state.dgram_demux.subscribe_queue(&queue, allowed);
+        self.ensure_bg_task(
+            &self.datagram_task,
+            &self.state.dgram_demux,
+            accept_datagrams,
+        );
+        DatagramReceiver { queue }
     }
 
     pub(crate) fn attach_datagram_queue(
@@ -197,34 +122,11 @@ impl PeerSession {
         self.state
             .dgram_demux
             .subscribe_existing(queue, allowed_topics);
-        self.ensure_datagram_task();
-    }
-
-    fn ensure_datagram_task(&self) {
-        if let Ok(mut guard) = self.datagram_task.lock() {
-            if *self.shutdown_tx.borrow() || self.state.closed_rx.borrow().is_some() {
-                self.state.dgram_demux.close_all();
-                return;
-            }
-            let needs_spawn = guard
-                .as_ref()
-                .is_none_or(tokio::task::JoinHandle::is_finished);
-            if needs_spawn {
-                *guard = Some(
-                    self.state
-                        .rt_handle
-                        .spawn(accept_datagrams(Arc::clone(&self.state))),
-                );
-            }
-        }
-    }
-}
-
-struct CloseDemuxOnDrop(Arc<DatagramDemux>);
-
-impl Drop for CloseDemuxOnDrop {
-    fn drop(&mut self) {
-        self.0.close_all();
+        self.ensure_bg_task(
+            &self.datagram_task,
+            &self.state.dgram_demux,
+            accept_datagrams,
+        );
     }
 }
 
@@ -243,26 +145,21 @@ async fn accept_datagrams(st: Arc<SessionState>) {
                 let Some((topic, payload)) = decode_datagram(raw) else {
                     continue;
                 };
-                if let Some(ref vt) = st.peer_vt {
-                    let Ok(now_s) = now_unix_s() else {
-                        st.conn.close(EXPIRED.into(), b"expired");
-                        break;
-                    };
-                    if now_s.max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
+                match st.check_inbound_ticket(&topic) {
+                    TicketCheck::Ok | TicketCheck::Missing => {}
+                    TicketCheck::ClockAnomaly | TicketCheck::Expired => {
                         st.conn.close(EXPIRED.into(), b"expired");
                         break;
                     }
-                    if st.revocations.is_revoked(&vt.ticket_id()) {
+                    TicketCheck::Revoked => {
                         st.conn.close(REVOKED.into(), b"revoked");
                         break;
                     }
-                    if !vt.can_pub(&topic) {
-                        continue;
-                    }
+                    TicketCheck::UnauthorizedTopic => continue,
                 }
-                st.dgram_demux.dispatch(DatagramFrame::new(
+                st.dgram_demux.dispatch(&topic, DatagramFrame::new(
                     st.peer_id,
-                    topic,
+                    topic.clone(),
                     payload,
                 ));
             }

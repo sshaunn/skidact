@@ -4,8 +4,8 @@ use std::time::Duration;
 use cidre::{arc, blocks, cg, dispatch, ns, sc};
 
 use crate::capture::{
-    CaptureOptions, CaptureTarget, ColorSpace, DisplayBounds, DisplayId, DisplayInfo, PixelFormat,
-    RawFrame, ScreenCapture,
+    CaptureOptions, CapturePlan, CaptureTarget, ColorSpace, DisplayBounds, DisplayInfo,
+    PixelFormat, RawFrame, ScreenCapture, plan_capture_frame,
 };
 use crate::error::{OsError, PermissionKind};
 
@@ -110,81 +110,18 @@ fn build_filter(
     }
 }
 
-struct CaptureDims {
-    cap_w: u32,
-    cap_h: u32,
-    scaled_down: bool,
-    validated_crop: Option<DisplayBounds>,
-    content_rect: DisplayBounds,
-    scale_factor_milli: u32,
-}
-
-fn compute_capture_dimensions(
+fn compute_capture_plan(
     filter: &sc::ContentFilter,
     origin_x: i32,
     origin_y: i32,
     opts: &CaptureOptions,
-) -> Result<CaptureDims, OsError> {
+) -> Result<CapturePlan, OsError> {
     let info = sc::ShareableContent::info_for_filter(filter);
     let rect = info.content_rect();
     let scale = f64::from(info.point_pixel_scale().max(1.0));
-    let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
     let full_w = rect.size.width.max(1.0).round() as u32;
     let full_h = rect.size.height.max(1.0).round() as u32;
-    let (local_rect, validated_crop) = if let Some(src) = opts.source_rect {
-        if src.x < 0 || src.y < 0 || src.width == 0 || src.height == 0 {
-            return Err(OsError::InvalidInput(
-                "invalid source_rect dimensions".into(),
-            ));
-        }
-        let end_x = u32::try_from(src.x)
-            .ok()
-            .and_then(|x| x.checked_add(src.width))
-            .ok_or_else(|| OsError::InvalidInput("source_rect x overflow".into()))?;
-        let end_y = u32::try_from(src.y)
-            .ok()
-            .and_then(|y| y.checked_add(src.height))
-            .ok_or_else(|| OsError::InvalidInput("source_rect y overflow".into()))?;
-        if end_x > full_w || end_y > full_h {
-            return Err(OsError::InvalidInput(format!(
-                "source_rect ({},{} {}x{}) exceeds target {}x{}",
-                src.x, src.y, src.width, src.height, full_w, full_h
-            )));
-        }
-        (src, Some(src))
-    } else {
-        (
-            DisplayBounds {
-                x: 0,
-                y: 0,
-                width: full_w,
-                height: full_h,
-            },
-            None,
-        )
-    };
-    let global_rect = DisplayBounds {
-        x: origin_x.saturating_add(local_rect.x),
-        y: origin_y.saturating_add(local_rect.y),
-        width: local_rect.width,
-        height: local_rect.height,
-    };
-    let raw_w = (f64::from(local_rect.width) * scale).round().max(1.0) as u32;
-    let raw_h = (f64::from(local_rect.height) * scale).round().max(1.0) as u32;
-
-    let scale_w = (opts.max_width as f64) / (raw_w as f64);
-    let scale_h = (opts.max_height as f64) / (raw_h as f64);
-    let k = scale_w.min(scale_h).min(1.0);
-    let cap_w = ((raw_w as f64) * k).round().max(1.0) as u32;
-    let cap_h = ((raw_h as f64) * k).round().max(1.0) as u32;
-    Ok(CaptureDims {
-        cap_w,
-        cap_h,
-        scaled_down: k < 1.0,
-        validated_crop,
-        content_rect: global_rect,
-        scale_factor_milli,
-    })
+    plan_capture_frame(origin_x, origin_y, full_w, full_h, scale, opts)
 }
 
 fn resolve_cg_color_space(cs: ColorSpace) -> Result<arc::R<cg::ColorSpace>, OsError> {
@@ -284,52 +221,6 @@ impl ScreenCapture for NativeScreenCapture {
         crate::capture::macos_display::fast_active_displays()
     }
 
-    fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        if !self.is_permitted() {
-            return Err(OsError::PermissionDenied(PermissionKind::ScreenCapture));
-        }
-
-        let content = fetch_shareable_content(crate::capture::DEFAULT_CAPTURE_TIMEOUT_MS)?;
-        let main_id = cg::DirectDisplayId::main().0;
-        let displays = content.displays();
-        let mut out = Vec::with_capacity(displays.len());
-
-        let empty_windows = ns::Array::new();
-        for d in displays.iter() {
-            let raw_id = d.display_id().0;
-            let id = DisplayId::from_raw(u64::from(raw_id));
-            let frame = d.frame();
-            let filter = sc::ContentFilter::with_display_excluding_windows(d, &empty_windows);
-            let info = sc::ShareableContent::info_for_filter(&filter);
-            let rect = info.content_rect();
-            let scale = f64::from(info.point_pixel_scale().max(1.0));
-            let width_pt = rect.size.width.max(0.0).round() as u32;
-            let height_pt = rect.size.height.max(0.0).round() as u32;
-            let width_px = (rect.size.width.max(0.0) * scale).round().max(0.0) as u32;
-            let height_px = (rect.size.height.max(0.0) * scale).round().max(0.0) as u32;
-            let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
-            let refresh_hz = core_graphics::display::CGDisplay::new(raw_id)
-                .display_mode()
-                .map(|m| m.refresh_rate().round() as u32)
-                .filter(|&hz| hz > 0);
-            out.push(DisplayInfo {
-                id,
-                bounds_points: DisplayBounds {
-                    x: frame.origin.x.round() as i32,
-                    y: frame.origin.y.round() as i32,
-                    width: width_pt,
-                    height: height_pt,
-                },
-                width_px,
-                height_px,
-                scale_factor_milli,
-                refresh_hz,
-                is_primary: raw_id == main_id,
-            });
-        }
-        Ok(out)
-    }
-
     fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError> {
         if !self.is_permitted() {
             return Err(OsError::PermissionDenied(PermissionKind::ScreenCapture));
@@ -339,25 +230,16 @@ impl ScreenCapture for NativeScreenCapture {
         let deadline = std::time::Instant::now() + Duration::from_millis(opts.timeout_ms);
         let content = fetch_shareable_content(opts.timeout_ms)?;
         let (filter, origin_x, origin_y) = build_filter(&content, target)?;
-        let dims = compute_capture_dimensions(&filter, origin_x, origin_y, &opts)?;
-        let est_bytes = (dims.cap_w as usize)
-            .saturating_mul(dims.cap_h as usize)
-            .saturating_mul(4);
-        if est_bytes > opts.max_bytes {
-            return Err(OsError::InvalidInput(format!(
-                "capture size {est_bytes} exceeds max_bytes {}",
-                opts.max_bytes
-            )));
-        }
+        let plan = compute_capture_plan(&filter, origin_x, origin_y, &opts)?;
 
         let mut cfg = sc::StreamCfg::new();
-        cfg.set_width(dims.cap_w as usize);
-        cfg.set_height(dims.cap_h as usize);
-        cfg.set_scales_to_fit(dims.scaled_down);
+        cfg.set_width(plan.cap_w as usize);
+        cfg.set_height(plan.cap_h as usize);
+        cfg.set_scales_to_fit(plan.scaled_down);
         cfg.set_shows_cursor(opts.include_cursor);
         cfg.set_should_be_opaque(true);
         cfg.set_capture_resolution(sc::CaptureResolution::Best);
-        if let Some(src) = dims.validated_crop {
+        if let Some(src) = plan.validated_crop {
             cfg.set_src_rect(cg::Rect::new(
                 f64::from(src.x),
                 f64::from(src.y),
@@ -374,6 +256,6 @@ impl ScreenCapture for NativeScreenCapture {
             sc::ScreenshotManager::capture_image_ch(&filter, &cfg, Some(block));
         })?;
 
-        rasterize_cg_image(&image, &opts, dims.content_rect, dims.scale_factor_milli)
+        rasterize_cg_image(&image, &opts, plan.content_rect, plan.scale_factor_milli)
     }
 }

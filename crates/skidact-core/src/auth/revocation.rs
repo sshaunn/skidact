@@ -7,10 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
-use crate::auth::wal::{
-    WalFile, encode_wal_snapshot, open_wal_rw, stream_wal_records, write_wal_rec,
-};
+use crate::auth::open_wal_file;
+#[cfg(unix)]
+use crate::auth::wal::{WalFile, encode_wal_snapshot, stream_wal_records, write_wal_rec};
 use crate::auth::{AuthError, AuthErrorKind, TicketId};
+
+pub(crate) fn is_live(exp_unix_s: u64, eff_now_unix_s: u64, skew_s: u64) -> bool {
+    exp_unix_s.saturating_add(skew_s) > eff_now_unix_s
+}
 
 /// Maximum entries retained in the in-memory one-time replay cache.
 pub const MAX_REVOCATIONS: usize = 4096;
@@ -102,7 +106,7 @@ impl RevocationSet {
     ) -> Result<Self, AuthError> {
         let capacity = capacity.clamp(1, MAX_ALLOWED_REVOCATIONS);
         let path = path.into();
-        let mut file = open_wal_rw(&path)?;
+        let mut file = open_wal_file(&path)?;
         let load = stream_wal_records(&file, now_unix_s, capacity)?;
         let eff_now = load.persisted_high_water;
         let entries = load.entries;
@@ -112,7 +116,7 @@ impl RevocationSet {
             let compacted = encode_wal_snapshot(eff_now, &entries);
             drop(file);
             crate::auth::write_secret_file(&path, &compacted)?;
-            file = open_wal_rw(&path)?;
+            file = open_wal_file(&path)?;
             wal_records = entries.len();
         }
 
@@ -195,7 +199,7 @@ impl RevocationSet {
         }
         let mut live_count = 0usize;
         for (&id, &exp) in &guard.entries {
-            if exp.saturating_add(skew_s) > eff_now {
+            if is_live(exp, eff_now, skew_s) {
                 if id == ticket_id {
                     return Err(AuthError::new(AuthErrorKind::RevokedOrReplayed));
                 }
@@ -217,7 +221,7 @@ impl RevocationSet {
                 let live_entries: HashMap<TicketId, u64> = guard
                     .entries
                     .iter()
-                    .filter(|(_, exp)| exp.saturating_add(skew_s) > eff_now)
+                    .filter(|(_, exp)| is_live(**exp, eff_now, skew_s))
                     .map(|(&id, &exp)| (id, exp))
                     .collect();
                 Some((
@@ -231,7 +235,7 @@ impl RevocationSet {
                 if let Some((live_len, bytes)) = compacted {
                     let path = wal.path.clone();
                     crate::auth::write_secret_file(&path, &bytes)?;
-                    wal.file = open_wal_rw(&path)?;
+                    wal.file = open_wal_file(&path)?;
                     wal.wal_records = live_len;
                 }
                 write_wal_rec(wal, &ticket_id, exp_unix_s, eff_now)?;
@@ -243,7 +247,7 @@ impl RevocationSet {
         self.high_water.store(eff_now, Ordering::Release);
         guard
             .entries
-            .retain(|_, &mut exp| exp.saturating_add(skew_s) > eff_now);
+            .retain(|_, &mut exp| is_live(exp, eff_now, skew_s));
         guard.entries.insert(ticket_id, exp_unix_s);
         Ok(())
     }

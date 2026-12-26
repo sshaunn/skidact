@@ -6,12 +6,16 @@ fn is_sensitive_role(role: &str) -> bool {
 
 fn contains_pem_private_key(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
-    lower.contains("begin private key")
-        || lower.contains("begin rsa private key")
-        || lower.contains("begin ec private key")
-        || lower.contains("begin openssh private key")
-        || lower.contains("begin dsa private key")
-        || lower.contains("begin encrypted private key")
+    [
+        "begin private key",
+        "begin rsa private key",
+        "begin ec private key",
+        "begin openssh private key",
+        "begin dsa private key",
+        "begin encrypted private key",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
 }
 
 fn is_disallowed_control_or_bidi(ch: char) -> bool {
@@ -25,14 +29,9 @@ fn is_disallowed_control_or_bidi(ch: char) -> bool {
 }
 
 fn strip_control_chars(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if is_disallowed_control_or_bidi(ch) {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
+    raw.chars()
+        .filter(|&ch| !is_disallowed_control_or_bidi(ch))
+        .collect()
 }
 
 fn is_token_char(b: u8) -> bool {

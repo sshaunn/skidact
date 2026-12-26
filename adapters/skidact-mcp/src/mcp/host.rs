@@ -1,15 +1,16 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::mcp::registry::{ToolRegistry, ToolRisk};
-use crate::mcp::strict_json::{action_digest, action_topic, canonicalize_json_str};
 use crate::mcp::wire::{
     ApprovalChallenge, ApprovalDecision, ApprovalInspect, ApprovalRpcReq, ApprovalRpcRes,
     McpRpcReq, McpRpcRes, ToolDefWire,
 };
+use crate::now_unix_s;
 use skidact_core::auth::{NodeId, decode_hex, encode_hex};
+use skidact_core::canonical::{action_digest, action_topic, canonicalize_json_str};
 use skidact_core::gate::{
     ApprovalVerifier, MAX_APPROVAL_TTL_S, PendingApproval, PendingApprovalStore,
 };
@@ -44,18 +45,8 @@ impl McpHost {
         }
     }
 
-    fn now_s() -> Result<u64, String> {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .map_err(|_| "system clock before unix epoch".to_string())
-    }
-
     pub async fn handle_mcp_rpc(&self, origin: NodeId, body: &[u8]) -> Result<Vec<u8>, String> {
-        let body_str = core::str::from_utf8(body).map_err(|_| "non-utf8 rpc body".to_string())?;
-        let canon = canonicalize_json_str(body_str).map_err(|e| format!("strict json: {e}"))?;
-        let req: McpRpcReq =
-            serde_json::from_str(&canon).map_err(|e| format!("bad mcp rpc request: {e}"))?;
+        let req: McpRpcReq = decode_strict_rpc(body, "bad mcp rpc request")?;
         let res = match req {
             McpRpcReq::ListTools => McpRpcRes::Tools {
                 tools: self
@@ -68,10 +59,14 @@ impl McpHost {
                     })
                     .collect(),
             },
-            McpRpcReq::Call { name, arguments } => self.handle_call(origin, name, arguments).await,
-            McpRpcReq::ExecuteApproved { approval_id } => {
-                self.handle_execute_approved(origin, &approval_id).await
-            }
+            McpRpcReq::Call { name, arguments } => self
+                .handle_call(origin, name, arguments)
+                .await
+                .unwrap_or_else(|message| McpRpcRes::Err { message }),
+            McpRpcReq::ExecuteApproved { approval_id } => self
+                .handle_execute_approved(origin, &approval_id)
+                .await
+                .unwrap_or_else(|message| McpRpcRes::Err { message }),
         };
         serde_json::to_vec(&res).map_err(|e| e.to_string())
     }
@@ -87,11 +82,8 @@ impl McpHost {
             };
             return serde_json::to_vec(&res).map_err(|e| e.to_string());
         }
-        let body_str = core::str::from_utf8(body).map_err(|_| "non-utf8 rpc body".to_string())?;
-        let canon = canonicalize_json_str(body_str).map_err(|e| format!("strict json: {e}"))?;
-        let req: ApprovalRpcReq =
-            serde_json::from_str(&canon).map_err(|e| format!("bad approval req: {e}"))?;
-        let now_s = match Self::now_s() {
+        let req: ApprovalRpcReq = decode_strict_rpc(body, "bad approval req")?;
+        let now_s = match now_unix_s() {
             Ok(s) => s,
             Err(message) => {
                 return serde_json::to_vec(&ApprovalRpcRes::Err { message })
@@ -120,7 +112,10 @@ impl McpHost {
             ApprovalRpcReq::SubmitDecision {
                 approval_id,
                 decision,
-            } => self.submit_decision(&approval_id, decision, now_s),
+            } => match self.submit_decision(&approval_id, decision, now_s) {
+                Ok(()) => ApprovalRpcRes::DecisionAccepted,
+                Err(message) => ApprovalRpcRes::Err { message },
+            },
         };
         serde_json::to_vec(&res).map_err(|e| e.to_string())
     }
@@ -130,103 +125,58 @@ impl McpHost {
         approval_id: &str,
         decision: ApprovalDecision,
         now_s: u64,
-    ) -> ApprovalRpcRes {
-        let Some(p) = self.pending.get(approval_id, now_s) else {
-            return ApprovalRpcRes::Err {
-                message: "ApprovalNotFound".into(),
-            };
-        };
+    ) -> Result<(), String> {
+        let p = self
+            .pending
+            .get(approval_id, now_s)
+            .ok_or_else(|| "ApprovalNotFound".to_string())?;
         match decision {
-            ApprovalDecision::Deny => match self.pending.set_denied(approval_id, now_s) {
-                Ok(()) => ApprovalRpcRes::DecisionAccepted,
-                Err(e) => ApprovalRpcRes::Err {
-                    message: e.to_string(),
-                },
-            },
+            ApprovalDecision::Deny => self
+                .pending
+                .set_denied(approval_id, now_s)
+                .map_err(|e| e.to_string()),
             ApprovalDecision::Approve { ticket_hex } => {
-                let Ok(raw) = decode_hex(&ticket_hex) else {
-                    return ApprovalRpcRes::Err {
-                        message: "bad ticket_hex".into(),
-                    };
-                };
-                let d = action_digest(
-                    &p.peer_id(),
-                    p.action_name(),
-                    p.schema_hash(),
-                    &p.meta().canon_args,
-                    p.approval_id(),
-                );
-                let topic = action_topic(&d);
-                match self
+                let raw = decode_hex(&ticket_hex).map_err(|_| "bad ticket_hex".to_string())?;
+                let topic = approval_topic(&p);
+                let approved = self
                     .verifier
                     .dry_run_verify(&raw, &p.peer_id(), &topic, now_s)
-                {
-                    Ok(approved) => match self.pending.set_approved(
-                        approval_id,
-                        raw,
-                        approved.approver_id(),
-                        now_s,
-                    ) {
-                        Ok(()) => ApprovalRpcRes::DecisionAccepted,
-                        Err(e) => ApprovalRpcRes::Err {
-                            message: e.to_string(),
-                        },
-                    },
-                    Err(e) => ApprovalRpcRes::Err {
-                        message: e.to_string(),
-                    },
-                }
+                    .map_err(|e| e.to_string())?;
+                self.pending
+                    .set_approved(approval_id, raw, approved.approver_id(), now_s)
+                    .map_err(|e| e.to_string())
             }
         }
     }
 
-    async fn handle_call(&self, origin: NodeId, name: String, arguments: Value) -> McpRpcRes {
-        let Some(handler) = self.registry.get(&name).cloned() else {
-            return McpRpcRes::Err {
-                message: format!("UnknownTool: {name}"),
-            };
-        };
-        let raw_args = match serde_json::to_string(&arguments) {
-            Ok(s) => s,
-            Err(e) => {
-                return McpRpcRes::Err {
-                    message: format!("StrictJsonError: {e}"),
-                };
-            }
-        };
-        let canon_args = match canonicalize_json_str(&raw_args) {
-            Ok(s) => s,
-            Err(e) => {
-                return McpRpcRes::Err {
-                    message: format!("StrictJsonError: {e}"),
-                };
-            }
-        };
+    async fn handle_call(
+        &self,
+        origin: NodeId,
+        name: String,
+        arguments: Value,
+    ) -> Result<McpRpcRes, String> {
+        let handler = self
+            .registry
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("UnknownTool: {name}"))?;
+        let raw_args =
+            serde_json::to_string(&arguments).map_err(|e| format!("StrictJsonError: {e}"))?;
+        let canon_args =
+            canonicalize_json_str(&raw_args).map_err(|e| format!("StrictJsonError: {e}"))?;
         let def = handler.def().clone();
         if def.risk == ToolRisk::ReadOnly {
-            if let Err(e) = handler.check_preconditions(&arguments).await {
-                return McpRpcRes::Err {
-                    message: format!("PreconditionFailed: {e}"),
-                };
-            }
-            return match handler.execute(arguments).await {
-                Ok(result) => McpRpcRes::Ok { result },
-                Err(message) => McpRpcRes::Err { message },
-            };
+            handler
+                .check_preconditions(&arguments)
+                .await
+                .map_err(|e| format!("PreconditionFailed: {e}"))?;
+            let result = handler.execute(arguments).await?;
+            return Ok(McpRpcRes::Ok { result });
         }
 
-        let now_s = match Self::now_s() {
-            Ok(s) => s,
-            Err(message) => return McpRpcRes::Err { message },
-        };
-        let approval_id = match PendingApprovalStore::<McpApprovalMeta>::new_approval_id() {
-            Ok(id) => id,
-            Err(e) => {
-                return McpRpcRes::Err {
-                    message: e.to_string(),
-                };
-            }
-        };
+        let now_s = now_unix_s()?;
+        let approval_id = PendingApprovalStore::<McpApprovalMeta>::new_approval_id()
+            .map_err(|e| e.to_string())?;
         let expires_at = now_s.saturating_add(MAX_APPROVAL_TTL_S);
         let digest = action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id);
         let challenge = ApprovalChallenge {
@@ -247,113 +197,111 @@ impl McpHost {
                 args_value: arguments,
             },
         );
-        if let Err(e) = self.pending.insert(item, now_s) {
-            return McpRpcRes::Err {
-                message: e.to_string(),
-            };
-        }
+        self.pending
+            .insert(item, now_s)
+            .map_err(|e| e.to_string())?;
         if let Some(ref cb) = self.on_pending {
             cb(&approval_id, &name);
         }
-        McpRpcRes::PendingApproval { challenge }
+        Ok(McpRpcRes::PendingApproval { challenge })
     }
 
-    async fn handle_execute_approved(&self, origin: NodeId, approval_id: &str) -> McpRpcRes {
-        let now_s = match Self::now_s() {
-            Ok(s) => s,
-            Err(message) => return McpRpcRes::Err { message },
-        };
-        let lease = match self.pending.try_begin_execute(approval_id, &origin, now_s) {
-            Ok(v) => v,
-            Err(e) => {
-                return McpRpcRes::Err {
-                    message: e.to_string(),
-                };
-            }
-        };
+    async fn handle_execute_approved(
+        &self,
+        origin: NodeId,
+        approval_id: &str,
+    ) -> Result<McpRpcRes, String> {
+        let now_s = now_unix_s()?;
+        let lease = self
+            .pending
+            .try_begin_execute(approval_id, &origin, now_s)
+            .map_err(|e| e.to_string())?;
         let item = lease.approval().clone();
-        let ticket_bytes = lease.ticket_bytes().to_vec();
-        let approver_id = lease.approver_id();
         let mut exec_guard = ExecutingGuard {
             pending: &self.pending,
             approval_id: approval_id.to_string(),
-            rollback: Some((ticket_bytes.clone(), approver_id)),
-            burned: false,
-            disarmed: false,
+            state: GuardState::Armed(lease.ticket_bytes().to_vec(), lease.approver_id()),
         };
-        let Some(handler) = self.registry.get(item.action_name()).cloned() else {
-            return McpRpcRes::Err {
-                message: "UnknownTool".into(),
-            };
-        };
+        let handler = self
+            .registry
+            .get(item.action_name())
+            .cloned()
+            .ok_or_else(|| "UnknownTool".to_string())?;
         if handler.def().schema_hash != *item.schema_hash() {
-            return McpRpcRes::Err {
-                message: "SchemaMismatch: tool schema changed after approval".into(),
-            };
+            return Err("SchemaMismatch: tool schema changed after approval".into());
         }
-        let d = action_digest(
-            &item.peer_id(),
-            item.action_name(),
-            item.schema_hash(),
-            &item.meta().canon_args,
-            item.approval_id(),
-        );
-        let expected_topic = action_topic(&d);
-        if let Err(e) =
-            self.verifier
-                .dry_run_verify(&ticket_bytes, &item.peer_id(), &expected_topic, now_s)
-        {
-            return McpRpcRes::Err {
-                message: e.to_string(),
-            };
-        }
-        if let Err(e) = handler.check_preconditions(&item.meta().args_value).await {
-            return McpRpcRes::Err {
-                message: format!("PreconditionFailed: {e}"),
-            };
-        }
-        let burn_now = match Self::now_s() {
-            Ok(s) => s,
-            Err(message) => return McpRpcRes::Err { message },
-        };
-        if let Err(e) =
-            self.verifier
-                .verify_and_burn(&ticket_bytes, &item.peer_id(), &expected_topic, burn_now)
-        {
-            return McpRpcRes::Err {
-                message: e.to_string(),
-            };
-        }
-        exec_guard.burned = true;
-        exec_guard.rollback = None;
-        let res = match handler.execute(item.into_meta().args_value).await {
-            Ok(result) => McpRpcRes::Ok { result },
-            Err(message) => McpRpcRes::Err { message },
-        };
-        exec_guard.disarmed = true;
+        let expected_topic = approval_topic(&item);
+        self.verifier
+            .dry_run_verify(exec_guard.ticket(), &item.peer_id(), &expected_topic, now_s)
+            .map_err(|e| e.to_string())?;
+        handler
+            .check_preconditions(&item.meta().args_value)
+            .await
+            .map_err(|e| format!("PreconditionFailed: {e}"))?;
+        let burn_now = now_unix_s()?;
+        self.verifier
+            .verify_and_burn(
+                exec_guard.ticket(),
+                &item.peer_id(),
+                &expected_topic,
+                burn_now,
+            )
+            .map_err(|e| e.to_string())?;
+        exec_guard.state = GuardState::Burned;
+        let result = handler.execute(item.into_meta().args_value).await?;
+        exec_guard.state = GuardState::Disarmed;
         self.pending.remove_completed(approval_id);
-        res
+        Ok(McpRpcRes::Ok { result })
     }
+}
+
+fn decode_strict_rpc<T: DeserializeOwned>(body: &[u8], label: &str) -> Result<T, String> {
+    let body_str = core::str::from_utf8(body).map_err(|_| "non-utf8 rpc body".to_string())?;
+    let canon = canonicalize_json_str(body_str).map_err(|e| format!("strict json: {e}"))?;
+    serde_json::from_str(&canon).map_err(|e| format!("{label}: {e}"))
+}
+
+fn approval_topic(p: &PendingApproval<McpApprovalMeta>) -> String {
+    let d = action_digest(
+        &p.peer_id(),
+        p.action_name(),
+        p.schema_hash(),
+        &p.meta().canon_args,
+        p.approval_id(),
+    );
+    action_topic(&d)
+}
+
+enum GuardState {
+    Armed(Vec<u8>, NodeId),
+    Burned,
+    Disarmed,
 }
 
 struct ExecutingGuard<'a> {
     pending: &'a PendingApprovalStore<McpApprovalMeta>,
     approval_id: String,
-    rollback: Option<(Vec<u8>, NodeId)>,
-    burned: bool,
-    disarmed: bool,
+    state: GuardState,
+}
+
+impl ExecutingGuard<'_> {
+    fn ticket(&self) -> &[u8] {
+        match &self.state {
+            GuardState::Armed(t, _) => t,
+            _ => &[],
+        }
+    }
 }
 
 impl Drop for ExecutingGuard<'_> {
     fn drop(&mut self) {
-        if self.disarmed {
-            return;
-        }
-        if self.burned {
-            self.pending.remove_completed(&self.approval_id);
-        } else if let Some((ticket_bytes, approver_pk)) = self.rollback.take() {
-            self.pending
-                .revert_to_approved(&self.approval_id, ticket_bytes, approver_pk);
+        match std::mem::replace(&mut self.state, GuardState::Disarmed) {
+            GuardState::Armed(ticket, approver_pk) => {
+                self.pending
+                    .revert_to_approved(&self.approval_id, ticket, approver_pk);
+            }
+            GuardState::Burned => self.pending.remove_completed(&self.approval_id),
+            GuardState::Disarmed => {}
         }
     }
 }

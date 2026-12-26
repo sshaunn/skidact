@@ -1,4 +1,3 @@
-use core::fmt;
 use std::time::Duration;
 
 use skidact_core::SecretString;
@@ -16,12 +15,12 @@ pub(crate) const MAX_ALLOWED_UNI_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone)]
 pub struct NetConfig {
     relay_urls: Vec<String>,
-    relay_auth_token: Option<SecretString>,
+    pub(crate) relay_auth_token: Option<SecretString>,
     transport_mode: TransportMode,
     congestion_control: CongestionControl,
     allow_peers: Vec<NodeId>,
-    ticket_issuer: Option<NodeId>,
-    ticket_issuers: Vec<NodeId>,
+    pub(crate) ticket_issuer: Option<NodeId>,
+    pub(crate) ticket_issuers: Vec<NodeId>,
     allow_private_relays: bool,
     max_peers: usize,
     max_per_peer: usize,
@@ -36,46 +35,6 @@ pub struct NetConfig {
     send_window_bytes: Option<u64>,
     receive_window_bytes: Option<u32>,
     stream_receive_window_bytes: Option<u32>,
-}
-
-impl fmt::Debug for NetConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NetConfig")
-            .field("relay_urls", &self.relay_urls)
-            .field(
-                "relay_auth_token",
-                &self.relay_auth_token.as_ref().map(|_| "<redacted>"),
-            )
-            .field("transport_mode", &self.transport_mode)
-            .field("congestion_control", &self.congestion_control)
-            .field("allow_peers", &self.allow_peers)
-            .field("ticket_issuer", &self.ticket_issuer)
-            .field("ticket_issuers", &self.ticket_issuers.len())
-            .field("allow_private_relays", &self.allow_private_relays)
-            .field("max_peers", &self.max_peers)
-            .field("max_per_peer", &self.max_per_peer)
-            .field(
-                "replace_oldest_on_peer_limit",
-                &self.replace_oldest_on_peer_limit,
-            )
-            .field("io_timeout", &self.io_timeout)
-            .field("stream_timeout", &self.stream_timeout)
-            .field("max_uni_streams", &self.max_uni_streams)
-            .field("max_uni_bytes", &self.max_uni_bytes)
-            .field("uni_send_bytes_budget", &self.uni_send_bytes_budget)
-            .field("datagram_buffer_bytes", &self.datagram_buffer_bytes)
-            .field(
-                "datagram_send_buffer_bytes",
-                &self.datagram_send_buffer_bytes,
-            )
-            .field("send_window_bytes", &self.send_window_bytes)
-            .field("receive_window_bytes", &self.receive_window_bytes)
-            .field(
-                "stream_receive_window_bytes",
-                &self.stream_receive_window_bytes,
-            )
-            .finish()
-    }
 }
 
 impl Default for NetConfig {
@@ -266,7 +225,13 @@ impl NetConfig {
 
     #[must_use]
     pub fn ticket_issuers(&self) -> Vec<NodeId> {
-        self.effective_issuers()
+        let mut out = Vec::new();
+        for id in self.ticket_issuer.iter().chain(&self.ticket_issuers) {
+            if *id.as_bytes() != [0u8; 32] && !out.contains(id) {
+                out.push(*id);
+            }
+        }
+        out
     }
 
     #[must_use]
@@ -338,21 +303,6 @@ impl NetConfig {
     pub fn stream_receive_window_bytes(&self) -> Option<u32> {
         self.stream_receive_window_bytes
     }
-
-    pub(crate) fn effective_issuers(&self) -> Vec<NodeId> {
-        let mut out = Vec::new();
-        if let Some(issuer) = self.ticket_issuer
-            && *issuer.as_bytes() != [0u8; 32]
-        {
-            out.push(issuer);
-        }
-        for issuer in &self.ticket_issuers {
-            if *issuer.as_bytes() != [0u8; 32] && !out.contains(issuer) {
-                out.push(*issuer);
-            }
-        }
-        out
-    }
 }
 
 #[cfg(test)]
@@ -369,18 +319,21 @@ mod tests {
             .with_stream_timeout(Duration::from_secs(9999));
         let dbg = format!("{cfg:?}");
         assert!(
-            !dbg.contains("super-secret-token"),
-            "Debug output must redact relay_auth_token"
+            !dbg.contains("super-secret-token")
+                && dbg.contains("<redacted>")
+                && cfg.has_relay_auth_token()
         );
-        assert!(dbg.contains("<redacted>"));
-        assert!(cfg.has_relay_auth_token());
-        assert_eq!(cfg.max_peers(), 1);
-        assert_eq!(cfg.max_per_peer(), 64);
-        assert_eq!(cfg.io_timeout(), Duration::from_millis(100));
-        assert_eq!(cfg.stream_timeout(), Duration::from_secs(600));
-
-        let empty_cfg =
+        assert_eq!(
+            (
+                cfg.max_peers(),
+                cfg.max_per_peer(),
+                cfg.io_timeout(),
+                cfg.stream_timeout()
+            ),
+            (1, 64, Duration::from_millis(100), Duration::from_secs(600))
+        );
+        let empty =
             NetConfig::default().with_relay_auth_token(Some(SecretString::new(String::new())));
-        assert!(!empty_cfg.has_relay_auth_token());
+        assert!(!empty.has_relay_auth_token());
     }
 }

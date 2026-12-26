@@ -17,12 +17,14 @@ pub use clipboard::MockClipboard;
 pub use input::{MockInputBackend, RecordedInputEvent};
 
 #[cfg(feature = "ax")]
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 #[cfg(any(feature = "ax", feature = "doctor"))]
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "ax")]
-use crate::ax::{AxConfig, AxNode, AxValue, WindowBounds, WindowId, WindowInfo};
+use crate::ax::handle_store::HandleStore;
+#[cfg(feature = "ax")]
+use crate::ax::{AxConfig, AxNode, WindowId, WindowInfo};
 #[cfg(feature = "doctor")]
 use crate::doctor::{DoctorReport, OsDoctor, PermissionStatus};
 
@@ -37,74 +39,9 @@ pub enum RecordedAxAction {
 
 #[cfg(feature = "ax")]
 #[derive(Debug, Clone)]
-pub(crate) struct MockNodeTemplate {
-    pub role: String,
-    pub title: Option<String>,
-    pub value: Option<String>,
-    pub typed_value: Option<AxValue>,
-    pub bounds: Option<WindowBounds>,
-    pub subrole: Option<String>,
-    pub identifier: Option<String>,
-    pub enabled: Option<bool>,
-    pub selected: Option<bool>,
-    pub placeholder: Option<String>,
-    pub help: Option<String>,
-    pub url: Option<String>,
-    pub focused: Option<bool>,
-    pub actions: Vec<String>,
-    pub children: Vec<MockNodeTemplate>,
-}
-
-#[cfg(feature = "ax")]
-impl MockNodeTemplate {
-    pub(crate) fn new(role: impl Into<String>) -> Self {
-        Self {
-            role: role.into(),
-            title: None,
-            value: None,
-            typed_value: None,
-            bounds: None,
-            subrole: None,
-            identifier: None,
-            enabled: None,
-            selected: None,
-            placeholder: None,
-            help: None,
-            url: None,
-            focused: None,
-            actions: Vec::new(),
-            children: Vec::new(),
-        }
-    }
-}
-
-#[cfg(feature = "ax")]
-fn template_from_node(node: &AxNode) -> MockNodeTemplate {
-    let mut tpl = MockNodeTemplate::new(&node.role);
-    tpl.title = node.title.clone();
-    tpl.value = node.value.clone();
-    tpl.typed_value = node.typed_value.clone();
-    tpl.bounds = node.bounds;
-    tpl.subrole = node.subrole.clone();
-    tpl.identifier = node.identifier.clone();
-    tpl.enabled = node.enabled;
-    tpl.selected = node.selected;
-    tpl.placeholder = node.placeholder.clone();
-    tpl.help = node.help.clone();
-    tpl.url = node.url.clone();
-    tpl.focused = node.focused;
-    tpl.actions = node.actions.clone();
-    tpl.children = node.children.iter().map(template_from_node).collect();
-    tpl
-}
-
-#[cfg(feature = "ax")]
-#[derive(Debug, Clone)]
 pub(crate) struct MockHandle {
     pub window: WindowId,
-    pub epoch: u64,
-    pub seq: usize,
-    pub tpl: MockNodeTemplate,
+    pub node: AxNode,
     pub expected_role: String,
     pub expected_raw_title: Option<String>,
     pub expected_identifier: Option<String>,
@@ -125,11 +62,11 @@ pub(crate) struct MockOsState {
     #[cfg(feature = "ax")]
     pub windows: Vec<WindowInfo>,
     #[cfg(feature = "ax")]
-    pub trees: HashMap<WindowId, MockNodeTemplate>,
+    pub trees: HashMap<WindowId, AxNode>,
     #[cfg(feature = "ax")]
     pub epoch: u64,
     #[cfg(feature = "ax")]
-    pub handle_windows: VecDeque<(WindowId, HashMap<String, MockHandle>)>,
+    pub handles: HandleStore<MockHandle>,
     #[cfg(feature = "ax")]
     pub action_log: Vec<RecordedAxAction>,
     #[cfg(feature = "ax")]
@@ -177,7 +114,7 @@ impl MockOs {
                 #[cfg(feature = "ax")]
                 epoch: 0,
                 #[cfg(feature = "ax")]
-                handle_windows: VecDeque::new(),
+                handles: HandleStore::new(),
                 #[cfg(feature = "ax")]
                 action_log: Vec::new(),
                 #[cfg(feature = "ax")]
@@ -240,19 +177,16 @@ impl MockOs {
         if let Ok(mut g) = self.state.lock() {
             let id = info.id;
             g.windows.push(info);
-            g.trees.insert(id, template_from_node(&root));
+            g.trees.insert(id, root);
         }
     }
 
     #[cfg(feature = "ax")]
     pub fn mutate_live_title(&self, handle: &str, new_title: Option<String>) {
-        if let Ok(mut g) = self.state.lock() {
-            for (_, table) in g.handle_windows.iter_mut().rev() {
-                if let Some(ent) = table.get_mut(handle) {
-                    ent.live_title = new_title;
-                    break;
-                }
-            }
+        if let Ok(mut g) = self.state.lock()
+            && let Some(ent) = g.handles.get_mut(handle)
+        {
+            ent.live_title = new_title;
         }
     }
 

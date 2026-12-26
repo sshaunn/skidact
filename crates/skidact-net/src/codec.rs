@@ -76,12 +76,20 @@ pub(crate) fn abort_stream(send: &mut SendStream, recv: &mut RecvStream) {
     let _ = recv.stop(TIMEOUT_OR_CANCEL.into());
 }
 
-async fn read_bounded_payload(recv: &mut RecvStream, plen: usize) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(plen.min(4096));
-    let mut chunk = [0u8; READ_CHUNK_BYTES];
+pub(crate) async fn read_bounded_bytes(
+    recv: &mut RecvStream,
+    plen: usize,
+    chunk_bytes: usize,
+    initial_cap: usize,
+) -> Result<Vec<u8>, String> {
+    if plen == 0 {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(plen.min(initial_cap));
+    let mut chunk = vec![0u8; plen.min(chunk_bytes)];
     let mut remaining = plen;
     while remaining > 0 {
-        let want = remaining.min(READ_CHUNK_BYTES);
+        let want = remaining.min(chunk_bytes);
         let slice = chunk
             .get_mut(..want)
             .ok_or_else(|| "chunk bounds".to_string())?;
@@ -90,6 +98,19 @@ async fn read_bounded_payload(recv: &mut RecvStream, plen: usize) -> Result<Vec<
         remaining -= want;
     }
     Ok(out)
+}
+
+pub(crate) async fn read_topic(recv: &mut RecvStream, len: usize) -> Result<String, String> {
+    if len == 0 || len > MAX_TOPIC_LEN {
+        return Err("invalid topic length".into());
+    }
+    let mut buf = vec![0u8; len];
+    recv.read_exact(&mut buf).await.map_err(|e| e.to_string())?;
+    let topic = String::from_utf8(buf).map_err(|e| e.to_string())?;
+    if !validate_topic_name(&topic) {
+        return Err("invalid topic name".into());
+    }
+    Ok(topic)
 }
 
 pub(crate) async fn write_request(
@@ -124,17 +145,9 @@ pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, Share
         return Err("unsupported rpc flags".into());
     }
     let slen = u16::from_le_bytes([pre[2], pre[3]]) as usize;
-    if slen == 0 || slen > MAX_TOPIC_LEN {
-        return Err("invalid service length".into());
-    }
-    let mut sbuf = vec![0u8; slen];
-    recv.read_exact(&mut sbuf)
+    let svc = read_topic(recv, slen)
         .await
-        .map_err(|e| e.to_string())?;
-    let svc = String::from_utf8(sbuf).map_err(|e| e.to_string())?;
-    if !validate_topic_name(&svc) {
-        return Err("invalid service name".into());
-    }
+        .map_err(|e| e.replace("topic", "service"))?;
     let mut plen_b = [0u8; 4];
     recv.read_exact(&mut plen_b)
         .await
@@ -143,7 +156,7 @@ pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, Share
     if plen > MAX_RPC_BYTES {
         return Err("request payload too large".into());
     }
-    let pbuf = read_bounded_payload(recv, plen).await?;
+    let pbuf = read_bounded_bytes(recv, plen, READ_CHUNK_BYTES, 4096).await?;
     Ok((svc, SharedBytes::from(pbuf)))
 }
 
@@ -184,6 +197,6 @@ pub(crate) async fn read_response(recv: &mut RecvStream) -> Result<(u8, SharedBy
     if plen > MAX_RPC_BYTES {
         return Err("response payload too large".into());
     }
-    let pbuf = read_bounded_payload(recv, plen).await?;
+    let pbuf = read_bounded_bytes(recv, plen, READ_CHUNK_BYTES, 4096).await?;
     Ok((status, SharedBytes::from(pbuf)))
 }

@@ -1,7 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::error::{OsError, PermissionKind};
-use crate::input::{ForegroundInputBackend, KeyCode, MouseButton, ScrollUnit};
+use crate::input::{ForegroundInputBackend, KeyCode, MouseButton, ScrollUnit, validate_coords};
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
@@ -82,11 +82,14 @@ impl MockInputBackend {
             .map_or_else(|_| Vec::new(), |g| g.events.clone())
     }
 
-    fn push(&self, ev: RecordedInputEvent) -> Result<(), OsError> {
-        let mut g = self
-            .state
+    fn lock(&self) -> Result<MutexGuard<'_, State>, OsError> {
+        self.state
             .lock()
-            .map_err(|_| OsError::ActionFailed("mock input lock poisoned".into()))?;
+            .map_err(|_| OsError::ActionFailed("mock input lock poisoned".into()))
+    }
+
+    fn push(&self, ev: RecordedInputEvent) -> Result<(), OsError> {
+        let mut g = self.lock()?;
         if !g.permitted {
             return Err(OsError::PermissionDenied(PermissionKind::InputPost));
         }
@@ -112,9 +115,7 @@ impl ForegroundInputBackend for MockInputBackend {
     }
 
     fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
-        if !x.is_finite() || !y.is_finite() {
-            return Err(OsError::InvalidInput("non-finite coordinates".into()));
-        }
+        validate_coords(x, y)?;
         self.push(RecordedInputEvent::MouseMove { x, y })
     }
 
@@ -133,9 +134,7 @@ impl ForegroundInputBackend for MockInputBackend {
         y: f64,
         click_count: u32,
     ) -> Result<(), OsError> {
-        if !x.is_finite() || !y.is_finite() {
-            return Err(OsError::InvalidInput("non-finite coordinates".into()));
-        }
+        validate_coords(x, y)?;
         self.push(RecordedInputEvent::MouseDown {
             button,
             x,
@@ -145,9 +144,7 @@ impl ForegroundInputBackend for MockInputBackend {
     }
 
     fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
-        if !x.is_finite() || !y.is_finite() {
-            return Err(OsError::InvalidInput("non-finite coordinates".into()));
-        }
+        validate_coords(x, y)?;
         self.push(RecordedInputEvent::MouseUp { button, x, y })
     }
 
@@ -167,10 +164,7 @@ impl ForegroundInputBackend for MockInputBackend {
     }
 
     fn cursor_position(&self) -> Result<(f64, f64), OsError> {
-        let g = self
-            .state
-            .lock()
-            .map_err(|_| OsError::ActionFailed("mock input lock poisoned".into()))?;
+        let g = self.lock()?;
         let mut pos = (0.0, 0.0);
         for ev in &g.events {
             match *ev {

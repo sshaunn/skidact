@@ -1,36 +1,38 @@
 const APPLE_UTI_PREFIX: &str = "application/x-apple-uti.";
 
+const UTI_MIME_MAP: &[(&str, &str)] = &[
+    ("public.utf8-plain-text", "text/plain"),
+    ("public.html", "text/html"),
+    ("public.rtf", "text/rtf"),
+    ("public.png", "image/png"),
+    ("public.jpeg", "image/jpeg"),
+    ("public.tiff", "image/tiff"),
+    ("public.file-url", "text/uri-list"),
+];
+
 /// Losslessly maps a macOS UTI string into a canonical MIME type.
 #[must_use]
 pub fn uti_to_mime(uti: &str) -> String {
-    match uti {
-        "public.utf8-plain-text" => "text/plain".to_string(),
-        "public.html" => "text/html".to_string(),
-        "public.rtf" => "text/rtf".to_string(),
-        "public.png" => "image/png".to_string(),
-        "public.jpeg" => "image/jpeg".to_string(),
-        "public.tiff" => "image/tiff".to_string(),
-        "public.file-url" => "text/uri-list".to_string(),
-        other => format!("{APPLE_UTI_PREFIX}{other}"),
-    }
+    UTI_MIME_MAP
+        .iter()
+        .find_map(|&(u, m)| (u == uti).then(|| m.to_string()))
+        .unwrap_or_else(|| format!("{APPLE_UTI_PREFIX}{uti}"))
 }
 
 /// Losslessly maps a canonical MIME type back into a macOS UTI string.
 #[must_use]
 pub fn mime_to_uti(mime: &str) -> String {
-    match mime {
-        "text/plain" | "text/plain;charset=utf-8" => "public.utf8-plain-text".to_string(),
-        "text/html" => "public.html".to_string(),
-        "text/rtf" => "public.rtf".to_string(),
-        "image/png" => "public.png".to_string(),
-        "image/jpeg" => "public.jpeg".to_string(),
-        "image/tiff" => "public.tiff".to_string(),
-        "text/uri-list" => "public.file-url".to_string(),
-        other => other
-            .strip_prefix(APPLE_UTI_PREFIX)
-            .unwrap_or(other)
-            .to_string(),
+    if mime == "text/plain;charset=utf-8" {
+        return "public.utf8-plain-text".to_string();
     }
+    UTI_MIME_MAP
+        .iter()
+        .find_map(|&(u, m)| (m == mime).then(|| u.to_string()))
+        .unwrap_or_else(|| {
+            mime.strip_prefix(APPLE_UTI_PREFIX)
+                .unwrap_or(mime)
+                .to_string()
+        })
 }
 
 #[cfg(test)]

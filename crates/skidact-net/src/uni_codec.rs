@@ -1,8 +1,8 @@
 use iroh::endpoint::{RecvStream, SendStream, WriteError};
 use skidact_core::SharedBytes;
-use skidact_core::auth::{MAX_TOPIC_LEN, validate_topic_name};
 
 use crate::bytes_bridge::to_bytes;
+use crate::codec::{read_bounded_bytes, read_topic};
 
 pub(crate) const UNI_WIRE_VERSION: u8 = 1;
 const READ_CHUNK_BYTES: usize = 32 * 1024;
@@ -80,18 +80,9 @@ pub(crate) async fn read_uni_header(
         return Err(UniHeaderError::Invalid);
     }
     let topic_len = u16::from_le_bytes([prefix[1], prefix[2]]) as usize;
-    if topic_len == 0 || topic_len > MAX_TOPIC_LEN {
-        return Err(UniHeaderError::Invalid);
-    }
-
-    let mut topic_buf = vec![0u8; topic_len];
-    recv.read_exact(&mut topic_buf)
+    let topic = read_topic(recv, topic_len)
         .await
-        .map_err(|_| UniHeaderError::Io)?;
-    let topic = String::from_utf8(topic_buf).map_err(|_| UniHeaderError::Invalid)?;
-    if !validate_topic_name(&topic) {
-        return Err(UniHeaderError::Invalid);
-    }
+        .map_err(|_| UniHeaderError::Invalid)?;
 
     let mut tail = [0u8; 12];
     recv.read_exact(&mut tail)
@@ -117,20 +108,7 @@ pub(crate) async fn read_uni_payload(
     recv: &mut RecvStream,
     payload_len: usize,
 ) -> Result<SharedBytes, String> {
-    if payload_len == 0 {
-        return Ok(SharedBytes::from_static(b""));
-    }
-    let mut out = Vec::with_capacity(payload_len.min(INITIAL_PAYLOAD_CAP));
-    let mut chunk = vec![0u8; payload_len.min(READ_CHUNK_BYTES)];
-    let mut remaining = payload_len;
-    while remaining > 0 {
-        let want = remaining.min(READ_CHUNK_BYTES);
-        let slice = chunk
-            .get_mut(..want)
-            .ok_or_else(|| "chunk bounds".to_string())?;
-        recv.read_exact(slice).await.map_err(|e| e.to_string())?;
-        out.extend_from_slice(slice);
-        remaining -= want;
-    }
-    Ok(SharedBytes::from(out))
+    read_bounded_bytes(recv, payload_len, READ_CHUNK_BYTES, INITIAL_PAYLOAD_CAP)
+        .await
+        .map(SharedBytes::from)
 }

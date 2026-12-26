@@ -1,162 +1,12 @@
 use core::fmt;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::auth::{NodeId, encode_hex, random_ticket_id};
-use crate::gate::{GateError, GateErrorKind};
+use crate::gate::{ApprovalStatus, ExecutionLease, GateError, GateErrorKind, PendingApproval};
 
 pub const MAX_PENDING_APPROVALS: usize = 128;
 pub const MAX_APPROVAL_TTL_S: u64 = 120;
-
-#[non_exhaustive]
-#[derive(Clone, PartialEq, Eq)]
-pub enum ApprovalStatus {
-    Pending,
-    Approved {
-        ticket_bytes: Vec<u8>,
-        approver_id: NodeId,
-    },
-    Executing,
-    Denied,
-    Expired,
-}
-
-impl fmt::Debug for ApprovalStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pending => f.write_str("Pending"),
-            Self::Approved {
-                ticket_bytes,
-                approver_id,
-            } => f
-                .debug_struct("Approved")
-                .field("approver_id", approver_id)
-                .field("ticket_len", &ticket_bytes.len())
-                .finish(),
-            Self::Executing => f.write_str("Executing"),
-            Self::Denied => f.write_str("Denied"),
-            Self::Expired => f.write_str("Expired"),
-        }
-    }
-}
-
-/// Protocol-agnostic pending approval item carrying caller-supplied opaque metadata `M`.
-#[derive(Debug, Clone)]
-pub struct PendingApproval<M = ()> {
-    approval_id: String,
-    peer_id: NodeId,
-    action_name: String,
-    schema_hash: [u8; 32],
-    expires_at_unix_s: u64,
-    meta: M,
-    status: ApprovalStatus,
-}
-
-impl<M> PendingApproval<M> {
-    /// Creates a new `Pending` approval item.
-    #[must_use]
-    pub fn new(
-        approval_id: String,
-        peer_id: NodeId,
-        action_name: String,
-        schema_hash: [u8; 32],
-        expires_at_unix_s: u64,
-        meta: M,
-    ) -> Self {
-        Self {
-            approval_id,
-            peer_id,
-            action_name,
-            schema_hash,
-            expires_at_unix_s,
-            meta,
-            status: ApprovalStatus::Pending,
-        }
-    }
-
-    #[must_use]
-    pub fn approval_id(&self) -> &str {
-        &self.approval_id
-    }
-
-    #[must_use]
-    pub fn peer_id(&self) -> NodeId {
-        self.peer_id
-    }
-
-    #[must_use]
-    pub fn action_name(&self) -> &str {
-        &self.action_name
-    }
-
-    #[must_use]
-    pub fn schema_hash(&self) -> &[u8; 32] {
-        &self.schema_hash
-    }
-
-    #[must_use]
-    pub fn expires_at_unix_s(&self) -> u64 {
-        self.expires_at_unix_s
-    }
-
-    #[must_use]
-    pub fn meta(&self) -> &M {
-        &self.meta
-    }
-
-    #[must_use]
-    pub fn into_meta(self) -> M {
-        self.meta
-    }
-
-    #[must_use]
-    pub fn status(&self) -> &ApprovalStatus {
-        &self.status
-    }
-}
-
-/// Opaque execution lease returned by `PendingApprovalStore::try_begin_execute`.
-pub struct ExecutionLease<M = ()> {
-    approval: PendingApproval<M>,
-    ticket_bytes: Vec<u8>,
-    approver_id: NodeId,
-}
-
-impl<M: fmt::Debug> fmt::Debug for ExecutionLease<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ExecutionLease")
-            .field("approval", &self.approval)
-            .field("approver_id", &self.approver_id)
-            .field("ticket_len", &self.ticket_bytes.len())
-            .finish()
-    }
-}
-
-impl<M> ExecutionLease<M> {
-    /// Returns a reference to the leased `PendingApproval`.
-    #[must_use]
-    pub fn approval(&self) -> &PendingApproval<M> {
-        &self.approval
-    }
-
-    /// Consumes the lease and returns the owned `PendingApproval`.
-    #[must_use]
-    pub fn into_approval(self) -> PendingApproval<M> {
-        self.approval
-    }
-
-    /// Returns the raw approved one-time `SKTK` ticket bytes.
-    #[must_use]
-    pub fn ticket_bytes(&self) -> &[u8] {
-        &self.ticket_bytes
-    }
-
-    /// Returns the `NodeId` of the approver that signed the ticket.
-    #[must_use]
-    pub fn approver_id(&self) -> NodeId {
-        self.approver_id
-    }
-}
 
 struct StoreState<M> {
     high_water_unix_s: u64,
@@ -201,6 +51,41 @@ impl<M: Clone> PendingApprovalStore<M> {
         }
     }
 
+    fn lock_and_advance_hw(
+        &self,
+        now_unix_s: u64,
+    ) -> Result<MutexGuard<'_, StoreState<M>>, GateError> {
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
+        g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
+        Ok(g)
+    }
+
+    fn transition_pending(
+        &self,
+        approval_id: &str,
+        now_unix_s: u64,
+        next: ApprovalStatus,
+    ) -> Result<(), GateError> {
+        let mut g = self.lock_and_advance_hw(now_unix_s)?;
+        let eff_now = g.high_water_unix_s;
+        let item = g
+            .items
+            .get_mut(approval_id)
+            .ok_or_else(|| GateError::new(GateErrorKind::NotFound))?;
+        if eff_now >= item.expires_at_unix_s {
+            item.status = ApprovalStatus::Expired;
+            return Err(GateError::new(GateErrorKind::Expired));
+        }
+        if !matches!(item.status, ApprovalStatus::Pending) {
+            return Err(GateError::new(GateErrorKind::NotPending));
+        }
+        item.status = next;
+        Ok(())
+    }
+
     pub fn new_approval_id() -> Result<String, GateError> {
         let tid = random_ticket_id().map_err(|_| GateError::new(GateErrorKind::RngFailed))?;
         Ok(format!("appr_{}", encode_hex(tid.as_bytes())))
@@ -210,11 +95,7 @@ impl<M: Clone> PendingApprovalStore<M> {
         if !matches!(item.status, ApprovalStatus::Pending) {
             return Err(GateError::new(GateErrorKind::NotPending));
         }
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
-        g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
+        let mut g = self.lock_and_advance_hw(now_unix_s)?;
         let eff_now = g.high_water_unix_s;
         g.items.retain(|_, v| match v.status {
             ApprovalStatus::Executing => {
@@ -244,10 +125,9 @@ impl<M: Clone> PendingApprovalStore<M> {
 
     #[must_use]
     pub fn list_pending(&self, now_unix_s: u64) -> Vec<PendingApproval<M>> {
-        let Ok(mut g) = self.state.lock() else {
+        let Ok(g) = self.lock_and_advance_hw(now_unix_s) else {
             return Vec::new();
         };
-        g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         let eff_now = g.high_water_unix_s;
         g.items
             .values()
@@ -260,8 +140,7 @@ impl<M: Clone> PendingApprovalStore<M> {
 
     #[must_use]
     pub fn get(&self, approval_id: &str, now_unix_s: u64) -> Option<PendingApproval<M>> {
-        let mut g = self.state.lock().ok()?;
-        g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
+        let mut g = self.lock_and_advance_hw(now_unix_s).ok()?;
         let eff_now = g.high_water_unix_s;
         let item = g.items.get_mut(approval_id)?;
         if matches!(
@@ -281,51 +160,18 @@ impl<M: Clone> PendingApprovalStore<M> {
         approver_id: NodeId,
         now_unix_s: u64,
     ) -> Result<(), GateError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
-        g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
-        let eff_now = g.high_water_unix_s;
-        let item = g
-            .items
-            .get_mut(approval_id)
-            .ok_or_else(|| GateError::new(GateErrorKind::NotFound))?;
-        if eff_now >= item.expires_at_unix_s {
-            item.status = ApprovalStatus::Expired;
-            return Err(GateError::new(GateErrorKind::Expired));
-        }
-        if !matches!(item.status, ApprovalStatus::Pending) {
-            return Err(GateError::new(GateErrorKind::NotPending));
-        }
-        item.status = ApprovalStatus::Approved {
-            ticket_bytes,
-            approver_id,
-        };
-        Ok(())
+        self.transition_pending(
+            approval_id,
+            now_unix_s,
+            ApprovalStatus::Approved {
+                ticket_bytes,
+                approver_id,
+            },
+        )
     }
 
     pub fn set_denied(&self, approval_id: &str, now_unix_s: u64) -> Result<(), GateError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
-        g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
-        let eff_now = g.high_water_unix_s;
-        let item = g
-            .items
-            .get_mut(approval_id)
-            .ok_or_else(|| GateError::new(GateErrorKind::NotFound))?;
-        if eff_now >= item.expires_at_unix_s {
-            item.status = ApprovalStatus::Expired;
-            return Err(GateError::new(GateErrorKind::Expired));
-        }
-        if matches!(item.status, ApprovalStatus::Pending) {
-            item.status = ApprovalStatus::Denied;
-            Ok(())
-        } else {
-            Err(GateError::new(GateErrorKind::NotPending))
-        }
+        self.transition_pending(approval_id, now_unix_s, ApprovalStatus::Denied)
     }
 
     /// Atomically claims `Approved -> Executing` so concurrent calls cannot double-redeem.
@@ -335,11 +181,7 @@ impl<M: Clone> PendingApprovalStore<M> {
         caller: &NodeId,
         now_unix_s: u64,
     ) -> Result<ExecutionLease<M>, GateError> {
-        let mut g = self
-            .state
-            .lock()
-            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
-        g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
+        let mut g = self.lock_and_advance_hw(now_unix_s)?;
         let eff_now = g.high_water_unix_s;
         let item = g
             .items

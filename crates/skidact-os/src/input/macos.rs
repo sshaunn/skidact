@@ -10,6 +10,7 @@ use crate::input::macos_keys::{
 };
 use crate::input::{
     ForegroundFocusConsent, ForegroundInputBackend, KeyCode, MouseButton, ScrollUnit,
+    validate_coords,
 };
 
 pub(crate) use crate::input::macos_keys::canonicalize_key;
@@ -23,22 +24,21 @@ pub struct MacOsInputBackend {
 }
 
 impl MacOsInputBackend {
-    pub fn new(_consent: &ForegroundFocusConsent) -> Self {
+    fn make(user_data: Option<i64>) -> Self {
         Self {
-            user_data: None,
+            user_data,
             held_mods: Arc::new(Mutex::new(HashSet::new())),
             caps_lock_active: Arc::new(AtomicBool::new(false)),
             held_buttons: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
+    pub fn new(_consent: &ForegroundFocusConsent) -> Self {
+        Self::make(None)
+    }
+
     pub fn with_user_data(_consent: &ForegroundFocusConsent, tag: i64) -> Self {
-        Self {
-            user_data: Some(tag),
-            held_mods: Arc::new(Mutex::new(HashSet::new())),
-            caps_lock_active: Arc::new(AtomicBool::new(false)),
-            held_buttons: Arc::new(Mutex::new(Vec::new())),
-        }
+        Self::make(Some(tag))
     }
 
     fn private_src() -> Option<arc::R<cg::EventSrc>> {
@@ -108,6 +108,72 @@ impl MacOsInputBackend {
             .ok()
             .and_then(|g| g.last().copied())
     }
+
+    fn post_mouse_move(&self, x: f64, y: f64, delta: Option<(i32, i32)>) -> Result<(), OsError> {
+        validate_coords(x, y)?;
+        ensure_permitted()?;
+        let src = Self::private_src();
+        let drag = self.top_drag_button();
+        let (ev_type, cg_btn) = drag.map_or(
+            (cg::EventType::MOUSE_MOVED, cg::MouseButton::Left),
+            |(b, _)| map_drag(b),
+        );
+        let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
+            .ok_or_else(|| OsError::ActionFailed("create mouse_move event".into()))?;
+        if let Some((dx, dy)) = delta {
+            ev.set_field_i64(cg::EventField::MOUSE_EVENT_DELTA_X, i64::from(dx));
+            ev.set_field_i64(cg::EventField::MOUSE_EVENT_DELTA_Y, i64::from(dy));
+        }
+        if let Some((btn, clicks)) = drag {
+            ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
+            if let Some(num) = mouse_button_number(btn) {
+                ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
+            }
+        }
+        self.apply_flags(&mut ev);
+        self.post_event(ev);
+        Ok(())
+    }
+
+    fn post_mouse_button(
+        &self,
+        button: MouseButton,
+        x: f64,
+        y: f64,
+        down_clicks: Option<u32>,
+    ) -> Result<(), OsError> {
+        validate_coords(x, y)?;
+        ensure_permitted()?;
+        let down = down_clicks.is_some();
+        let clicks = match down_clicks {
+            Some(c) => c.max(1),
+            None => self
+                .held_buttons
+                .lock()
+                .ok()
+                .and_then(|mut g| {
+                    g.iter()
+                        .rposition(|(b, _)| *b == button)
+                        .map(|idx| g.remove(idx).1)
+                })
+                .unwrap_or(1),
+        };
+        let src = Self::private_src();
+        let (ev_type, cg_btn) = map_mouse(button, down);
+        let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
+            .ok_or_else(|| OsError::ActionFailed("create mouse button event".into()))?;
+        ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
+        if let Some(num) = mouse_button_number(button) {
+            ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
+        }
+        self.apply_flags(&mut ev);
+        if down && let Ok(mut g) = self.held_buttons.lock() {
+            g.retain(|(b, _)| *b != button);
+            g.push((button, clicks));
+        }
+        self.post_event(ev);
+        Ok(())
+    }
 }
 
 fn ensure_permitted() -> Result<(), OsError> {
@@ -116,13 +182,6 @@ fn ensure_permitted() -> Result<(), OsError> {
     } else {
         Err(OsError::PermissionDenied(PermissionKind::InputPost))
     }
-}
-
-fn validate_coords(x: f64, y: f64) -> Result<(), OsError> {
-    if !x.is_finite() || !y.is_finite() {
-        return Err(OsError::InvalidInput("non-finite coordinates".into()));
-    }
-    Ok(())
 }
 
 impl ForegroundInputBackend for MacOsInputBackend {
@@ -139,57 +198,13 @@ impl ForegroundInputBackend for MacOsInputBackend {
     }
 
     fn mouse_move(&self, x: f64, y: f64) -> Result<(), OsError> {
-        validate_coords(x, y)?;
-        ensure_permitted()?;
-        let src = Self::private_src();
-        let drag = self.top_drag_button();
-        let (ev_type, cg_btn) = drag.map_or(
-            (cg::EventType::MOUSE_MOVED, cg::MouseButton::Left),
-            |(b, _)| map_drag(b),
-        );
-        let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
-            .ok_or_else(|| OsError::ActionFailed("create mouse_move event".into()))?;
-        if let Some((btn, clicks)) = drag {
-            ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
-            if let Some(num) = mouse_button_number(btn) {
-                ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
-            }
-        }
-        self.apply_flags(&mut ev);
-        self.post_event(ev);
-        Ok(())
+        self.post_mouse_move(x, y, None)
     }
 
     fn mouse_move_relative(&self, dx: i32, dy: i32) -> Result<(), OsError> {
         ensure_permitted()?;
         let (cur_x, cur_y) = self.cursor_position()?;
-        let next_x = cur_x + f64::from(dx);
-        let next_y = cur_y + f64::from(dy);
-        validate_coords(next_x, next_y)?;
-        let src = Self::private_src();
-        let drag = self.top_drag_button();
-        let (ev_type, cg_btn) = drag.map_or(
-            (cg::EventType::MOUSE_MOVED, cg::MouseButton::Left),
-            |(b, _)| map_drag(b),
-        );
-        let mut ev = cg::Event::mouse(
-            src.as_deref(),
-            ev_type,
-            cg::Point::new(next_x, next_y),
-            cg_btn,
-        )
-        .ok_or_else(|| OsError::ActionFailed("create mouse_move_relative event".into()))?;
-        ev.set_field_i64(cg::EventField::MOUSE_EVENT_DELTA_X, i64::from(dx));
-        ev.set_field_i64(cg::EventField::MOUSE_EVENT_DELTA_Y, i64::from(dy));
-        if let Some((btn, clicks)) = drag {
-            ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
-            if let Some(num) = mouse_button_number(btn) {
-                ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
-            }
-        }
-        self.apply_flags(&mut ev);
-        self.post_event(ev);
-        Ok(())
+        self.post_mouse_move(cur_x + f64::from(dx), cur_y + f64::from(dy), Some((dx, dy)))
     }
 
     fn mouse_down(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
@@ -203,50 +218,11 @@ impl ForegroundInputBackend for MacOsInputBackend {
         y: f64,
         click_count: u32,
     ) -> Result<(), OsError> {
-        validate_coords(x, y)?;
-        ensure_permitted()?;
-        let clicks = click_count.max(1);
-        let src = Self::private_src();
-        let (ev_type, cg_btn) = map_mouse(button, true);
-        let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
-            .ok_or_else(|| OsError::ActionFailed("create mouse_down event".into()))?;
-        ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
-        if let Some(num) = mouse_button_number(button) {
-            ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
-        }
-        self.apply_flags(&mut ev);
-        if let Ok(mut g) = self.held_buttons.lock() {
-            g.retain(|(b, _)| *b != button);
-            g.push((button, clicks));
-        }
-        self.post_event(ev);
-        Ok(())
+        self.post_mouse_button(button, x, y, Some(click_count))
     }
 
     fn mouse_up(&self, button: MouseButton, x: f64, y: f64) -> Result<(), OsError> {
-        validate_coords(x, y)?;
-        ensure_permitted()?;
-        let clicks = self
-            .held_buttons
-            .lock()
-            .ok()
-            .and_then(|mut g| {
-                g.iter()
-                    .rposition(|(b, _)| *b == button)
-                    .map(|idx| g.remove(idx).1)
-            })
-            .unwrap_or(1);
-        let src = Self::private_src();
-        let (ev_type, cg_btn) = map_mouse(button, false);
-        let mut ev = cg::Event::mouse(src.as_deref(), ev_type, cg::Point::new(x, y), cg_btn)
-            .ok_or_else(|| OsError::ActionFailed("create mouse_up event".into()))?;
-        ev.set_field_i64(cg::EventField::MOUSE_EVENT_CLICK_STATE, i64::from(clicks));
-        if let Some(num) = mouse_button_number(button) {
-            ev.set_field_i64(cg::EventField::MOUSE_EVENT_BUTTON_NUMBER, num);
-        }
-        self.apply_flags(&mut ev);
-        self.post_event(ev);
-        Ok(())
+        self.post_mouse_button(button, x, y, None)
     }
 
     fn scroll(&self, dx: i32, dy: i32) -> Result<(), OsError> {
@@ -273,12 +249,10 @@ impl ForegroundInputBackend for MacOsInputBackend {
     }
 
     fn cursor_position(&self) -> Result<(f64, f64), OsError> {
-        let src = core_graphics::event_source::CGEventSource::new(
-            core_graphics::event_source::CGEventSourceStateID::HIDSystemState,
-        )
-        .map_err(|()| OsError::ActionFailed("create CGEventSource".into()))?;
-        let ev = core_graphics::event::CGEvent::new(src)
-            .map_err(|()| OsError::ActionFailed("create dummy CGEvent".into()))?;
+        let src = cg::EventSrc::with_state(cg::EventSrcState::HidSys)
+            .ok_or_else(|| OsError::ActionFailed("create CGEventSource".into()))?;
+        let ev = cg::Event::with_src(Some(&src))
+            .ok_or_else(|| OsError::ActionFailed("create dummy CGEvent".into()))?;
         let pt = ev.location();
         Ok((pt.x, pt.y))
     }

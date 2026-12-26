@@ -14,26 +14,30 @@ use skidact_mcp::cli::approve::{
     ApprovalClient, sign_approval_decision, validate_and_render_inspect,
 };
 use skidact_mcp::cli::expose::{ChildSandboxConfig, SandboxedChildMcp};
+use skidact_mcp::cli::{arg_val, has_flag, parse_csv_arg};
 use skidact_mcp::mcp::host::{McpHost, OnPendingCb};
 use skidact_mcp::mcp::net_helpers::{
     bind_host_node, call_mcp, dial_invite_link, serve_mcp_session,
 };
 use skidact_mcp::mcp::protocol::{RpcCallFn, serve_mcp_stdio};
 use skidact_mcp::mcp::registry::ToolRegistry;
-use skidact_net::Invite;
+use skidact_net::{Invite, PeerLink};
 
-fn arg_val(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2)
-        .find(|w| w.first().is_some_and(|s| s == flag))
-        .and_then(|w| w.get(1).cloned())
+async fn dial_from_args(
+    args: &[String],
+) -> Result<(NodeKeypair, Arc<PeerLink>), Box<dyn std::error::Error>> {
+    let inv_path = arg_val(args, "--invite-file").ok_or("missing --invite-file")?;
+    let inv_raw = read_secret_file(Path::new(&inv_path))?;
+    let inv = Invite::decode(inv_raw.expose_str().trim())?;
+    let kp = load_or_create_keypair(Path::new(&arg_val(args, "--key").ok_or("missing --key")?))?;
+    let (_node, link) = dial_invite_link(&kp, &inv).await?;
+    Ok((kp, link))
 }
 
-fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().any(|a| a == flag)
-}
-
-fn load_or_create_key(dir: &str) -> Result<NodeKeypair, Box<dyn std::error::Error>> {
-    Ok(load_or_create_keypair(&PathBuf::from(dir))?)
+async fn shutdown_link(link: Arc<PeerLink>) {
+    if let Ok(l) = Arc::try_unwrap(link) {
+        l.shutdown().await;
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -54,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn cmd_keygen(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let dir = arg_val(args, "--key").ok_or("missing --key <dir>")?;
-    let kp = load_or_create_key(&dir)?;
+    let kp = load_or_create_keypair(Path::new(&dir))?;
     writeln!(std::io::stdout().lock(), "{}", kp.id().to_hex())?;
     Ok(())
 }
@@ -66,18 +70,10 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         NodeId::from_hex(&arg_val(args, "--approver-pk").ok_or("missing --approver-pk")?)?;
     let key_dir = arg_val(args, "--key").ok_or("missing --key <dir>")?;
     let wal_dir = arg_val(args, "--wal").unwrap_or_else(|| key_dir.clone());
-    let kp = load_or_create_key(&key_dir)?;
-    let read_only_tools: BTreeSet<String> = arg_val(args, "--read-only")
-        .map(|s| {
-            s.split(',')
-                .filter(|x| !x.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let env_allow: Vec<String> = arg_val(args, "--env-allow")
-        .map(|s| s.split(',').map(str::to_string).collect())
-        .unwrap_or_default();
+    let kp = load_or_create_keypair(Path::new(&key_dir))?;
+    let read_only_tools: BTreeSet<String> =
+        parse_csv_arg(args, "--read-only").into_iter().collect();
+    let env_allow = parse_csv_arg(args, "--env-allow");
     let cmd_parts: Vec<String> = cmd_str.split_whitespace().map(str::to_string).collect();
     let child = Arc::new(
         SandboxedChildMcp::spawn(ChildSandboxConfig {
@@ -135,12 +131,7 @@ async fn cmd_expose(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let inv_path = arg_val(args, "--invite-file").ok_or("missing --invite-file")?;
-    let inv_raw = read_secret_file(Path::new(&inv_path))?;
-    let inv = Invite::decode(inv_raw.expose_str().trim())?;
-    let kp = load_or_create_key(&arg_val(args, "--key").ok_or("missing --key")?)?;
-
-    let (_node, link) = dial_invite_link(&kp, &inv).await?;
+    let (kp, link) = dial_from_args(args).await?;
     let client = ApprovalClient::new(Arc::clone(&link));
     let aid = match arg_val(args, "--req-id") {
         Some(id) => id,
@@ -178,19 +169,12 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     client.submit_decision(&aid, decision).await?;
     writeln!(std::io::stdout().lock(), "DECISION_SUBMITTED {aid}")?;
     drop(client);
-    if let Ok(l) = Arc::try_unwrap(link) {
-        l.shutdown().await;
-    }
+    shutdown_link(link).await;
     Ok(())
 }
 
 async fn cmd_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let inv_path = arg_val(args, "--invite-file").ok_or("missing --invite-file")?;
-    let inv_raw = read_secret_file(Path::new(&inv_path))?;
-    let inv = Invite::decode(inv_raw.expose_str().trim())?;
-    let kp = load_or_create_key(&arg_val(args, "--key").ok_or("missing --key")?)?;
-
-    let (_node, link) = dial_invite_link(&kp, &inv).await?;
+    let (_kp, link) = dial_from_args(args).await?;
     let link_c = Arc::clone(&link);
     let call_fn: RpcCallFn = Arc::new(move |req| {
         let l = Arc::clone(&link_c);
@@ -202,8 +186,6 @@ async fn cmd_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         call_fn,
     )
     .await?;
-    if let Ok(l) = Arc::try_unwrap(link) {
-        l.shutdown().await;
-    }
+    shutdown_link(link).await;
     Ok(())
 }

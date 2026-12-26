@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -7,6 +6,7 @@ use std::time::Duration;
 
 use cidre::ax;
 
+use crate::ax::handle_store::HandleStore;
 use crate::ax::macos_actions::handle_perform;
 use crate::ax::macos_walk::{WorkerState, handle_snapshot, handle_snapshot_subtree};
 use crate::ax::macos_win::cg_list_windows;
@@ -199,17 +199,17 @@ fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig, cancel: Arc<AtomicBo
         epoch: 0,
         config,
         cancel,
-        windows: VecDeque::new(),
+        handles: HandleStore::new(),
     };
     while let Ok(cmd) = rx.recv() {
+        let trusted = ax::is_process_trusted();
         match cmd {
             AxCmd::ListWindows { pid_filter, reply } => {
-                let res = if !ax::is_process_trusted() {
-                    Err(OsError::NotTrusted)
-                } else {
+                let _ = reply.send(if trusted {
                     cg_list_windows(pid_filter)
-                };
-                let _ = reply.send(res);
+                } else {
+                    Err(OsError::NotTrusted)
+                });
             }
             AxCmd::Snapshot {
                 window,
@@ -217,33 +217,46 @@ fn worker_loop(rx: mpsc::Receiver<AxCmd>, config: AxConfig, cancel: Arc<AtomicBo
                 filter,
                 reply,
             } => {
-                let _ = reply.send(handle_snapshot(&mut state, window, bounds, filter.as_ref()));
+                let _ = reply.send(if trusted {
+                    handle_snapshot(&mut state, window, bounds, filter.as_ref())
+                } else {
+                    Err(OsError::NotTrusted)
+                });
             }
             AxCmd::SnapshotSubtree {
                 handle,
                 bounds,
                 reply,
             } => {
-                let _ = reply.send(handle_snapshot_subtree(&mut state, &handle, bounds));
+                let _ = reply.send(if trusted {
+                    handle_snapshot_subtree(&mut state, &handle, bounds)
+                } else {
+                    Err(OsError::NotTrusted)
+                });
             }
             AxCmd::Perform {
                 handle,
                 action,
                 reply,
             } => {
-                let _ = reply.send(handle_perform(&state, &handle, action));
+                let _ = reply.send(if trusted {
+                    handle_perform(&state, &handle, action)
+                } else {
+                    Err(OsError::NotTrusted)
+                });
             }
             AxCmd::FocusedAppPid { reply } => {
-                let _ = reply.send(handle_focused_app_pid());
+                let _ = reply.send(if trusted {
+                    handle_focused_app_pid()
+                } else {
+                    Err(OsError::NotTrusted)
+                });
             }
         }
     }
 }
 
 fn handle_focused_app_pid() -> Result<Option<i32>, OsError> {
-    if !ax::is_process_trusted() {
-        return Err(OsError::NotTrusted);
-    }
     let sys = ax::UiElement::sys_wide();
     let _ = sys.set_messaging_timeout_secs(0.5);
     let app_res = match sys.focused_app() {

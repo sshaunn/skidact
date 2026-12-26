@@ -2,6 +2,17 @@ use core::fmt;
 
 use skidact_core::auth::{AuthError, AuthErrorKind};
 
+fn fmt_error<K: fmt::Debug>(
+    kind: K,
+    detail: Option<&str>,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    match detail {
+        Some(msg) => write!(f, "{kind:?}: {msg}"),
+        None => write!(f, "{kind:?}"),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum TransportMode {
@@ -88,38 +99,6 @@ impl NetError {
         }
     }
 
-    pub(crate) fn invalid_relay_url() -> Self {
-        Self::new(NetErrorKind::InvalidRelayUrl)
-    }
-
-    pub(crate) fn unauthorized_peer() -> Self {
-        Self::new(NetErrorKind::UnauthorizedPeer)
-    }
-
-    pub(crate) fn rejected(msg: impl Into<String>) -> Self {
-        Self::with_detail(NetErrorKind::Rejected, msg)
-    }
-
-    pub(crate) fn timeout() -> Self {
-        Self::new(NetErrorKind::Timeout)
-    }
-
-    pub(crate) fn capacity_exceeded() -> Self {
-        Self::new(NetErrorKind::CapacityExceeded)
-    }
-
-    pub(crate) fn protocol(msg: impl Into<String>) -> Self {
-        Self::with_detail(NetErrorKind::Protocol, msg)
-    }
-
-    pub(crate) fn transport(msg: impl Into<String>) -> Self {
-        Self::with_detail(NetErrorKind::Transport, msg)
-    }
-
-    pub(crate) fn closed() -> Self {
-        Self::new(NetErrorKind::Closed)
-    }
-
     pub(crate) fn clone_shallow(&self) -> Self {
         Self {
             kind: self.kind,
@@ -165,10 +144,7 @@ impl NetError {
 
 impl fmt::Display for NetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.detail {
-            Some(msg) => write!(f, "{:?}: {msg}", self.kind),
-            None => write!(f, "{:?}", self.kind),
-        }
+        fmt_error(self.kind, self.detail.as_deref(), f)
     }
 }
 
@@ -206,27 +182,11 @@ pub struct RpcCallError {
 }
 
 impl RpcCallError {
-    pub(crate) fn not_sent(msg: impl Into<String>) -> Self {
+    pub(crate) fn with_detail(kind: RpcCallErrorKind, detail: impl Into<String>) -> Self {
         Self {
-            kind: RpcCallErrorKind::NotSent,
+            kind,
             auth_kind: None,
-            detail: Some(msg.into()),
-        }
-    }
-
-    pub(crate) fn outcome_unknown(msg: impl Into<String>) -> Self {
-        Self {
-            kind: RpcCallErrorKind::OutcomeUnknown,
-            auth_kind: None,
-            detail: Some(msg.into()),
-        }
-    }
-
-    pub(crate) fn rejected(msg: impl Into<String>) -> Self {
-        Self {
-            kind: RpcCallErrorKind::Rejected,
-            auth_kind: None,
-            detail: Some(msg.into()),
+            detail: Some(detail.into()),
         }
     }
 
@@ -235,14 +195,6 @@ impl RpcCallError {
             kind: RpcCallErrorKind::AuthRejected,
             auth_kind: Some(kind),
             detail: Some(format!("{kind:?}")),
-        }
-    }
-
-    pub(crate) fn protocol_error(msg: impl Into<String>) -> Self {
-        Self {
-            kind: RpcCallErrorKind::ProtocolError,
-            auth_kind: None,
-            detail: Some(msg.into()),
         }
     }
 
@@ -274,10 +226,7 @@ impl RpcCallError {
 
 impl fmt::Display for RpcCallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.detail {
-            Some(msg) => write!(f, "{:?}: {msg}", self.kind),
-            None => write!(f, "{:?}", self.kind),
-        }
+        fmt_error(self.kind, self.detail.as_deref(), f)
     }
 }
 
@@ -304,45 +253,14 @@ pub struct UniSendError {
 }
 
 impl UniSendError {
-    pub(crate) fn not_sent(msg: impl Into<String>) -> Self {
-        Self {
-            kind: UniSendErrorKind::NotSent,
-            detail: Some(msg.into()),
-        }
+    pub(crate) fn new(kind: UniSendErrorKind) -> Self {
+        Self { kind, detail: None }
     }
 
-    pub(crate) fn queue_full() -> Self {
+    pub(crate) fn with_detail(kind: UniSendErrorKind, detail: impl Into<String>) -> Self {
         Self {
-            kind: UniSendErrorKind::QueueFull,
-            detail: None,
-        }
-    }
-
-    pub(crate) fn payload_too_large() -> Self {
-        Self {
-            kind: UniSendErrorKind::PayloadTooLarge,
-            detail: None,
-        }
-    }
-
-    pub(crate) fn timeout() -> Self {
-        Self {
-            kind: UniSendErrorKind::Timeout,
-            detail: None,
-        }
-    }
-
-    pub(crate) fn closed() -> Self {
-        Self {
-            kind: UniSendErrorKind::Closed,
-            detail: None,
-        }
-    }
-
-    pub(crate) fn transport(msg: impl Into<String>) -> Self {
-        Self {
-            kind: UniSendErrorKind::Transport,
-            detail: Some(msg.into()),
+            kind,
+            detail: Some(detail.into()),
         }
     }
 
@@ -359,10 +277,7 @@ impl UniSendError {
 
 impl fmt::Display for UniSendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.detail {
-            Some(msg) => write!(f, "{:?}: {msg}", self.kind),
-            None => write!(f, "{:?}", self.kind),
-        }
+        fmt_error(self.kind, self.detail.as_deref(), f)
     }
 }
 

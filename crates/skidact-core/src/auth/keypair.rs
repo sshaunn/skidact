@@ -1,10 +1,16 @@
 use core::fmt;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::SecretBytes;
 use crate::auth::{AuthError, AuthErrorKind, decode_hex, encode_hex};
+
+fn decode_hex_array<const N: usize>(s: &str) -> Result<[u8; N], AuthError> {
+    decode_hex(s)?
+        .try_into()
+        .map_err(|_| AuthError::new(AuthErrorKind::BadFormat))
+}
 
 /// 128-bit opaque capability ticket identifier.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,11 +31,7 @@ impl TicketId {
 
     /// Parses a 32-char hex string into a `TicketId`.
     pub fn from_hex(s: &str) -> Result<Self, AuthError> {
-        let bytes = decode_hex(s)?;
-        let arr: [u8; 16] = bytes
-            .try_into()
-            .map_err(|_| AuthError::new(AuthErrorKind::BadFormat))?;
-        Ok(Self(arr))
+        Ok(Self(decode_hex_array(s)?))
     }
 
     /// Encodes the `TicketId` as lowercase hex.
@@ -77,11 +79,7 @@ impl NodeId {
 
     /// Parses a 64-char hex string into a `NodeId`.
     pub fn from_hex(s: &str) -> Result<Self, AuthError> {
-        let bytes = decode_hex(s)?;
-        let arr: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| AuthError::new(AuthErrorKind::BadFormat))?;
-        Ok(Self(arr))
+        Ok(Self(decode_hex_array(s)?))
     }
 
     /// Encodes the `NodeId` as lowercase hex.
@@ -123,15 +121,9 @@ impl fmt::Debug for NodeKeypair {
 impl NodeKeypair {
     /// Generates a fresh random Ed25519 keypair from OS CSPRNG.
     pub fn generate() -> Result<Self, AuthError> {
-        let mut seed = [0u8; 32];
-        let res = getrandom::fill(&mut seed);
-        if res.is_err() {
-            seed.zeroize();
-            return Err(AuthError::new(AuthErrorKind::RngFailed));
-        }
-        let kp = Self(SigningKey::from_bytes(&seed));
-        seed.zeroize();
-        Ok(kp)
+        let mut seed = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *seed).map_err(|_| AuthError::new(AuthErrorKind::RngFailed))?;
+        Ok(Self(SigningKey::from_bytes(&seed)))
     }
 
     /// Constructs a keypair from a 32-byte secret seed.

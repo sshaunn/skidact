@@ -160,7 +160,10 @@ async fn run_connected_session(
         DisconnectReason::Revoked => {
             terminal(NetError::auth_kind(AuthErrorKind::RevokedOrReplayed))
         }
-        DisconnectReason::Replaced => terminal(NetError::rejected("session replaced")),
+        DisconnectReason::Replaced => terminal(NetError::with_detail(
+            NetErrorKind::Rejected,
+            "session replaced",
+        )),
         DisconnectReason::Expired if !can_refresh => {
             terminal(NetError::auth_kind(AuthErrorKind::Expired))
         }

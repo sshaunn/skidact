@@ -35,63 +35,114 @@ impl Default for AxRole {
     }
 }
 
+const ROLE_TABLE: &[(AxRole, &str, &[&str])] = &[
+    (
+        AxRole::Window,
+        "window",
+        &["AXWindow", "Window", "frame", "dialog"],
+    ),
+    (
+        AxRole::Button,
+        "button",
+        &["AXButton", "Button", "push-button"],
+    ),
+    (
+        AxRole::TextField,
+        "text_field",
+        &[
+            "AXTextField",
+            "AXTextArea",
+            "Edit",
+            "Document",
+            "text",
+            "entry",
+        ],
+    ),
+    (
+        AxRole::CheckBox,
+        "check_box",
+        &["AXCheckBox", "CheckBox", "check-box"],
+    ),
+    (
+        AxRole::RadioButton,
+        "radio_button",
+        &["AXRadioButton", "RadioButton", "radio-button"],
+    ),
+    (
+        AxRole::ComboBox,
+        "combo_box",
+        &["AXPopUpButton", "AXComboBox", "ComboBox", "combo-box"],
+    ),
+    (AxRole::Menu, "menu", &["AXMenu", "Menu", "menu"]),
+    (
+        AxRole::MenuItem,
+        "menu_item",
+        &["AXMenuItem", "MenuItem", "menu-item"],
+    ),
+    (
+        AxRole::List,
+        "list",
+        &["AXList", "AXOutline", "List", "Tree", "list", "tree"],
+    ),
+    (
+        AxRole::ListItem,
+        "list_item",
+        &["AXRow", "ListItem", "TreeItem", "list-item", "tree-item"],
+    ),
+    (AxRole::Table, "table", &["AXTable", "Table", "table"]),
+    (AxRole::Cell, "cell", &["AXCell", "DataItem", "table-cell"]),
+    (
+        AxRole::TabGroup,
+        "tab_group",
+        &["AXTabGroup", "Tab", "page-tab-list"],
+    ),
+    (AxRole::Tab, "tab", &["AXTab", "TabItem", "page-tab"]),
+    (AxRole::Link, "link", &["AXLink", "Hyperlink", "link"]),
+    (
+        AxRole::StaticText,
+        "static_text",
+        &["AXStaticText", "Text", "label"],
+    ),
+    (AxRole::Image, "image", &["AXImage", "Image", "image"]),
+    (
+        AxRole::Group,
+        "group",
+        &["AXGroup", "Group", "Pane", "panel"],
+    ),
+    (
+        AxRole::ScrollArea,
+        "scroll_area",
+        &["AXScrollArea", "ScrollBar", "scroll-pane"],
+    ),
+    (
+        AxRole::Toolbar,
+        "toolbar",
+        &["AXToolbar", "ToolBar", "tool-bar"],
+    ),
+    (AxRole::Slider, "slider", &["AXSlider", "Slider", "slider"]),
+];
+
 impl AxRole {
     /// Normalizes a macOS AX, Windows UIA, or Linux AT-SPI role name into a canonical [`AxRole`].
     #[must_use]
     pub fn from_platform_role(raw: &str) -> Self {
-        match raw {
-            "AXWindow" | "Window" | "frame" | "dialog" => Self::Window,
-            "AXButton" | "Button" | "push-button" => Self::Button,
-            "AXTextField" | "AXTextArea" | "Edit" | "Document" | "text" | "entry" => {
-                Self::TextField
-            }
-            "AXCheckBox" | "CheckBox" | "check-box" => Self::CheckBox,
-            "AXRadioButton" | "RadioButton" | "radio-button" => Self::RadioButton,
-            "AXPopUpButton" | "AXComboBox" | "ComboBox" | "combo-box" => Self::ComboBox,
-            "AXMenu" | "Menu" | "menu" => Self::Menu,
-            "AXMenuItem" | "MenuItem" | "menu-item" => Self::MenuItem,
-            "AXList" | "AXOutline" | "List" | "Tree" | "list" | "tree" => Self::List,
-            "AXRow" | "ListItem" | "TreeItem" | "list-item" | "tree-item" => Self::ListItem,
-            "AXTable" | "Table" | "table" => Self::Table,
-            "AXCell" | "DataItem" | "table-cell" => Self::Cell,
-            "AXTabGroup" | "Tab" | "page-tab-list" => Self::TabGroup,
-            "AXTab" | "TabItem" | "page-tab" => Self::Tab,
-            "AXLink" | "Hyperlink" | "link" => Self::Link,
-            "AXStaticText" | "Text" | "label" => Self::StaticText,
-            "AXImage" | "Image" | "image" => Self::Image,
-            "AXGroup" | "Group" | "Pane" | "panel" => Self::Group,
-            "AXScrollArea" | "ScrollBar" | "scroll-pane" => Self::ScrollArea,
-            "AXToolbar" | "ToolBar" | "tool-bar" => Self::Toolbar,
-            "AXSlider" | "Slider" | "slider" => Self::Slider,
-            other => Self::Unknown(other.to_string()),
-        }
+        ROLE_TABLE
+            .iter()
+            .find(|(_, _, names)| names.contains(&raw))
+            .map_or_else(
+                || Self::Unknown(raw.to_string()),
+                |(role, _, _)| role.clone(),
+            )
     }
 
     #[must_use]
     pub fn as_canonical_str(&self) -> &str {
         match self {
-            Self::Window => "window",
-            Self::Button => "button",
-            Self::TextField => "text_field",
-            Self::CheckBox => "check_box",
-            Self::RadioButton => "radio_button",
-            Self::ComboBox => "combo_box",
-            Self::Menu => "menu",
-            Self::MenuItem => "menu_item",
-            Self::List => "list",
-            Self::ListItem => "list_item",
-            Self::Table => "table",
-            Self::Cell => "cell",
-            Self::TabGroup => "tab_group",
-            Self::Tab => "tab",
-            Self::Link => "link",
-            Self::StaticText => "static_text",
-            Self::Image => "image",
-            Self::Group => "group",
-            Self::ScrollArea => "scroll_area",
-            Self::Toolbar => "toolbar",
-            Self::Slider => "slider",
             Self::Unknown(raw) => raw.as_str(),
+            _ => ROLE_TABLE
+                .iter()
+                .find_map(|(role, canon, _)| (role == self).then_some(*canon))
+                .unwrap_or(""),
         }
     }
 }

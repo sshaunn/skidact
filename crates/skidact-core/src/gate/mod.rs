@@ -2,11 +2,10 @@
 
 mod approval;
 mod error;
+mod types;
 mod verifier;
 
-pub use approval::{
-    ApprovalStatus, ExecutionLease, MAX_APPROVAL_TTL_S, MAX_PENDING_APPROVALS, PendingApproval,
-    PendingApprovalStore,
-};
+pub use approval::{MAX_APPROVAL_TTL_S, MAX_PENDING_APPROVALS, PendingApprovalStore};
 pub use error::{GateError, GateErrorKind};
+pub use types::{ApprovalStatus, ExecutionLease, PendingApproval};
 pub use verifier::{ApprovalVerifier, VerifiedApproval};

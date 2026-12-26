@@ -1,11 +1,13 @@
 use core::fmt;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use skidact_core::SharedBytes;
 use skidact_core::auth::NodeId;
-use tokio::sync::Notify;
+
+use crate::datagram_rx::FrameQueue;
+use crate::uni_demux::DemuxQueue;
 
 /// One received unidirectional stream frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,133 +63,101 @@ pub enum UniBackpressure {
 }
 
 const MAX_TRACKED_TOPICS: usize = 256;
-const MAX_UNI_QUEUE_CAPACITY: usize = 4096;
 
-struct UniQueueInner {
-    buf: VecDeque<UniFrame>,
+#[derive(Default)]
+struct UniSeqState {
     max_seen: HashMap<String, u64>,
     topic_order: VecDeque<String>,
-    closed: bool,
 }
 
 pub(crate) struct UniQueue {
-    inner: Mutex<UniQueueInner>,
+    inner: FrameQueue<UniFrame, UniSeqState>,
     backpressure: UniBackpressure,
-    capacity: usize,
-    dropped_count: AtomicU64,
-    dropped: AtomicBool,
-    notify: Notify,
-    drop_notify: Notify,
 }
 
 impl UniQueue {
     pub(crate) fn new(backpressure: UniBackpressure) -> Self {
         let capacity = match backpressure {
             UniBackpressure::DropOldest { capacity } | UniBackpressure::DropNewest { capacity } => {
-                capacity.clamp(1, MAX_UNI_QUEUE_CAPACITY)
+                capacity
             }
         };
         Self {
-            inner: Mutex::new(UniQueueInner {
-                buf: VecDeque::with_capacity(capacity.min(256)),
-                max_seen: HashMap::new(),
-                topic_order: VecDeque::new(),
-                closed: false,
-            }),
+            inner: FrameQueue::new(capacity, UniSeqState::default()),
             backpressure,
-            capacity,
-            dropped_count: AtomicU64::new(0),
-            dropped: AtomicBool::new(false),
-            notify: Notify::new(),
-            drop_notify: Notify::new(),
         }
     }
 
-    pub(crate) fn mark_dropped(&self) {
-        self.dropped.store(true, Ordering::Release);
-        self.drop_notify.notify_waiters();
-    }
-
     pub(crate) fn is_dropped(&self) -> bool {
-        self.dropped.load(Ordering::Acquire)
+        self.inner.is_dropped()
     }
 
     pub(crate) fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.drop_notify.notified()
+        self.inner.dropped_notified()
     }
 
     pub(crate) fn inc_dropped(&self) {
-        self.dropped_count.fetch_add(1, Ordering::Relaxed);
+        self.inner.inc_dropped();
     }
 
     pub(crate) fn is_drop_newest_full(&self) -> bool {
         matches!(self.backpressure, UniBackpressure::DropNewest { .. })
             && self
                 .inner
-                .lock()
-                .map_or(true, |g| g.buf.len() >= self.capacity)
+                .with_inner(|g, cap| g.buf.len() >= cap)
+                .unwrap_or(true)
     }
 
     pub(crate) fn push(&self, frame: UniFrame) -> bool {
-        let Ok(mut g) = self.inner.lock() else {
-            return false;
-        };
-        if g.closed {
-            return false;
-        }
-        match self.backpressure {
-            UniBackpressure::DropOldest { .. } => {
-                if g.max_seen.get(&frame.topic).is_some_and(|&m| {
-                    frame.seq == m || (frame.seq < m && g.buf.len() >= self.capacity)
-                }) {
-                    self.inc_dropped();
-                    return true;
-                }
-                if let Some(prev) = g.max_seen.get_mut(&frame.topic) {
-                    *prev = (*prev).max(frame.seq);
-                } else {
-                    if g.max_seen.len() >= MAX_TRACKED_TOPICS
-                        && let Some(oldest) = g.topic_order.pop_front()
+        self.inner
+            .push_with(|g, cap, dropped| match self.backpressure {
+                UniBackpressure::DropOldest { .. } => {
+                    if g.ext
+                        .max_seen
+                        .get(&frame.topic)
+                        .is_some_and(|&m| frame.seq == m || (frame.seq < m && g.buf.len() >= cap))
                     {
-                        g.max_seen.remove(&oldest);
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                        return Some(false);
                     }
-                    g.topic_order.push_back(frame.topic.clone());
-                    g.max_seen.insert(frame.topic.clone(), frame.seq);
+                    if let Some(prev) = g.ext.max_seen.get_mut(&frame.topic) {
+                        *prev = (*prev).max(frame.seq);
+                    } else {
+                        if g.ext.max_seen.len() >= MAX_TRACKED_TOPICS
+                            && let Some(oldest) = g.ext.topic_order.pop_front()
+                        {
+                            g.ext.max_seen.remove(&oldest);
+                        }
+                        g.ext.topic_order.push_back(frame.topic.clone());
+                        g.ext.max_seen.insert(frame.topic.clone(), frame.seq);
+                    }
+                    if g.buf.len() >= cap {
+                        let _ = g.buf.pop_front();
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    g.buf.push_back(frame);
+                    Some(true)
                 }
-                if g.buf.len() >= self.capacity {
-                    let _ = g.buf.pop_front();
-                    self.inc_dropped();
+                UniBackpressure::DropNewest { .. } => {
+                    if g.buf.len() >= cap {
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                        return None;
+                    }
+                    g.buf.push_back(frame);
+                    Some(true)
                 }
-                g.buf.push_back(frame);
-                drop(g);
-                self.notify.notify_one();
-                true
-            }
-            UniBackpressure::DropNewest { .. } => {
-                if g.buf.len() >= self.capacity {
-                    self.inc_dropped();
-                    return false;
-                }
-                g.buf.push_back(frame);
-                drop(g);
-                self.notify.notify_one();
-                true
-            }
-        }
+            })
     }
 
     pub(crate) fn reset_seq_tracking(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.max_seen.clear();
-            g.topic_order.clear();
-        }
+        self.inner.with_inner(|g, _| {
+            g.ext.max_seen.clear();
+            g.ext.topic_order.clear();
+        });
     }
 
     pub(crate) fn close(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.closed = true;
-        }
-        self.notify.notify_waiters();
+        self.inner.close();
     }
 }
 
@@ -206,37 +176,31 @@ impl fmt::Debug for UniReceiver {
 
 impl UniReceiver {
     pub async fn recv(&mut self) -> Option<UniFrame> {
-        loop {
-            let notified = self.queue.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let Ok(mut g) = self.queue.inner.lock() else {
-                    return None;
-                };
-                if let Some(frame) = g.buf.pop_front() {
-                    return Some(frame);
-                }
-                if g.closed {
-                    return None;
-                }
-            }
-            notified.await;
-        }
+        self.queue.inner.recv().await
     }
 
     pub fn try_recv(&mut self) -> Option<UniFrame> {
-        self.queue.inner.lock().ok()?.buf.pop_front()
+        self.queue.inner.try_recv()
     }
 
     pub fn dropped_count(&self) -> u64 {
-        self.queue.dropped_count.load(Ordering::Relaxed)
+        self.queue.inner.dropped_count()
     }
 }
 
 impl Drop for UniReceiver {
     fn drop(&mut self) {
-        self.queue.mark_dropped();
+        self.queue.inner.mark_dropped();
+    }
+}
+
+impl DemuxQueue for UniQueue {
+    type Frame = UniFrame;
+    fn push_frame(&self, frame: UniFrame) -> bool {
+        self.push(frame)
+    }
+    fn close_queue(&self) {
+        self.close();
     }
 }
 
@@ -288,10 +252,10 @@ mod tests {
         }
         // Evicted topic "t.0" can be accepted again with seq=1 without panicking or unbounded growth.
         assert!(q.push(mk_frame("t.0", 1)));
-        let g = q.inner.lock().ok();
-        assert!(
-            g.as_ref()
-                .is_some_and(|inner| inner.max_seen.len() <= MAX_TRACKED_TOPICS)
+        assert_eq!(
+            q.inner
+                .with_inner(|g, _| g.ext.max_seen.len() <= MAX_TRACKED_TOPICS),
+            Some(true)
         );
     }
 

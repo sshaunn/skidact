@@ -10,18 +10,17 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::codec::now_unix_s;
-use crate::config::{MAX_ALLOWED_UNI_BYTES, MAX_CONCURRENT_STREAMS};
-use crate::error::UniSendError;
+use crate::config::MAX_CONCURRENT_STREAMS;
+use crate::error::{UniSendError, UniSendErrorKind};
 use crate::error_codes::{
     BAD_REQUEST, EXPIRED, PAYLOAD_TOO_LARGE, RATE_LIMITED, REVOKED, TIMEOUT_OR_CANCEL,
 };
-use crate::rpc::{PeerSession, SessionState, UNI_PRIORITY};
+use crate::rpc::{PeerSession, SessionState, TicketCheck, UNI_PRIORITY};
 use crate::stats::TransportStats;
 use crate::uni_codec::{
     UniHeaderError, UniWriteError, read_uni_header, read_uni_payload, write_uni_frame,
 };
-use crate::uni_demux::UniDemux;
+use crate::uni_demux::CloseDemuxOnDrop;
 
 pub use crate::uni_queue::{UniBackpressure, UniFrame, UniReceiver};
 
@@ -37,17 +36,22 @@ impl Drop for ResetOnDrop {
 
 fn validate_send_args(st: &SessionState, topic: &str, payload: &[u8]) -> Result<u32, UniSendError> {
     if !validate_topic_name(topic) {
-        return Err(UniSendError::not_sent("invalid topic name"));
+        return Err(UniSendError::with_detail(
+            UniSendErrorKind::NotSent,
+            "invalid topic name",
+        ));
     }
     if st.cfg.max_uni_streams() == 0 {
-        return Err(UniSendError::not_sent("uni streams disabled"));
+        return Err(UniSendError::with_detail(
+            UniSendErrorKind::NotSent,
+            "uni streams disabled",
+        ));
     }
-    let max_bytes = st.cfg.max_uni_bytes().clamp(1, MAX_ALLOWED_UNI_BYTES);
-    if payload.len() > max_bytes {
-        return Err(UniSendError::payload_too_large());
+    if payload.len() > st.cfg.max_uni_bytes() {
+        return Err(UniSendError::new(UniSendErrorKind::PayloadTooLarge));
     }
     if st.closed_rx.borrow().is_some() {
-        return Err(UniSendError::closed());
+        return Err(UniSendError::new(UniSendErrorKind::Closed));
     }
     let budget = payload.len().clamp(1, st.uni_send_bytes_budget);
     Ok(u32::try_from(budget).unwrap_or(u32::MAX))
@@ -56,9 +60,9 @@ fn validate_send_args(st: &SessionState, topic: &str, payload: &[u8]) -> Result<
 fn map_conn_err(err: ConnectionError) -> UniSendError {
     match err {
         ConnectionError::LocallyClosed | ConnectionError::ApplicationClosed(_) => {
-            UniSendError::closed()
+            UniSendError::new(UniSendErrorKind::Closed)
         }
-        other => UniSendError::transport(other.to_string()),
+        other => UniSendError::with_detail(UniSendErrorKind::Transport, other.to_string()),
     }
 }
 
@@ -72,17 +76,17 @@ async fn send_uni_with_permits(
     _bytes_permit: OwnedSemaphorePermit,
 ) -> Result<(), UniSendError> {
     if st.closed_rx.borrow().is_some() {
-        return Err(UniSendError::closed());
+        return Err(UniSendError::new(UniSendErrorKind::Closed));
     }
     let send = match timeout(st.cfg.stream_timeout(), st.conn.open_uni()).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => return Err(map_conn_err(e)),
-        Err(_) => return Err(UniSendError::timeout()),
+        Err(_) => return Err(UniSendError::new(UniSendErrorKind::Timeout)),
     };
     let _ = send.set_priority(priority);
     let mut guard = ResetOnDrop(Some(send));
     let Some(send_ref) = guard.0.as_mut() else {
-        return Err(UniSendError::closed());
+        return Err(UniSendError::new(UniSendErrorKind::Closed));
     };
     match timeout(
         st.cfg.stream_timeout(),
@@ -96,11 +100,16 @@ async fn send_uni_with_permits(
         }
         Ok(Err(UniWriteError::Stopped(code))) => {
             guard.0 = None;
-            Err(UniSendError::transport(format!("stopped: {code}")))
+            Err(UniSendError::with_detail(
+                UniSendErrorKind::Transport,
+                format!("stopped: {code}"),
+            ))
         }
-        Ok(Err(UniWriteError::Closed)) => Err(UniSendError::closed()),
-        Ok(Err(UniWriteError::Other(msg))) => Err(UniSendError::not_sent(msg)),
-        Err(_) => Err(UniSendError::timeout()),
+        Ok(Err(UniWriteError::Closed)) => Err(UniSendError::new(UniSendErrorKind::Closed)),
+        Ok(Err(UniWriteError::Other(msg))) => {
+            Err(UniSendError::with_detail(UniSendErrorKind::NotSent, msg))
+        }
+        Err(_) => Err(UniSendError::new(UniSendErrorKind::Timeout)),
     }
 }
 
@@ -130,18 +139,18 @@ impl PeerSession {
             // Acquire byte budget BEFORE stream slot so large frames cannot starve small high-priority frames.
             let bp = tokio::select! {
                 biased;
-                _ = closed_rx.changed() => return Err(UniSendError::closed()),
-                r = Arc::clone(&st.uni_send_bytes_sem).acquire_many_owned(budget) => r.map_err(|_| UniSendError::closed())?,
+                _ = closed_rx.changed() => return Err(UniSendError::new(UniSendErrorKind::Closed)),
+                r = Arc::clone(&st.uni_send_bytes_sem).acquire_many_owned(budget) => r.map_err(|_| UniSendError::new(UniSendErrorKind::Closed))?,
             };
             let sp = tokio::select! {
                 biased;
-                _ = closed_rx.changed() => return Err(UniSendError::closed()),
-                r = Arc::clone(&st.uni_send_sem).acquire_owned() => r.map_err(|_| UniSendError::closed())?,
+                _ = closed_rx.changed() => return Err(UniSendError::new(UniSendErrorKind::Closed)),
+                r = Arc::clone(&st.uni_send_sem).acquire_owned() => r.map_err(|_| UniSendError::new(UniSendErrorKind::Closed))?,
             };
             Ok((sp, bp))
         })
         .await
-        .map_err(|_| UniSendError::timeout())??;
+        .map_err(|_| UniSendError::new(UniSendErrorKind::Timeout))??;
         let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
         send_uni_with_permits(st, topic, seq, payload, priority, sp, bp).await
     }
@@ -166,13 +175,21 @@ impl PeerSession {
         let budget = validate_send_args(&self.state, topic, &payload)?;
         let bp = match Arc::clone(&self.state.uni_send_bytes_sem).try_acquire_many_owned(budget) {
             Ok(p) => p,
-            Err(TryAcquireError::NoPermits) => return Err(UniSendError::queue_full()),
-            Err(TryAcquireError::Closed) => return Err(UniSendError::closed()),
+            Err(TryAcquireError::NoPermits) => {
+                return Err(UniSendError::new(UniSendErrorKind::QueueFull));
+            }
+            Err(TryAcquireError::Closed) => {
+                return Err(UniSendError::new(UniSendErrorKind::Closed));
+            }
         };
         let sp = match Arc::clone(&self.state.uni_send_sem).try_acquire_owned() {
             Ok(p) => p,
-            Err(TryAcquireError::NoPermits) => return Err(UniSendError::queue_full()),
-            Err(TryAcquireError::Closed) => return Err(UniSendError::closed()),
+            Err(TryAcquireError::NoPermits) => {
+                return Err(UniSendError::new(UniSendErrorKind::QueueFull));
+            }
+            Err(TryAcquireError::Closed) => {
+                return Err(UniSendError::new(UniSendErrorKind::Closed));
+            }
         };
         let st = Arc::clone(&self.state);
         let seq = st.uni_seq.fetch_add(1, Ordering::Relaxed);
@@ -180,7 +197,7 @@ impl PeerSession {
         let rt = st.rt_handle.clone();
         if let Ok(mut tasks) = self.state.uni_send_tasks.lock() {
             if *self.shutdown_tx.borrow() || self.state.closed_rx.borrow().is_some() {
-                return Err(UniSendError::closed());
+                return Err(UniSendError::new(UniSendErrorKind::Closed));
             }
             while tasks.try_join_next().is_some() {}
             tasks.spawn_on(
@@ -212,7 +229,7 @@ impl PeerSession {
         allowed_topics: Option<HashSet<String>>,
     ) -> UniReceiver {
         let rx = self.state.uni_demux.subscribe(backpressure, allowed_topics);
-        self.ensure_uni_task();
+        self.ensure_bg_task(&self.uni_task, &self.state.uni_demux, accept_uni_loop);
         rx
     }
 
@@ -224,59 +241,33 @@ impl PeerSession {
         self.state
             .uni_demux
             .subscribe_existing(queue, allowed_topics);
-        self.ensure_uni_task();
+        self.ensure_bg_task(&self.uni_task, &self.state.uni_demux, accept_uni_loop);
     }
 
-    fn ensure_uni_task(&self) {
-        if let Ok(mut guard) = self.uni_task.lock() {
-            if *self.shutdown_tx.borrow() || self.state.closed_rx.borrow().is_some() {
-                self.state.uni_demux.close_all();
-                return;
-            }
-            let needs_spawn = guard
-                .as_ref()
-                .is_none_or(tokio::task::JoinHandle::is_finished);
-            if needs_spawn {
-                *guard = Some(
-                    self.state
-                        .rt_handle
-                        .spawn(accept_uni_loop(Arc::clone(&self.state))),
-                );
-            }
-        }
-    }
-
-    pub fn path_rtt(&self) -> Option<Duration> {
-        let paths = self.state.conn.paths();
-        paths
-            .iter()
-            .find(|p| p.is_selected())
-            .or_else(|| paths.iter().next())
-            .map(|p| p.rtt())
-    }
-
-    pub fn transport_stats(&self) -> Option<TransportStats> {
+    fn with_selected_path<R>(&self, f: impl FnOnce(&iroh::endpoint::Path<'_>) -> R) -> Option<R> {
         let paths = self.state.conn.paths();
         let p = paths
             .iter()
             .find(|p| p.is_selected())
             .or_else(|| paths.iter().next())?;
-        let ps = p.stats();
-        let path_id = p.id().to_string().parse::<u64>().unwrap_or(0);
-        Some(TransportStats::from_path_stats(p.is_relay(), path_id, &ps))
+        Some(f(&p))
     }
-}
 
-struct CloseOnDrop(Arc<UniDemux>);
+    pub fn path_rtt(&self) -> Option<Duration> {
+        self.with_selected_path(|p| p.rtt())
+    }
 
-impl Drop for CloseOnDrop {
-    fn drop(&mut self) {
-        self.0.close_all();
+    pub fn transport_stats(&self) -> Option<TransportStats> {
+        self.with_selected_path(|p| {
+            let ps = p.stats();
+            let path_id = p.id().to_string().parse::<u64>().unwrap_or(0);
+            TransportStats::from_path_stats(p.is_relay(), path_id, &ps)
+        })
     }
 }
 
 async fn accept_uni_loop(st: Arc<SessionState>) {
-    let _close_guard = CloseOnDrop(Arc::clone(&st.uni_demux));
+    let _close_guard = CloseDemuxOnDrop(Arc::clone(&st.uni_demux));
     let max_streams = st.cfg.max_uni_streams().clamp(1, MAX_CONCURRENT_STREAMS) as usize;
     let stream_sem = Arc::new(Semaphore::new(max_streams));
     let mut handlers: JoinSet<()> = JoinSet::new();
@@ -309,27 +300,23 @@ async fn handle_uni_stream(
     mut recv: RecvStream,
     _permit: OwnedSemaphorePermit,
 ) {
-    let max_bytes = st.cfg.max_uni_bytes().clamp(1, MAX_ALLOWED_UNI_BYTES);
     let res = timeout(st.cfg.stream_timeout(), async {
-        let hdr = match read_uni_header(&mut recv, max_bytes).await {
+        let hdr = match read_uni_header(&mut recv, st.cfg.max_uni_bytes()).await {
             Ok(h) => h,
             Err(UniHeaderError::TooLarge) => return drop(recv.stop(PAYLOAD_TOO_LARGE.into())),
             Err(_) => return drop(recv.stop(BAD_REQUEST.into())),
         };
-        if let Some(ref vt) = st.peer_vt {
-            let Ok(now_s) = now_unix_s() else {
-                st.conn.close(EXPIRED.into(), b"expired");
-                return;
-            };
-            if now_s.max(st.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
+        match st.check_inbound_ticket(&hdr.topic) {
+            TicketCheck::Ok | TicketCheck::Missing => {}
+            TicketCheck::ClockAnomaly | TicketCheck::Expired => {
                 st.conn.close(EXPIRED.into(), b"expired");
                 return;
             }
-            if st.revocations.is_revoked(&vt.ticket_id()) {
+            TicketCheck::Revoked => {
                 st.conn.close(REVOKED.into(), b"revoked");
                 return;
             }
-            if !vt.can_pub(&hdr.topic) {
+            TicketCheck::UnauthorizedTopic => {
                 let _ = recv.stop(REVOKED.into());
                 return;
             }
@@ -346,8 +333,9 @@ async fn handle_uni_stream(
             let _ = recv.stop(TIMEOUT_OR_CANCEL.into());
             return;
         };
-        let frame = UniFrame::new(st.peer_id, hdr.topic, hdr.seq, payload);
-        if !st.uni_demux.dispatch(frame) {
+        let topic = hdr.topic;
+        let frame = UniFrame::new(st.peer_id, topic.clone(), hdr.seq, payload);
+        if !st.uni_demux.dispatch(&topic, frame) {
             let _ = recv.stop(RATE_LIMITED.into());
         }
     })

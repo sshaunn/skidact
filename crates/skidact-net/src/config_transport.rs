@@ -1,8 +1,50 @@
+use core::fmt;
+
 use iroh::endpoint::{QuicTransportConfig, VarInt};
 use iroh::{RelayConfig, RelayMap, RelayMode, RelayUrl};
 
 use crate::config::{MAX_CONCURRENT_STREAMS, NetConfig};
-use crate::error::{CongestionControl, NetError};
+use crate::error::{CongestionControl, NetError, NetErrorKind};
+
+impl fmt::Debug for NetConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NetConfig")
+            .field("relay_urls", &self.relay_urls())
+            .field(
+                "relay_auth_token",
+                &self.relay_auth_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("transport_mode", &self.transport_mode())
+            .field("congestion_control", &self.congestion_control())
+            .field("allow_peers", &self.allow_peers())
+            .field("ticket_issuer", &self.ticket_issuer)
+            .field("ticket_issuers", &self.ticket_issuers.len())
+            .field("allow_private_relays", &self.allow_private_relays())
+            .field("max_peers", &self.max_peers())
+            .field("max_per_peer", &self.max_per_peer())
+            .field(
+                "replace_oldest_on_peer_limit",
+                &self.replace_oldest_on_peer_limit(),
+            )
+            .field("io_timeout", &self.io_timeout())
+            .field("stream_timeout", &self.stream_timeout())
+            .field("max_uni_streams", &self.max_uni_streams())
+            .field("max_uni_bytes", &self.max_uni_bytes())
+            .field("uni_send_bytes_budget", &self.uni_send_bytes_budget())
+            .field("datagram_buffer_bytes", &self.datagram_buffer_bytes())
+            .field(
+                "datagram_send_buffer_bytes",
+                &self.datagram_send_buffer_bytes(),
+            )
+            .field("send_window_bytes", &self.send_window_bytes())
+            .field("receive_window_bytes", &self.receive_window_bytes())
+            .field(
+                "stream_receive_window_bytes",
+                &self.stream_receive_window_bytes(),
+            )
+            .finish()
+    }
+}
 
 const RECEIVE_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 const STREAM_RECEIVE_WINDOW_BYTES: u32 = 1024 * 1024;
@@ -18,14 +60,14 @@ impl NetConfig {
         }
         let auth_token = self
             .relay_auth_token_secret()
-            .map(|s| s.expose_str())
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+            .map(|s| s.expose_str().to_owned());
         let mut cfgs = Vec::with_capacity(relay_urls.len());
         for raw in relay_urls {
-            let url: RelayUrl = raw.parse().map_err(|_| NetError::invalid_relay_url())?;
+            let url: RelayUrl = raw
+                .parse()
+                .map_err(|_| NetError::new(NetErrorKind::InvalidRelayUrl))?;
             if url.scheme() != "https" {
-                return Err(NetError::invalid_relay_url());
+                return Err(NetError::new(NetErrorKind::InvalidRelayUrl));
             }
             if !self.allow_private_relays() {
                 crate::ssrf::validate_relay_url_safe(&url)?;
@@ -38,7 +80,7 @@ impl NetConfig {
     }
 
     fn build_transport(&self, max_bidi: u32) -> QuicTransportConfig {
-        let uni = self.max_uni_streams().min(MAX_CONCURRENT_STREAMS);
+        let uni = self.max_uni_streams();
         let (default_send, default_recv, stream_recv_win) = if uni > 0 {
             (
                 UNI_SEND_WINDOW_BYTES,

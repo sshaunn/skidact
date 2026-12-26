@@ -1,10 +1,13 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::auth::crc32c::crc32c;
-use crate::auth::{AuthError, AuthErrorKind, MAX_CLOCK_SKEW_S, TicketId};
+use crate::auth::revocation::is_live;
+use crate::auth::{
+    AuthError, AuthErrorKind, MAX_CLOCK_SKEW_S, TicketId, put_slice, take_arr, take_u8,
+};
 
 const MAX_WAL_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const WAL_MAGIC: &[u8; 4] = b"SKWL";
@@ -30,19 +33,11 @@ pub(crate) struct WalLoadResult {
 
 pub(crate) fn encode_wal_header(high_water_unix_s: u64) -> [u8; WAL_HEADER_LEN] {
     let mut hdr = [0u8; WAL_HEADER_LEN];
-    if let Some(s) = hdr.get_mut(0..4) {
-        s.copy_from_slice(WAL_MAGIC);
-    }
-    if let Some(v) = hdr.get_mut(4) {
-        *v = WAL_VERSION;
-    }
-    if let Some(s) = hdr.get_mut(8..16) {
-        s.copy_from_slice(&high_water_unix_s.to_le_bytes());
-    }
+    put_slice(&mut hdr, 0, WAL_MAGIC);
+    put_slice(&mut hdr, 4, &[WAL_VERSION]);
+    put_slice(&mut hdr, 8, &high_water_unix_s.to_le_bytes());
     let csum = crc32c(hdr.get(0..16).unwrap_or(&[]));
-    if let Some(s) = hdr.get_mut(16..20) {
-        s.copy_from_slice(&csum.to_le_bytes());
-    }
+    put_slice(&mut hdr, 16, &csum.to_le_bytes());
     hdr
 }
 
@@ -52,19 +47,11 @@ pub(crate) fn encode_wal_record(
     observed_now_unix_s: u64,
 ) -> [u8; WAL_RECORD_LEN] {
     let mut rec = [0u8; WAL_RECORD_LEN];
-    if let Some(s) = rec.get_mut(0..16) {
-        s.copy_from_slice(id);
-    }
-    if let Some(s) = rec.get_mut(16..24) {
-        s.copy_from_slice(&exp_unix_s.to_le_bytes());
-    }
-    if let Some(s) = rec.get_mut(24..32) {
-        s.copy_from_slice(&observed_now_unix_s.to_le_bytes());
-    }
+    put_slice(&mut rec, 0, id);
+    put_slice(&mut rec, 16, &exp_unix_s.to_le_bytes());
+    put_slice(&mut rec, 24, &observed_now_unix_s.to_le_bytes());
     let csum = crc32c(rec.get(0..32).unwrap_or(&[]));
-    if let Some(s) = rec.get_mut(32..36) {
-        s.copy_from_slice(&csum.to_le_bytes());
-    }
+    put_slice(&mut rec, 32, &csum.to_le_bytes());
     rec
 }
 
@@ -90,66 +77,40 @@ pub(crate) fn write_wal_rec(
     Ok(())
 }
 
-pub(crate) fn open_wal_rw(path: &Path) -> Result<File, AuthError> {
-    crate::auth::open_wal_file(path)
-}
-
 fn bad_fmt() -> AuthError {
     AuthError::new(AuthErrorKind::BadFormat)
 }
 
 fn parse_header(hdr: &[u8; WAL_HEADER_LEN]) -> Result<u64, AuthError> {
-    if hdr.get(0..4) != Some(WAL_MAGIC.as_slice()) {
+    if take_arr::<4>(hdr, 0)? != *WAL_MAGIC {
         return Err(bad_fmt());
     }
-    let ver = hdr.get(4).copied().ok_or_else(bad_fmt)?;
+    let ver = take_u8(hdr, 4)?;
     if ver != WAL_VERSION {
         return Err(AuthError::unsupported_version_err(ver));
     }
-    if hdr.get(5..8) != Some([0u8; 3].as_slice()) {
+    if take_arr::<3>(hdr, 5)? != [0u8; 3] {
         return Err(bad_fmt());
     }
-    let expected_crc = u32::from_le_bytes(
-        hdr.get(16..20)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(bad_fmt)?,
-    );
+    let expected_crc = u32::from_le_bytes(take_arr(hdr, 16)?);
     let actual_crc = crc32c(hdr.get(0..16).ok_or_else(bad_fmt)?);
     if actual_crc != expected_crc {
         return Err(bad_fmt());
     }
-    Ok(u64::from_le_bytes(
-        hdr.get(8..16)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(bad_fmt)?,
-    ))
+    Ok(u64::from_le_bytes(take_arr(hdr, 8)?))
 }
 
 fn parse_record(rec: &[u8; WAL_RECORD_LEN]) -> Result<(TicketId, u64, u64), AuthError> {
-    let expected_crc = u32::from_le_bytes(
-        rec.get(32..36)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(bad_fmt)?,
-    );
+    let expected_crc = u32::from_le_bytes(take_arr(rec, 32)?);
     let actual_crc = crc32c(rec.get(0..32).ok_or_else(bad_fmt)?);
     if actual_crc != expected_crc {
         return Err(bad_fmt());
     }
-    let id: [u8; 16] = rec
-        .get(0..16)
-        .and_then(|s| s.try_into().ok())
-        .ok_or_else(bad_fmt)?;
-    let exp = u64::from_le_bytes(
-        rec.get(16..24)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(bad_fmt)?,
-    );
-    let observed_now = u64::from_le_bytes(
-        rec.get(24..32)
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(bad_fmt)?,
-    );
-    Ok((TicketId::from_bytes(id), exp, observed_now))
+    Ok((
+        TicketId::from_bytes(take_arr(rec, 0)?),
+        u64::from_le_bytes(take_arr(rec, 16)?),
+        u64::from_le_bytes(take_arr(rec, 24)?),
+    ))
 }
 
 pub(crate) fn stream_wal_records(
@@ -215,7 +176,7 @@ pub(crate) fn stream_wal_records(
     let eff_now = now_s.max(persisted_hw);
     let mut entries = HashMap::new();
     for (id, exp) in raw_entries {
-        if exp.saturating_add(MAX_CLOCK_SKEW_S) <= eff_now {
+        if !is_live(exp, eff_now, MAX_CLOCK_SKEW_S) {
             needs_rewrite = true;
             continue;
         }

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::mcp::strict_json::{canonicalize_json_str, schema_hash};
 use crate::{BoxFuture, RESERVED_EXECUTE_TOOL};
+use skidact_core::canonical::{canonicalize_json_str, schema_hash};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolRisk {

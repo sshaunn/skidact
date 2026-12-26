@@ -1,6 +1,6 @@
 use core::fmt;
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,33 +12,31 @@ use tokio::sync::{
 };
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::config::MAX_PEERS;
 use crate::error_codes::{CAPACITY_EXCEEDED, REVOKED};
 use crate::node_access::{AcceptorCtx, AccessPolicy, acquire_peer_guards, sanitize_addr};
-use crate::{Invite, NetConfig, NetError, PeerAddr, PeerSession, TransportMode};
+use crate::{Invite, NetConfig, NetError, NetErrorKind, PeerAddr, PeerSession, TransportMode};
 
 const SKIDACT_ALPN: &[u8] = b"skidact/net/3";
 const MAX_PENDING_HANDSHAKES: usize = 32;
 
 async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: OwnedSemaphorePermit) {
+    let try_err = |e: NetError| {
+        let _ = ctx.accept_tx.try_send(Err(e));
+    };
     let conn: Connection = match tokio::time::timeout(ctx.cfg.io_timeout(), incoming).await {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => {
-            let _ = ctx
-                .accept_tx
-                .try_send(Err(NetError::transport(e.to_string())));
-            return;
+            return try_err(NetError::with_detail(
+                NetErrorKind::Transport,
+                e.to_string(),
+            ));
         }
-        Err(_) => {
-            let _ = ctx.accept_tx.try_send(Err(NetError::timeout()));
-            return;
-        }
+        Err(_) => return try_err(NetError::new(NetErrorKind::Timeout)),
     };
     let peer_id = NodeId::from_bytes(*conn.remote_id().as_bytes());
     if !ctx.access.is_peer_allowed(&peer_id) {
         conn.close(REVOKED.into(), b"unauthorized");
-        let _ = ctx.accept_tx.try_send(Err(NetError::unauthorized_peer()));
-        return;
+        return try_err(NetError::new(NetErrorKind::UnauthorizedPeer));
     }
     let issuers = ctx.access.issuers();
     match acquire_peer_guards(
@@ -49,10 +47,8 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
         peer_id,
     ) {
         Ok((mut slot, permit)) => {
-            if !slot.try_attach_conn_if_allowed(&ctx.access, conn.clone()) {
-                conn.close(REVOKED.into(), b"revoked");
-                let _ = ctx.accept_tx.try_send(Err(NetError::unauthorized_peer()));
-                return;
+            if !slot.attach_or_reject(&ctx.access, &conn) {
+                return try_err(NetError::new(NetErrorKind::UnauthorizedPeer));
             }
             let res = PeerSession::start_host(
                 ctx.revocations,
@@ -70,9 +66,7 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
                     tracing::debug!(%peer_id, "accepted peer session");
                     let _ = ctx.accept_tx.send(Ok(sess)).await;
                 }
-                Err(e) => {
-                    let _ = ctx.accept_tx.try_send(Err(e));
-                }
+                Err(e) => try_err(e),
             }
         }
         Err(ref e)
@@ -84,7 +78,7 @@ async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: Owne
         }
         Err(e) => {
             conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            let _ = ctx.accept_tx.try_send(Err(e));
+            try_err(e);
         }
     }
 }
@@ -157,12 +151,11 @@ impl NetNode {
         cfg: NetConfig,
     ) -> Result<Self, NetError> {
         let relay_mode = cfg.build_relay_mode()?;
-        let max_peers = cfg.max_peers().clamp(1, MAX_PEERS);
+        let max_peers = cfg.max_peers();
         let seed_secret = keypair.to_bytes();
-        let seed: &[u8; 32] = seed_secret
-            .expose_bytes()
-            .try_into()
-            .map_err(|_| NetError::protocol("invalid keypair seed length"))?;
+        let seed: &[u8; 32] = seed_secret.expose_bytes().try_into().map_err(|_| {
+            NetError::with_detail(NetErrorKind::Protocol, "invalid keypair seed length")
+        })?;
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(SecretKey::from_bytes(seed))
             .alpns(vec![SKIDACT_ALPN.to_vec()])
@@ -175,7 +168,7 @@ impl NetNode {
             .transport_config(cfg.server_transport())
             .bind()
             .await
-            .map_err(|e| NetError::transport(e.to_string()))?;
+            .map_err(|e| NetError::with_detail(NetErrorKind::Transport, e.to_string()))?;
         let access = AccessPolicy::from_config(&cfg);
         let peer_sem = Arc::new(Semaphore::new(max_peers));
         let peer_counts = Arc::new(Mutex::new(HashMap::new()));
@@ -240,13 +233,12 @@ impl NetNode {
         NodeId::from_bytes(*self.endpoint.id().as_bytes())
     }
 
-    fn loopback_addr(&self) -> EndpointAddr {
-        let addr = match self.endpoint.bound_sockets().into_iter().next() {
-            Some(s) if s.is_ipv4() => std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, s.port())),
-            Some(s) => std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], s.port())),
-            None => std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-        };
-        EndpointAddr::new(self.endpoint.id()).with_ip_addr(addr)
+    fn loopback_socket(&self) -> SocketAddr {
+        match self.endpoint.bound_sockets().into_iter().next() {
+            Some(s) if s.is_ipv4() => SocketAddr::from((Ipv4Addr::LOCALHOST, s.port())),
+            Some(s) => SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], s.port())),
+            None => SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        }
     }
 
     pub(crate) fn invite_addr(&self, has_relay: bool) -> EndpointAddr {
@@ -257,16 +249,15 @@ impl NetNode {
         let has_direct = san
             .ip_addrs()
             .any(|sa| !sa.ip().is_loopback() && !sa.ip().is_unspecified());
+        let lo = self.loopback_socket();
         if !has_direct {
-            return self.loopback_addr();
+            return EndpointAddr::new(self.endpoint.id()).with_ip_addr(lo);
         }
         if san.ip_addrs().any(|sa| sa.ip().is_loopback()) {
             return san;
         }
         let mut addrs: Vec<TransportAddr> = san.addrs.into_iter().collect();
-        for ta in self.loopback_addr().addrs {
-            addrs.push(ta);
-        }
+        addrs.push(TransportAddr::Ip(lo));
         EndpointAddr::new(self.endpoint.id()).with_addrs(addrs)
     }
 
@@ -297,7 +288,7 @@ impl NetNode {
     pub async fn wait_online(&self, wait: Duration) -> Result<(), NetError> {
         tokio::time::timeout(wait, self.endpoint.online())
             .await
-            .map_err(|_| NetError::timeout())?;
+            .map_err(|_| NetError::new(NetErrorKind::Timeout))?;
         Ok(())
     }
 
@@ -308,7 +299,7 @@ impl NetNode {
     ) -> Result<PeerSession, NetError> {
         let peer_id = addr.node_id();
         if !self.access.is_peer_allowed(&peer_id) {
-            return Err(NetError::unauthorized_peer());
+            return Err(NetError::new(NetErrorKind::UnauthorizedPeer));
         }
         let (mut slot, permit) = acquire_peer_guards(
             &self.peer_sem,
@@ -319,20 +310,17 @@ impl NetNode {
         )?;
         let opts = ConnectOptions::new().with_transport_config(self.cfg.client_transport());
         let conn = tokio::time::timeout(self.cfg.io_timeout(), async {
-            let connecting = self
-                .endpoint
+            self.endpoint
                 .connect_with_opts(addr.0.clone(), SKIDACT_ALPN, opts)
                 .await
-                .map_err(|e| NetError::transport(e.to_string()))?;
-            connecting
+                .map_err(|e| NetError::with_detail(NetErrorKind::Transport, e.to_string()))?
                 .await
-                .map_err(|e| NetError::transport(e.to_string()))
+                .map_err(|e| NetError::with_detail(NetErrorKind::Transport, e.to_string()))
         })
         .await
-        .map_err(|_| NetError::timeout())??;
-        if !slot.try_attach_conn_if_allowed(&self.access, conn.clone()) {
-            conn.close(REVOKED.into(), b"revoked");
-            return Err(NetError::unauthorized_peer());
+        .map_err(|_| NetError::new(NetErrorKind::Timeout))??;
+        if !slot.attach_or_reject(&self.access, &conn) {
+            return Err(NetError::new(NetErrorKind::UnauthorizedPeer));
         }
         #[cfg(feature = "tracing")]
         tracing::debug!(%peer_id, "connecting peer session");
@@ -359,7 +347,7 @@ impl NetNode {
             .await
             .recv()
             .await
-            .ok_or_else(NetError::closed)?
+            .ok_or_else(|| NetError::new(NetErrorKind::Closed))?
     }
 
     /// Deterministically closes the node and stops accepting new peers (concurrently idempotent).
