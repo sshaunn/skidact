@@ -178,7 +178,9 @@ impl RawFrame {
 pub(crate) struct CapturePlan {
     pub cap_w: u32,
     pub cap_h: u32,
+    #[cfg(target_os = "macos")]
     pub scaled_down: bool,
+    #[cfg(target_os = "macos")]
     pub validated_crop: Option<DisplayBounds>,
     pub content_rect: DisplayBounds,
     pub scale_factor_milli: u32,
@@ -254,10 +256,14 @@ pub(crate) fn plan_capture_frame(
             opts.max_bytes
         )));
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = validated_crop;
     Ok(CapturePlan {
         cap_w,
         cap_h,
+        #[cfg(target_os = "macos")]
         scaled_down: k < 1.0,
+        #[cfg(target_os = "macos")]
         validated_crop,
         content_rect,
         scale_factor_milli: (scale * 1000.0).round().max(1000.0) as u32,

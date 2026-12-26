@@ -1,0 +1,159 @@
+#![cfg(feature = "canonical")]
+
+use proptest::prelude::*;
+use serde_json::{Map, Number, Value};
+use skidact_core::canonical::{
+    MAX_JSON_BYTES, MAX_JSON_DEPTH, MAX_SAFE_INT, StrictJsonErrorKind, canonicalize_json_str,
+};
+
+fn arb_json_string() -> impl Strategy<Value = String> {
+    let char_strat = prop_oneof![
+        4 => prop::char::range('a', 'z'),
+        2 => prop::char::range('0', '9'),
+        2 => prop::char::any(),
+        1 => Just('"'),
+        1 => Just('\\'),
+        1 => Just('\n'),
+        1 => Just('\r'),
+        1 => Just('\t'),
+        1 => Just('\u{0008}'),
+        1 => Just('\u{000C}'),
+        1 => Just('\u{0000}'),
+        1 => Just('\u{001F}'),
+        1 => Just('中'),
+        1 => Just('🚀'),
+    ];
+    prop::collection::vec(char_strat, 0..=24).prop_map(|chars| chars.into_iter().collect())
+}
+
+fn arb_json_value() -> impl Strategy<Value = Value> {
+    let leaf = prop_oneof![
+        Just(Value::Null),
+        any::<bool>().prop_map(Value::Bool),
+        (-MAX_SAFE_INT..=MAX_SAFE_INT).prop_map(|n| Value::Number(Number::from(n))),
+        arb_json_string().prop_map(Value::String),
+    ];
+
+    leaf.prop_recursive(6, 64, 6, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..=6).prop_map(Value::Array),
+            prop::collection::btree_map(arb_json_string(), inner, 0..=6).prop_map(|m| {
+                let mut obj = Map::new();
+                for (k, v) in m {
+                    obj.insert(k, v);
+                }
+                Value::Object(obj)
+            }),
+        ]
+    })
+}
+
+fn serialize_noncanonical(val: &Value, pad: &str) -> String {
+    match val {
+        Value::Null => format!("{pad}null{pad}"),
+        Value::Bool(b) => format!("{pad}{b}{pad}"),
+        Value::Number(n) => format!("{pad}{n}{pad}"),
+        Value::String(s) => {
+            let escaped = serde_json::to_string(s).unwrap_or_default();
+            format!("{pad}{escaped}{pad}")
+        }
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().map(|v| serialize_noncanonical(v, pad)).collect();
+            format!("{pad}[{}]{pad}", parts.join(", "))
+        }
+        Value::Object(map) => {
+            // Emit keys in reverse order with whitespace to exercise sorting and trimming.
+            let parts: Vec<String> = map
+                .iter()
+                .rev()
+                .map(|(k, v)| {
+                    let ek = serde_json::to_string(k).unwrap_or_default();
+                    let ev = serialize_noncanonical(v, pad);
+                    format!("{ek} : {ev}")
+                })
+                .collect();
+            format!("{pad}{{{}}}{pad}", parts.join(" , "))
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn jcs_matches_serde_json_oracle_and_is_idempotent(val in arb_json_value()) {
+        let oracle = serde_json::to_string(&val).unwrap();
+        let noncanon = serialize_noncanonical(&val, " ");
+
+        let canon_from_oracle = canonicalize_json_str(&oracle)
+            .expect("valid serde_json output must canonicalize");
+        prop_assert_eq!(&canon_from_oracle, &oracle);
+
+        let canon_from_shuffled = canonicalize_json_str(&noncanon)
+            .expect("noncanonical shuffled JSON must canonicalize");
+        prop_assert_eq!(&canon_from_shuffled, &oracle);
+
+        // Idempotence: canonical(canonical(x)) == canonical(x)
+        let double_canon = canonicalize_json_str(&canon_from_shuffled)
+            .expect("canonical JSON must re-parse cleanly");
+        prop_assert_eq!(double_canon, canon_from_shuffled);
+    }
+}
+
+#[test]
+fn jcs_exact_1mib_and_depth_boundaries() {
+    // Exact MAX_JSON_BYTES (1 MiB): 2 quote bytes + (MAX_JSON_BYTES - 2) 'a' bytes.
+    let exact_inner = "a".repeat(MAX_JSON_BYTES - 2);
+    let exact_1mib = format!("\"{exact_inner}\"");
+    assert_eq!(exact_1mib.len(), MAX_JSON_BYTES);
+    let canon = canonicalize_json_str(&exact_1mib).expect("exact 1 MiB must succeed");
+    assert_eq!(canon.len(), MAX_JSON_BYTES);
+    assert_eq!(canonicalize_json_str(&canon).unwrap(), canon);
+
+    // MAX_JSON_BYTES + 1 must fail with InputTooLarge.
+    let over_1mib = format!("\"{}a\"", exact_inner);
+    assert_eq!(over_1mib.len(), MAX_JSON_BYTES + 1);
+    assert_eq!(
+        canonicalize_json_str(&over_1mib).unwrap_err().kind(),
+        StrictJsonErrorKind::InputTooLarge
+    );
+
+    // Exact MAX_SAFE_INT and -MAX_SAFE_INT succeed; +/-1 beyond fails.
+    assert_eq!(
+        canonicalize_json_str(&MAX_SAFE_INT.to_string()).unwrap(),
+        MAX_SAFE_INT.to_string()
+    );
+    assert_eq!(
+        canonicalize_json_str(&(-MAX_SAFE_INT).to_string()).unwrap(),
+        (-MAX_SAFE_INT).to_string()
+    );
+    assert_eq!(
+        canonicalize_json_str(&(MAX_SAFE_INT + 1).to_string())
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::UnsafeNumber
+    );
+    assert_eq!(
+        canonicalize_json_str(&(-MAX_SAFE_INT - 1).to_string())
+            .unwrap_err()
+            .kind(),
+        StrictJsonErrorKind::UnsafeNumber
+    );
+
+    // Exact MAX_JSON_DEPTH succeeds; MAX_JSON_DEPTH + 1 fails.
+    let exact_depth = format!(
+        "{}1{}",
+        "[".repeat(MAX_JSON_DEPTH),
+        "]".repeat(MAX_JSON_DEPTH)
+    );
+    assert!(canonicalize_json_str(&exact_depth).is_ok());
+    let over_depth = format!(
+        "{}1{}",
+        "[".repeat(MAX_JSON_DEPTH + 1),
+        "]".repeat(MAX_JSON_DEPTH + 1)
+    );
+    assert_eq!(
+        canonicalize_json_str(&over_depth).unwrap_err().kind(),
+        StrictJsonErrorKind::DepthExceeded
+    );
+}
