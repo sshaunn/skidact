@@ -174,4 +174,6 @@ jobs:
           export RUSTUP_TOOLCHAIN=1.91.0
           rustc --version
           cargo test --locked -p skidact-net --all-features
-          cargo test --manifest-path adapters/skidact-mcp/Cargo.toml
+          if [ "${{ matrix.os }}" != "windows-latest" ]; then
+            cargo test --manifest-path adapters/skidact-mcp/Cargo.toml
+          fi

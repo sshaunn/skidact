@@ -174,29 +174,16 @@ impl std::error::Error for OsError {
         feature = "clipboard"
     )
 ))]
-macro_rules! impl_x11_from {
-    ($($ty:ty => $label:expr),+ $(,)?) => {
-        $(
-            impl From<$ty> for OsError {
-                fn from(err: $ty) -> Self {
-                    Self::action_failed(format!("{}: {err}", $label))
-                }
-            }
-        )+
-    };
+mod linux_from {
+    use super::OsError;
+    impl From<x11rb::errors::ReplyError> for OsError {
+        fn from(err: x11rb::errors::ReplyError) -> Self {
+            Self::action_failed(format!("x11 reply error: {err}"))
+        }
+    }
+    impl From<x11rb::errors::ConnectionError> for OsError {
+        fn from(err: x11rb::errors::ConnectionError) -> Self {
+            Self::action_failed(format!("x11 connection error: {err}"))
+        }
+    }
 }
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        feature = "doctor",
-        feature = "ax",
-        feature = "foreground-input",
-        feature = "capture",
-        feature = "clipboard"
-    )
-))]
-impl_x11_from!(
-    x11rb::errors::ReplyError => "x11 reply error",
-    x11rb::errors::ConnectionError => "x11 connection error",
-);
