@@ -43,7 +43,7 @@ mod stub_tests {
                     .kind(),
                 OsErrorKind::UnsupportedPlatform
             );
-            let ax = NativeAx::default();
+            let ax = NativeAx;
             ax.shutdown();
             assert!(!ax.is_trusted());
             assert_unsup!(
@@ -263,7 +263,7 @@ fn macos_input_backend_rejects_nan_coords() {
     assert_eq!(err.kind(), OsErrorKind::InvalidInput);
 }
 
-#[cfg(feature = "ax")]
+#[cfg(all(feature = "ax", any(target_os = "macos", target_os = "linux")))]
 #[test]
 fn native_ax_shutdown_is_concurrently_idempotent() {
     use std::sync::{Arc, Barrier};
