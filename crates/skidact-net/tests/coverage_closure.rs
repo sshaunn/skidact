@@ -297,3 +297,163 @@ async fn handshake_client_handles_all_ack_and_close_codes() {
     client.close().await;
     server_task.await.unwrap();
 }
+
+#[test]
+fn net_error_all_kinds_and_methods() {
+    let kinds = [
+        NetErrorKind::Auth,
+        NetErrorKind::InvalidRelayUrl,
+        NetErrorKind::UnauthorizedPeer,
+        NetErrorKind::Rejected,
+        NetErrorKind::Timeout,
+        NetErrorKind::CapacityExceeded,
+        NetErrorKind::Protocol,
+        NetErrorKind::Transport,
+        NetErrorKind::Closed,
+    ];
+    for kind in kinds {
+        let err = NetError::new(kind);
+        assert_eq!(err.kind(), kind);
+        assert_eq!(err.detail(), None);
+        assert!(err.source().is_none());
+        assert_eq!(
+            err.is_auth(),
+            matches!(kind, NetErrorKind::Auth | NetErrorKind::UnauthorizedPeer)
+        );
+        assert_eq!(
+            err.is_retryable(),
+            matches!(kind, NetErrorKind::Timeout | NetErrorKind::Transport)
+        );
+        assert!(!format!("{err}").is_empty());
+        assert!(!format!("{err:?}").is_empty());
+    }
+
+    let detailed = NetError::with_detail(NetErrorKind::Protocol, "bad frame");
+    assert_eq!(detailed.kind(), NetErrorKind::Protocol);
+    assert_eq!(detailed.detail(), Some("bad frame"));
+    assert!(detailed.source().is_none());
+    assert_eq!(format!("{detailed}"), "Protocol: bad frame");
+
+    let sourced = NetError::with_source(
+        NetErrorKind::Transport,
+        "socket reset",
+        std::io::Error::other("reset"),
+    );
+    assert_eq!(sourced.kind(), NetErrorKind::Transport);
+    assert_eq!(sourced.detail(), Some("socket reset"));
+    assert!(sourced.source().is_some());
+    assert!(sourced.is_retryable());
+}
+
+#[tokio::test]
+async fn handshake_rejection_and_uni_queue_byte_cap_edges() {
+    use skidact_net::UniBackpressure;
+
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let rogue_kp = NodeKeypair::generate().unwrap();
+    let rev = Arc::new(RevocationSet::new());
+
+    // Host only allows client_kp, NOT rogue_kp, and caps uni queue bytes at 32.
+    let host_cfg = NetConfig::default()
+        .with_allow_peers(vec![client_kp.id()])
+        .with_ticket_issuer(host_kp.id())
+        .with_max_uni_queue_bytes(32)
+        .with_io_timeout(Duration::from_secs(5));
+    let host = NetNode::bind(&host_kp, Arc::clone(&rev), host_cfg)
+        .await
+        .unwrap();
+
+    // Mint an invite for rogue_kp, who is not in host allow_peers.
+    let rogue_inv_str = host
+        .mint_invite(&host_kp, rogue_kp.id(), 120, vec!["mcp".into()])
+        .unwrap();
+    let rogue_inv = Invite::decode(rogue_inv_str.expose_str()).unwrap();
+    let rogue = NetNode::bind(
+        &rogue_kp,
+        Arc::new(RevocationSet::new()),
+        NetConfig::default()
+            .with_allow_peers(vec![host_kp.id()])
+            .with_ticket_issuer(host_kp.id())
+            .with_io_timeout(Duration::from_secs(5)),
+    )
+    .await
+    .unwrap();
+
+    let received = Arc::new(tokio::sync::Notify::new());
+    let received_srv = Arc::clone(&received);
+    let host_accept = tokio::spawn(async move {
+        let sess = loop {
+            if let Ok(s) = host.accept_peer().await {
+                break s;
+            }
+        };
+        let mut rx_newest = sess.open_uni_receiver(UniBackpressure::drop_newest(4));
+        let mut rx_oldest = sess
+            .open_uni_receiver_filtered(UniBackpressure::drop_oldest(4), vec!["uni.cap".into()]);
+        if let Ok(Some(f)) = tokio::time::timeout(Duration::from_secs(2), rx_newest.recv()).await {
+            assert_eq!(f.topic(), "uni.cap");
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), rx_oldest.recv()).await;
+        received_srv.notify_one();
+        let _ = sess.wait_closed().await;
+        host.close().await;
+    });
+
+    let rogue_err = rogue.connect_invite(&rogue_inv).await.unwrap_err();
+    assert!(
+        matches!(
+            rogue_err.kind(),
+            NetErrorKind::UnauthorizedPeer
+                | NetErrorKind::Rejected
+                | NetErrorKind::Auth
+                | NetErrorKind::Closed
+        ),
+        "unexpected rogue_err: {rogue_err:?}"
+    );
+    rogue.close().await;
+
+    // Now test UniQueue byte cap edges with DropNewest & DropOldest and small max_uni_queue_bytes.
+    let client_inv_str = Invite::new(
+        rogue_inv.peer_addr().clone(),
+        UnverifiedTicket::issue(
+            &host_kp,
+            client_kp.id(),
+            random_ticket_id().unwrap(),
+            now_s().saturating_sub(5),
+            now_s() + 120,
+            0,
+            vec!["uni.cap".into()],
+        )
+        .unwrap(),
+    );
+    let client = NetNode::bind(
+        &client_kp,
+        Arc::new(RevocationSet::new()),
+        NetConfig::default()
+            .with_allow_peers(vec![host_kp.id()])
+            .with_ticket_issuer(host_kp.id())
+            .with_io_timeout(Duration::from_secs(5)),
+    )
+    .await
+    .unwrap();
+
+    let sess = client.connect_invite(&client_inv_str).await.unwrap();
+    // Send small + oversized frames to exercise UniQueue byte cap edges on host.
+    let _ = sess
+        .send_uni("uni.cap", SharedBytes::from_static(b"1234567890123456"))
+        .await;
+    let _ = sess
+        .send_uni("uni.cap", SharedBytes::from_static(b"1234567890123456"))
+        .await;
+    let _ = sess
+        .send_uni("uni.cap", SharedBytes::from_static(b"1234567890123456"))
+        .await;
+    let _ = sess
+        .send_uni("uni.cap", SharedBytes::from_owner(vec![0u8; 64]))
+        .await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), received.notified()).await;
+    sess.shutdown().await;
+    client.close().await;
+    host_accept.await.unwrap();
+}

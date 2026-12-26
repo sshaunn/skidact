@@ -155,41 +155,44 @@ pub(crate) fn read_prop_str(
         .filter(|s| !s.is_empty())
 }
 
+fn with_reconnect<T>(
+    state: &mut WorkerState,
+    mut f: impl FnMut(&Connection) -> Result<T, OsError>,
+) -> Result<(Connection, T), OsError> {
+    let mut conn = state.conn()?;
+    match f(&conn) {
+        Ok(val) => Ok((conn, val)),
+        Err(_) if conn.is_closed() => {
+            conn = state.reconnect_atspi()?;
+            let val = f(&conn)?;
+            Ok((conn, val))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn resolve_and_verify_handle(
     state: &mut WorkerState,
     handle: &str,
 ) -> Result<(Connection, String, String, WindowId), OsError> {
-    let (bus, path, window, exp_title, exp_id, max_text_bytes) = {
-        let t = state
-            .handles
-            .get(handle)
-            .ok_or_else(OsError::stale_handle)?;
-        (
-            t.bus_name.clone(),
-            t.path.clone(),
-            t.window,
-            t.expected_title.clone(),
-            t.expected_id.clone(),
-            t.max_text_bytes,
-        )
-    };
-    let mut conn = state.conn()?;
-    let read_role = |c: &Connection| {
+    let t = state
+        .handles
+        .get(handle)
+        .ok_or_else(OsError::stale_handle)?;
+    let (bus, path, window) = (t.bus_name.clone(), t.path.clone(), t.window);
+    let (exp_title, exp_id, max_bytes) = (
+        t.expected_title.clone(),
+        t.expected_id.clone(),
+        t.max_text_bytes,
+    );
+    let (conn, cur_role) = with_reconnect(state, |c| {
         proxy(c, &bus, &path, IFACE_ACCESSIBLE)
             .ok_or_else(OsError::stale_handle)?
             .call::<_, _, String>("GetRoleName", &())
             .map_err(|_| OsError::stale_handle())
-    };
-    let cur_role = match read_role(&conn) {
-        Ok(role) => role,
-        Err(_) if conn.is_closed() => {
-            conn = state.reconnect_atspi()?;
-            read_role(&conn)?
-        }
-        Err(e) => return Err(e),
-    };
+    })?;
     let cur_title = read_prop_str(&conn, &bus, &path, IFACE_ACCESSIBLE, "Name")
-        .map(|s| sanitize_text(&cur_role, &s, max_text_bytes));
+        .map(|s| sanitize_text(&cur_role, &s, max_bytes));
     if !handle_identity_matches(&exp_title, &cur_title, &exp_id, &None) {
         return Err(OsError::stale_handle());
     }
@@ -257,15 +260,12 @@ fn walk_node(
         budget.truncated = true;
     }
 
-    if depth > 0 && !is_match && children.is_empty() {
-        return None;
-    }
-    if !is_match && depth > 0 {
-        return Some(
+    if depth > 0 && !is_match {
+        return (!children.is_empty()).then(|| {
             AxNode::new(ElementHandle::default(), role)
                 .with_actions(actions)
-                .with_children(children),
-        );
+                .with_children(children)
+        });
     }
 
     let help = read_prop_str(conn, bus, path, IFACE_ACCESSIBLE, "Description")
@@ -303,11 +303,9 @@ fn snapshot_from_root(
     state: &mut WorkerState,
     conn: &Connection,
     window: WindowId,
-    bus: &str,
-    path: &str,
+    (bus, path): (&str, &str),
     bounds: AxBounds,
-    filter: Option<&AxFilter>,
-    merge: bool,
+    (filter, merge): (Option<&AxFilter>, bool),
     call_cancel: &AtomicBool,
 ) -> AxSnapshot {
     let cancel = Arc::clone(&state.cancel);
@@ -325,24 +323,14 @@ pub(crate) fn handle_snapshot(
     filter: Option<&AxFilter>,
     call_cancel: &AtomicBool,
 ) -> Result<AxSnapshot, OsError> {
-    let mut conn = state.conn()?;
-    let (root_bus, root_path) = match find_window_root(&conn, window) {
-        Ok(found) => found,
-        Err(_) if conn.is_closed() => {
-            conn = state.reconnect_atspi()?;
-            find_window_root(&conn, window)?
-        }
-        Err(e) => return Err(e),
-    };
+    let (conn, (bus, path)) = with_reconnect(state, |c| find_window_root(c, window))?;
     Ok(snapshot_from_root(
         state,
         &conn,
         window,
-        &root_bus,
-        &root_path,
+        (&bus, &path),
         bounds,
-        filter,
-        false,
+        (filter, false),
         call_cancel,
     ))
 }
@@ -358,11 +346,9 @@ pub(crate) fn handle_snapshot_subtree(
         state,
         &conn,
         window,
-        &bus,
-        &path,
+        (&bus, &path),
         bounds,
-        None,
-        true,
+        (None, true),
         call_cancel,
     ))
 }

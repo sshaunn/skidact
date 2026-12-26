@@ -6,6 +6,10 @@ use super::linux_walk::{
     STATE_CHECKED, WorkerState, has_state, proxy, resolve_and_verify_handle,
 };
 
+fn act_err(label: &str, e: impl std::fmt::Display) -> OsError {
+    OsError::action_failed(format!("{label}: {e}"))
+}
+
 pub(crate) fn handle_perform(
     state: &mut WorkerState,
     handle: &str,
@@ -34,7 +38,7 @@ pub(crate) fn handle_perform(
                 .ok_or_else(|| OsError::action_failed("EditableText unavailable"))?;
             let ok: bool = p
                 .call("SetTextContents", &(text.as_str(),))
-                .map_err(|e| OsError::action_failed(format!("SetTextContents: {e}")))?;
+                .map_err(|e| act_err("SetTextContents", e))?;
             if ok {
                 Ok(())
             } else {
@@ -59,7 +63,7 @@ pub(crate) fn handle_perform(
                 cur - step
             };
             p.set_property("CurrentValue", next)
-                .map_err(|e| OsError::action_failed(format!("set CurrentValue: {e}")))
+                .map_err(|e| act_err("set CurrentValue", e))
         }
         AxAction::SetBool(desired) => {
             let acc =
@@ -76,7 +80,7 @@ pub(crate) fn handle_perform(
                 .ok_or_else(|| OsError::action_failed("Component interface unavailable"))?;
             let _: bool = p
                 .call("ScrollTo", &(0u32,))
-                .map_err(|e| OsError::action_failed(format!("ScrollTo: {e}")))?;
+                .map_err(|e| act_err("ScrollTo", e))?;
             Ok(())
         }
         AxAction::SetPosition { .. } | AxAction::SetSize { .. } => Err(OsError::action_failed(
@@ -94,7 +98,7 @@ fn set_value_prop(
     let p = proxy(conn, bus, path, IFACE_VALUE)
         .ok_or_else(|| OsError::action_failed("Value interface unavailable"))?;
     p.set_property("CurrentValue", val)
-        .map_err(|e| OsError::action_failed(format!("set CurrentValue: {e}")))
+        .map_err(|e| act_err("set CurrentValue", e))
 }
 
 fn do_named_action(
@@ -115,7 +119,7 @@ fn do_named_action(
         {
             let ok: bool = p
                 .call("DoAction", &(idx,))
-                .map_err(|e| OsError::action_failed(format!("DoAction: {e}")))?;
+                .map_err(|e| act_err("DoAction", e))?;
             return if ok {
                 Ok(())
             } else {

@@ -10,6 +10,11 @@ readme = "../../README.md"
 keywords = ["automation", "accessibility", "macos", "input", "clipboard"]
 categories = ["os", "os::macos-apis", "api-bindings"]
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+
 [lints]
 workspace = true
 
@@ -45,3 +50,7 @@ proptest = { version = "1.6", default-features = false, features = ["std"] }
 name = "os_perf"
 harness = false
 required-features = ["doctor", "ax", "foreground-input", "capture", "clipboard", "mock"]
+
+[[example]]
+name = "doctor_and_mock"
+required-features = ["doctor", "ax", "clipboard", "mock"]

@@ -146,20 +146,3 @@ pub fn sanitize_text(role: &str, raw: &str, max_bytes: usize) -> String {
     let redacted = redact_tokens(&stripped);
     truncate_utf8(&redacted, max_bytes)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redacts_skinv_invites_without_false_positives() {
-        let s2 = sanitize_text("AXTextField", "invite skinv2_abcdefghijkl123456 ok", 256);
-        assert_eq!(s2, "invite [REDACTED] ok");
-
-        let s10 = sanitize_text("AXTextField", "skinv10_ABCDEFGHIJKL", 256);
-        assert_eq!(s10, "[REDACTED]");
-
-        let safe = sanitize_text("AXTextField", "skinvalue_abcdefghijkl skinv2_short", 256);
-        assert_eq!(safe, "skinvalue_abcdefghijkl skinv2_short");
-    }
-}

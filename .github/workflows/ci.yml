@@ -76,6 +76,46 @@ jobs:
       - run: cargo test --workspace --doc
       - run: cargo test -p skidact-net --features tracing --test api_contract_v1 --test current_thread_compat --test cancel_and_shutdown
       - run: cargo test --manifest-path adapters/skidact-mcp/Cargo.toml
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
+      - run: python3 scripts/verify_vectors.py
+      - run: cargo run -p skidact-core --example ticket_gate --all-features
+      - run: cargo run -p skidact-net --example loopback_rpc --all-features
+      - run: cargo run -p skidact-os --example doctor_and_mock --all-features
+      - run: cargo publish --dry-run --allow-dirty -p skidact-core
+      - name: Generate and validate CycloneDX SBOM
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked"]))
+          components = []
+          for pkg in meta["packages"]:
+              comp = {
+                  "type": "library",
+                  "bom-ref": f"{pkg['name']}@{pkg['version']}",
+                  "name": pkg["name"],
+                  "version": pkg["version"],
+                  "purl": f"pkg:cargo/{pkg['name']}@{pkg['version']}",
+              }
+              if pkg.get("license"):
+                  comp["licenses"] = [{"license": {"id": pkg["license"]}}]
+              components.append(comp)
+          sbom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "version": 1,
+              "metadata": {"component": {"type": "application", "name": "skidact"}},
+              "components": components,
+          }
+          os.makedirs("target", exist_ok=True)
+          out_path = "target/sbom.cdx.json"
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(sbom, f, indent=2)
+          with open(out_path, "r", encoding="utf-8") as f:
+              parsed = json.load(f)
+          assert parsed["bomFormat"] == "CycloneDX"
+          assert len(parsed["components"]) > 0
+          print(f"Validated CycloneDX SBOM ({len(parsed['components'])} components) at {out_path}")
+          PY
       - run: make deny
       - name: Install headless X11, AT-SPI2, and GTK3 runtime packages
         run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0 python3-tk
@@ -107,6 +147,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - run: cargo test -p skidact-core --all-features
       - run: cargo test -p skidact-net --all-features
       - run: cargo test -p skidact-os --all-features
@@ -115,18 +157,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.88.0 1.91.0 --profile minimal
       - uses: Swatinem/rust-cache@v2
-      - run: |
+      - shell: bash
+        run: |
           export RUSTUP_TOOLCHAIN=1.88.0
           rustc --version
           cargo test --locked -p skidact-core --all-features
           cargo test --locked -p skidact-os --all-features
-      - run: |
+      - shell: bash
+        run: |
           export RUSTUP_TOOLCHAIN=1.91.0
           rustc --version
           cargo test --locked -p skidact-net --all-features

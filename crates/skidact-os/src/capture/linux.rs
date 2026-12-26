@@ -1,5 +1,3 @@
-mod linux_pixel;
-
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -40,14 +38,9 @@ impl NativeScreenCapture {
     }
 
     fn connect() -> Result<PooledX11, OsError> {
-        let (conn, screen_num) =
-            x11rb::connect(None).map_err(|_| OsError::unsupported_platform())?;
-        let xwayland = conn
-            .query_extension(b"XWAYLAND")
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .is_some_and(|r| r.present);
-        if xwayland {
+        let (conn, screen_num, _) = crate::platform::linux_x11::connect_x11_root()
+            .map_err(|_| OsError::unsupported_platform())?;
+        if crate::platform::linux_x11::query_ext(&conn, b"XWAYLAND") {
             return Err(OsError::unsupported_platform());
         }
         Ok(PooledX11 { conn, screen_num })
@@ -87,11 +80,7 @@ impl ScreenCapture for NativeScreenCapture {
 
     fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
         self.with_conn(|conn, screen_num| {
-            let screen = conn
-                .setup()
-                .roots
-                .get(screen_num)
-                .ok_or_else(|| OsError::action_failed("missing x11 screen"))?;
+            let screen = x11_screen(conn, screen_num)?;
             let root = screen.root;
             let scale_milli = read_scale_factor_milli(conn, root);
             let primary_out = conn
@@ -101,8 +90,8 @@ impl ScreenCapture for NativeScreenCapture {
                 .map(|r| r.output);
 
             let mut entries = collect_randr_displays(conn, root, primary_out, scale_milli);
-            if let Some(first) = entries.first_mut()
-                && !entries.iter().any(|d| d.is_primary())
+            if !entries.iter().any(|d| d.is_primary())
+                && let Some(first) = entries.first_mut()
             {
                 *first = DisplayInfo::new(
                     first.id(),
@@ -138,11 +127,7 @@ impl ScreenCapture for NativeScreenCapture {
             CaptureTarget::Window(_) => None,
         };
         self.with_conn(|conn, screen_num| {
-            let screen = conn
-                .setup()
-                .roots
-                .get(screen_num)
-                .ok_or_else(|| OsError::action_failed("missing x11 screen"))?;
+            let screen = x11_screen(conn, screen_num)?;
             let root = screen.root;
 
             let (drawable, local_x, local_y, plan, scale_milli) = match target {
@@ -211,6 +196,13 @@ impl ScreenCapture for NativeScreenCapture {
     }
 }
 
+fn x11_screen(conn: &RustConnection, screen_num: usize) -> Result<&Screen, OsError> {
+    conn.setup()
+        .roots
+        .get(screen_num)
+        .ok_or_else(|| OsError::action_failed("missing x11 screen"))
+}
+
 fn collect_randr_displays(
     conn: &RustConnection,
     root: u32,
@@ -267,6 +259,10 @@ fn collect_randr_displays(
     displays
 }
 
+fn win_not_found<T, E>(res: Result<T, E>) -> Result<T, OsError> {
+    res.map_err(|_| OsError::window_not_found())
+}
+
 fn plan_window_capture(
     conn: &RustConnection,
     screen: &Screen,
@@ -277,16 +273,9 @@ fn plan_window_capture(
         .ok()
         .filter(|&w| w != 0)
         .ok_or_else(OsError::window_not_found)?;
-    let geom = conn
-        .get_geometry(win)
-        .map_err(|_| OsError::window_not_found())?
-        .reply()
-        .map_err(|_| OsError::window_not_found())?;
-    let tr = conn
-        .translate_coordinates(win, screen.root, 0, 0)
-        .map_err(|_| OsError::window_not_found())?
-        .reply()
-        .map_err(|_| OsError::window_not_found())?;
+    let geom = win_not_found(win_not_found(conn.get_geometry(win))?.reply())?;
+    let tr =
+        win_not_found(win_not_found(conn.translate_coordinates(win, screen.root, 0, 0))?.reply())?;
 
     let wx0 = i32::from(tr.dst_x);
     let wy0 = i32::from(tr.dst_y);

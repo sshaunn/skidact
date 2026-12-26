@@ -239,20 +239,14 @@ impl ForegroundInputBackend for MacOsInputBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{MacOsInputBackend, canonicalize_key, map_drag, map_key, map_mouse, modifier_flag};
-    use crate::error::OsErrorKind;
+    use super::{canonicalize_key, map_drag, map_key, map_mouse, modifier_flag};
     use crate::input::macos_keys::{chunk_utf16_no_surrogate_split, mouse_button_number};
-    use crate::input::{
-        ForegroundFocusConsent, ForegroundInputBackend, InputEvent, KeyCode, MouseButton,
-    };
+    use crate::input::{KeyCode, MouseButton};
     use cidre::cg;
 
     #[test]
     fn maps_all_key_codes_and_mouse_buttons() {
-        let consent = ForegroundFocusConsent::acknowledge_focus_steal();
-        let backend = MacOsInputBackend::new(&consent);
-        let _ = MacOsInputBackend::with_user_data(&consent, 42);
-        let keys = [
+        for k in [
             KeyCode::A,
             KeyCode::Z,
             KeyCode::Num0,
@@ -278,42 +272,35 @@ mod tests {
             KeyCode::Alt,
             KeyCode::Meta,
             KeyCode::Raw(0xFE),
-        ];
-        for k in keys {
+        ] {
             let _ = map_key(k);
         }
         assert_eq!(map_key(KeyCode::Raw(0xFE)), None);
         assert_eq!(map_key(KeyCode::Raw(0x00)), None);
         assert_eq!(map_key(KeyCode::Raw(0x04)), Some(cg::key_code::ANSI_A));
         assert_eq!(map_key(KeyCode::Raw(0x2C)), Some(cg::key_code::SPACE));
-        assert_eq!(canonicalize_key(KeyCode::Raw(0x00)), KeyCode::Raw(0x00));
-        assert_eq!(canonicalize_key(KeyCode::Raw(0x04)), KeyCode::A);
-        assert_eq!(canonicalize_key(KeyCode::Raw(0x2C)), KeyCode::Space);
-        assert_eq!(canonicalize_key(KeyCode::Raw(0x3C)), KeyCode::F3);
-        assert_eq!(canonicalize_key(KeyCode::Raw(0xE5)), KeyCode::RightShift);
+        for (raw, want) in [
+            (0x00, KeyCode::Raw(0x00)),
+            (0x04, KeyCode::A),
+            (0x2C, KeyCode::Space),
+            (0x3C, KeyCode::F3),
+            (0xE5, KeyCode::RightShift),
+        ] {
+            assert_eq!(canonicalize_key(KeyCode::Raw(raw)), want);
+        }
         assert_eq!(modifier_flag(KeyCode::Shift), Some(cg::EventFlags::SHIFT));
         assert_eq!(modifier_flag(KeyCode::A), None);
-        assert_eq!(mouse_button_number(MouseButton::Back), Some(3));
-        assert_eq!(mouse_button_number(MouseButton::Forward), Some(4));
-        assert_eq!(mouse_button_number(MouseButton::Other(7)), Some(7));
-        assert_eq!(mouse_button_number(MouseButton::Left), None);
-
-        // Surrogate pair at boundary (19 ASCII + 1 emoji = 21 UTF-16 code units) must split [19, 2].
-        let s = format!("{}😀", "a".repeat(19));
-        let units: Vec<u16> = s.encode_utf16().collect();
+        for (btn, want) in [
+            (MouseButton::Back, Some(3)),
+            (MouseButton::Forward, Some(4)),
+            (MouseButton::Other(7), Some(7)),
+            (MouseButton::Left, None),
+        ] {
+            assert_eq!(mouse_button_number(btn), want);
+        }
+        let units: Vec<u16> = format!("{}😀", "a".repeat(19)).encode_utf16().collect();
         let chunks = chunk_utf16_no_surrogate_split(&units, 20);
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[0].len(), 19);
-        assert_eq!(chunks[1].len(), 2);
-
-        let err = backend
-            .send_event(InputEvent::MouseMove {
-                x: f64::NAN,
-                y: 0.0,
-            })
-            .unwrap_err();
-        assert_eq!(err.kind(), OsErrorKind::InvalidInput);
-
+        assert_eq!((chunks.len(), chunks[0].len(), chunks[1].len()), (2, 19, 2));
         for btn in [
             MouseButton::Left,
             MouseButton::Right,
@@ -325,10 +312,7 @@ mod tests {
             let (down_t, cg_b1) = map_mouse(btn, true);
             let (up_t, cg_b2) = map_mouse(btn, false);
             let (drag_t, cg_b3) = map_drag(btn);
-            assert_eq!(cg_b1, cg_b2);
-            assert_eq!(cg_b1, cg_b3);
-            assert_ne!(down_t, up_t);
-            assert_ne!(drag_t, up_t);
+            assert!(cg_b1 == cg_b2 && cg_b1 == cg_b3 && down_t != up_t && drag_t != up_t);
         }
     }
 }

@@ -74,18 +74,3 @@ pub(crate) fn verify_crc32c(buf: &[u8]) -> Result<(), AuthError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::crc32c;
-
-    #[test]
-    fn rfc3720_vectors() {
-        assert_eq!(crc32c(b""), 0x0000_0000);
-        assert_eq!(crc32c(b"123456789"), 0xE306_9283);
-        assert_eq!(crc32c(&[0u8; 32]), 0x8A91_36AA);
-        assert_eq!(crc32c(&[0xFFu8; 32]), 0x62A8_AB43);
-        let inc: Vec<u8> = (0u8..32).collect();
-        assert_eq!(crc32c(&inc), 0x46DD_794E);
-    }
-}

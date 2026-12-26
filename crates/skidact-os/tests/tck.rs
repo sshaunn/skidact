@@ -1435,6 +1435,10 @@ fn wave1_sanitize_redacts_skinv_invites_without_false_positives() {
         "use [REDACTED] now"
     );
     assert_eq!(
+        sanitize_text("AXTextField", "skinv10_ABCDEFGHIJKL", 256),
+        "[REDACTED]"
+    );
+    assert_eq!(
         sanitize_text("AXWindow", "skinvalue_abcdefghijkl skinv2_short", 256),
         "skinvalue_abcdefghijkl skinv2_short"
     );
@@ -1452,4 +1456,209 @@ fn wave1_clipboard_snapshot_clamps_usize_max_without_oom() {
     let snap = cb.snapshot(usize::MAX).unwrap();
     assert!(snap.complete());
     assert_eq!(snap.entries().len(), 1);
+}
+
+#[cfg(all(
+    feature = "mock",
+    feature = "ax",
+    feature = "capture",
+    feature = "clipboard",
+    feature = "doctor",
+    feature = "foreground-input"
+))]
+#[test]
+fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
+    use skidact_os::ax::{AxNode, AxSnapshot, AxValue, BackgroundAx, ElementHandle, WindowBounds};
+    use skidact_os::capture::{
+        CaptureOptions, CaptureTarget, ColorSpace, DisplayId, PixelFormat, ScreenCapture,
+    };
+    use skidact_os::clipboard::{
+        Clipboard, ClipboardEntry, ClipboardFormats, ClipboardRead, ClipboardRevision,
+        ClipboardSensitivity, ClipboardSnapshot, ClipboardText, ClipboardWriteOptions,
+    };
+    use skidact_os::doctor::OsDoctor;
+    use skidact_os::input::{ForegroundInputBackend, InputEvent, KeyCode};
+    use skidact_os::mock::{MockCapture, MockClipboard, MockInputBackend, MockOs};
+    use std::sync::Arc;
+
+    // 1. Blanket pointer impls (&T, Box<T>, Arc<T>) across all 5 traits:
+    // OsDoctor
+    let doc_raw = MockOs::new();
+    let doc_ref: &MockOs = &doc_raw;
+    let doc_box: Box<MockOs> = Box::new(MockOs::new());
+    let doc_arc: Arc<MockOs> = Arc::new(MockOs::new());
+    assert!(OsDoctor::check(&doc_ref).can_ax());
+    assert!(OsDoctor::check(&doc_box).can_ax());
+    assert!(OsDoctor::check(&doc_arc).can_ax());
+
+    // BackgroundAx
+    let win = sample_window(55, 505, "Blanket");
+    let root = AxNode::new(ElementHandle::new("e1:n0"), "AXWindow")
+        .with_title(Some("Blanket".into()))
+        .with_value(Some("val".into()))
+        .with_typed_value(Some(AxValue::Text("typed".into())))
+        .with_bounds(Some(WindowBounds::new(0, 0, 100, 100)))
+        .with_subrole(Some("AXStandardWindow".into()))
+        .with_identifier(Some("id-1".into()))
+        .with_enabled(Some(true))
+        .with_selected(Some(false))
+        .with_placeholder(Some("ph".into()))
+        .with_help(Some("help".into()))
+        .with_url(Some("https://example.com".into()))
+        .with_focused(Some(true))
+        .with_actions(vec!["AXPress".into()])
+        .with_children(vec![AxNode::new(ElementHandle::new("e1:n1"), "AXButton")]);
+
+    assert_eq!(root.handle().as_str(), "e1:n0");
+    assert_eq!(root.role(), "AXWindow");
+    let _ = root.canonical_role();
+    assert_eq!(root.title(), Some("Blanket"));
+    assert_eq!(root.value(), Some("val"));
+    assert!(root.typed_value().is_some());
+    assert!(root.bounds().is_some());
+    assert_eq!(root.subrole(), Some("AXStandardWindow"));
+    assert_eq!(root.identifier(), Some("id-1"));
+    assert_eq!(root.enabled(), Some(true));
+    assert_eq!(root.selected(), Some(false));
+    assert_eq!(root.placeholder(), Some("ph"));
+    assert_eq!(root.help(), Some("help"));
+    assert_eq!(root.url(), Some("https://example.com"));
+    assert_eq!(root.focused(), Some(true));
+    assert_eq!(root.actions(), &["AXPress".to_string()]);
+    assert_eq!(root.children().len(), 1);
+
+    let ax_snap = AxSnapshot::new(win.id(), 1, false, root.clone());
+    assert_eq!(ax_snap.window(), win.id());
+    assert_eq!(ax_snap.epoch(), 1);
+    assert!(!ax_snap.truncated());
+    assert_eq!(ax_snap.root().role(), "AXWindow");
+    assert_eq!(ax_snap.into_root().role(), "AXWindow");
+
+    doc_raw.add_window(win.clone(), root.clone());
+    let ax_ref: &MockOs = &doc_raw;
+    let ax_box: Box<MockOs> = Box::new(MockOs::new());
+    ax_box.add_window(win.clone(), root.clone());
+    let ax_arc: Arc<MockOs> = Arc::new(MockOs::new());
+    ax_arc.add_window(win.clone(), root);
+    for ax in [
+        ax_ref as &dyn BackgroundAx,
+        &*ax_box as &dyn BackgroundAx,
+        &*ax_arc as &dyn BackgroundAx,
+    ] {
+        assert!(ax.is_trusted());
+        assert_eq!(ax.list_windows(None).unwrap().len(), 1);
+        assert!(ax.snapshot(win.id(), AxBounds::default()).is_ok());
+        assert!(
+            ax.perform(&ElementHandle::new("e1:n1"), AxAction::Press)
+                .is_ok()
+        );
+        assert_eq!(ax.focused_app_pid().unwrap(), None);
+    }
+
+    // ScreenCapture
+    let cap_raw = MockCapture::new();
+    let cap_ref: &MockCapture = &cap_raw;
+    let cap_box: Box<MockCapture> = Box::new(MockCapture::new());
+    let cap_arc: Arc<MockCapture> = Arc::new(MockCapture::new());
+    let cap_opts = CaptureOptions::default()
+        .with_pixel_format(PixelFormat::Bgra8)
+        .with_color_space(ColorSpace::DisplayP3)
+        .with_include_cursor(true)
+        .with_source_rect(Some(WindowBounds::new(0, 0, 10, 10)))
+        .with_max_width(0)
+        .with_max_height(99_999)
+        .with_max_bytes(1)
+        .with_timeout_ms(1)
+        .clamp();
+    assert_eq!(cap_opts.pixel_format(), PixelFormat::Bgra8);
+    assert_eq!(cap_opts.color_space(), ColorSpace::DisplayP3);
+    assert!(cap_opts.include_cursor());
+    assert!(cap_opts.source_rect().is_some());
+    assert_eq!(cap_opts.max_width(), 1);
+    assert_eq!(cap_opts.max_height(), 8192);
+    assert_eq!(cap_opts.max_bytes(), 4);
+    assert_eq!(cap_opts.timeout_ms(), 50);
+
+    let default_opts = CaptureOptions::default();
+    for cap in [
+        cap_ref as &dyn ScreenCapture,
+        &*cap_box as &dyn ScreenCapture,
+        &*cap_arc as &dyn ScreenCapture,
+    ] {
+        assert!(cap.is_permitted());
+        let displays = cap.active_displays().unwrap();
+        assert!(!displays.is_empty());
+        assert!(!cap.list_displays().unwrap().is_empty());
+        let target = CaptureTarget::Display(DisplayId::from_raw(displays[0].id().as_raw()));
+        assert!(cap.capture(target, default_opts).is_ok());
+    }
+
+    // Clipboard
+    let cb_raw = MockClipboard::new();
+    let cb_ref: &MockClipboard = &cb_raw;
+    let cb_box: Box<MockClipboard> = Box::new(MockClipboard::new());
+    let cb_arc: Arc<MockClipboard> = Arc::new(MockClipboard::new());
+    let write_opts = ClipboardWriteOptions::new(ClipboardSensitivity::Concealed)
+        .with_sensitivity(ClipboardSensitivity::Transient);
+    assert_eq!(write_opts.sensitivity(), ClipboardSensitivity::Transient);
+    let entry = ClipboardEntry::new("text/plain", skidact_core::SharedBytes::from_static(b"hi"));
+    assert_eq!(entry.mime(), "text/plain");
+    assert_eq!(entry.data().as_slice(), b"hi");
+    assert_eq!(entry.clone().into_data().as_slice(), b"hi");
+
+    for cb in [
+        cb_ref as &dyn Clipboard,
+        &*cb_box as &dyn Clipboard,
+        &*cb_arc as &dyn Clipboard,
+    ] {
+        let rev0 = cb.revision().unwrap();
+        let _ = ClipboardRevision::from_raw(rev0.as_raw()).to_string();
+        let _ = cb.write_text("hello", write_opts).unwrap();
+        assert_eq!(cb.read_text().unwrap().as_deref(), Some("hello"));
+        let tr = cb.read_text_with_revision().unwrap();
+        assert_eq!(tr.text(), Some("hello"));
+        let _ = cb.read_format("text/plain").unwrap();
+        let fr = cb.read_format_with_revision("text/plain").unwrap();
+        assert!(fr.data().is_some());
+        let fmts = cb.available_formats().unwrap();
+        assert!(!fmts.formats().is_empty());
+        let snap = cb.snapshot(1024).unwrap();
+        assert!(snap.complete());
+        assert!(cb.restore_if_unchanged(&snap).unwrap());
+        assert!(
+            !cb.restore_if_revision(&snap, ClipboardRevision::from_raw(999_999))
+                .unwrap()
+        );
+        let _ = cb.write_entries(std::slice::from_ref(&entry)).unwrap();
+        let _ = cb
+            .write_entries_with_options(std::slice::from_ref(&entry), write_opts)
+            .unwrap();
+        let _ = cb.clear().unwrap();
+    }
+
+    // ClipboardSnapshot edge cases (0-byte cap -> incomplete)
+    cb_raw
+        .write_text("nonempty", ClipboardWriteOptions::default())
+        .unwrap();
+    let zero_snap = cb_raw.snapshot(0).unwrap();
+    assert!(!zero_snap.complete());
+    let _ = ClipboardSnapshot::new(ClipboardRevision::default(), vec![], true);
+    let _ = ClipboardFormats::new(ClipboardRevision::default(), vec!["a".into()]).into_formats();
+    let _ = ClipboardText::new(ClipboardRevision::default(), Some("x".into())).revision();
+    let _ = ClipboardRead::new(ClipboardRevision::default(), None).revision();
+
+    // ForegroundInputBackend
+    let inp_raw = MockInputBackend::new();
+    let inp_ref: &MockInputBackend = &inp_raw;
+    let inp_box: Box<MockInputBackend> = Box::new(MockInputBackend::new());
+    let inp_arc: Arc<MockInputBackend> = Arc::new(MockInputBackend::new());
+    for inp in [
+        inp_ref as &dyn ForegroundInputBackend,
+        &*inp_box as &dyn ForegroundInputBackend,
+        &*inp_arc as &dyn ForegroundInputBackend,
+    ] {
+        assert!(inp.is_permitted());
+        assert!(inp.send_event(InputEvent::KeyDown(KeyCode::A)).is_ok());
+        assert!(inp.cursor_position().is_ok());
+    }
 }

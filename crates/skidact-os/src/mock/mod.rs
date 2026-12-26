@@ -5,12 +5,18 @@
     feature = "foreground-input"
 ))]
 macro_rules! mock_lock {
-    ($ty:ty, $state:ty, $msg:expr) => {
+    ($vis:vis $ty:ty, $state:ty, $msg:expr) => {
         impl $ty {
             fn lock(&self) -> Result<std::sync::MutexGuard<'_, $state>, crate::error::OsError> {
                 self.state
                     .lock()
                     .map_err(|_| crate::error::OsError::action_failed($msg))
+            }
+
+            $vis fn set_state(&self, f: impl FnOnce(&mut $state)) {
+                if let Ok(mut g) = self.state.lock() {
+                    f(&mut g);
+                }
             }
         }
     };
@@ -68,31 +74,46 @@ pub(crate) struct MockHandle {
     pub live_identifier: Option<String>,
 }
 
+#[cfg(feature = "ax")]
+#[derive(Debug)]
+pub(crate) struct MockAxState {
+    pub trusted: bool,
+    pub focused_pid: Option<i32>,
+    pub windows: Vec<WindowInfo>,
+    pub trees: HashMap<WindowId, AxNode>,
+    pub epoch: u64,
+    pub handles: HandleStore<MockHandle>,
+    pub action_log: Vec<RecordedAxAction>,
+    pub config: AxConfig,
+    pub fail_list_windows: bool,
+    pub fail_perform: bool,
+}
+
+#[cfg(feature = "ax")]
+impl Default for MockAxState {
+    fn default() -> Self {
+        Self {
+            trusted: true,
+            focused_pid: None,
+            windows: Vec::new(),
+            trees: HashMap::new(),
+            epoch: 0,
+            handles: HandleStore::new(),
+            action_log: Vec::new(),
+            config: AxConfig::default(),
+            fail_list_windows: false,
+            fail_perform: false,
+        }
+    }
+}
+
 #[cfg(any(feature = "ax", feature = "doctor"))]
 #[derive(Debug)]
 pub(crate) struct MockOsState {
     #[cfg(feature = "doctor")]
     pub report: DoctorReport,
     #[cfg(feature = "ax")]
-    pub trusted: bool,
-    #[cfg(feature = "ax")]
-    pub focused_pid: Option<i32>,
-    #[cfg(feature = "ax")]
-    pub windows: Vec<WindowInfo>,
-    #[cfg(feature = "ax")]
-    pub trees: HashMap<WindowId, AxNode>,
-    #[cfg(feature = "ax")]
-    pub epoch: u64,
-    #[cfg(feature = "ax")]
-    pub handles: HandleStore<MockHandle>,
-    #[cfg(feature = "ax")]
-    pub action_log: Vec<RecordedAxAction>,
-    #[cfg(feature = "ax")]
-    pub config: AxConfig,
-    #[cfg(feature = "ax")]
-    pub fail_list_windows: bool,
-    #[cfg(feature = "ax")]
-    pub fail_perform: bool,
+    pub ax: MockAxState,
 }
 
 #[derive(Debug, Clone)]
@@ -113,37 +134,18 @@ impl MockOs {
     pub fn new() -> Self {
         #[cfg(any(feature = "ax", feature = "doctor"))]
         {
-            let state = MockOsState {
-                #[cfg(feature = "doctor")]
-                report: DoctorReport::new(
-                    PermissionStatus::Granted,
-                    PermissionStatus::Granted,
-                    PermissionStatus::Granted,
-                    PermissionStatus::Granted,
-                ),
-                #[cfg(feature = "ax")]
-                trusted: true,
-                #[cfg(feature = "ax")]
-                focused_pid: None,
-                #[cfg(feature = "ax")]
-                windows: Vec::new(),
-                #[cfg(feature = "ax")]
-                trees: HashMap::new(),
-                #[cfg(feature = "ax")]
-                epoch: 0,
-                #[cfg(feature = "ax")]
-                handles: HandleStore::new(),
-                #[cfg(feature = "ax")]
-                action_log: Vec::new(),
-                #[cfg(feature = "ax")]
-                config: AxConfig::default(),
-                #[cfg(feature = "ax")]
-                fail_list_windows: false,
-                #[cfg(feature = "ax")]
-                fail_perform: false,
-            };
             Self {
-                state: Arc::new(Mutex::new(state)),
+                state: Arc::new(Mutex::new(MockOsState {
+                    #[cfg(feature = "doctor")]
+                    report: DoctorReport::new(
+                        PermissionStatus::Granted,
+                        PermissionStatus::Granted,
+                        PermissionStatus::Granted,
+                        PermissionStatus::Granted,
+                    ),
+                    #[cfg(feature = "ax")]
+                    ax: MockAxState::default(),
+                })),
             }
         }
         #[cfg(not(any(feature = "ax", feature = "doctor")))]
@@ -155,9 +157,7 @@ impl MockOs {
     #[cfg(feature = "ax")]
     pub fn with_ax_config(cfg: AxConfig) -> Self {
         let mock = Self::new();
-        if let Ok(mut g) = mock.state.lock() {
-            g.config = cfg.clamp();
-        }
+        mock.set_state(|g| g.ax.config = cfg.clamp());
         mock
     }
 
@@ -170,49 +170,45 @@ impl MockOs {
 
     #[cfg(feature = "ax")]
     pub fn set_trusted(&self, trusted: bool) {
-        if let Ok(mut g) = self.state.lock() {
-            g.trusted = trusted;
-        }
+        self.set_state(|g| g.ax.trusted = trusted);
     }
 
     #[cfg(feature = "ax")]
     pub fn set_focused_pid(&self, pid: Option<i32>) {
-        if let Ok(mut g) = self.state.lock() {
-            g.focused_pid = pid;
-        }
+        self.set_state(|g| g.ax.focused_pid = pid);
     }
 
     #[cfg(feature = "ax")]
     pub fn set_fault_flags(&self, fail_list_windows: bool, fail_perform: bool) {
-        if let Ok(mut g) = self.state.lock() {
-            g.fail_list_windows = fail_list_windows;
-            g.fail_perform = fail_perform;
-        }
+        self.set_state(|g| {
+            g.ax.fail_list_windows = fail_list_windows;
+            g.ax.fail_perform = fail_perform;
+        });
     }
 
     #[cfg(feature = "ax")]
     pub fn add_window(&self, info: WindowInfo, root: AxNode) {
-        if let Ok(mut g) = self.state.lock() {
+        self.set_state(|g| {
             let id = info.id();
-            g.windows.push(info);
-            g.trees.insert(id, root);
-        }
+            g.ax.windows.push(info);
+            g.ax.trees.insert(id, root);
+        });
     }
 
     #[cfg(feature = "ax")]
     pub fn mutate_live_title(&self, handle: &str, new_title: Option<String>) {
-        if let Ok(mut g) = self.state.lock()
-            && let Some(ent) = g.handles.get_mut(handle)
-        {
-            ent.live_title = new_title;
-        }
+        self.set_state(|g| {
+            if let Some(ent) = g.ax.handles.get_mut(handle) {
+                ent.live_title = new_title;
+            }
+        });
     }
 
     #[cfg(feature = "ax")]
     pub fn action_log(&self) -> Vec<RecordedAxAction> {
         self.state
             .lock()
-            .map_or_else(|_| Vec::new(), |g| g.action_log.clone())
+            .map_or_else(|_| Vec::new(), |g| g.ax.action_log.clone())
     }
 }
 

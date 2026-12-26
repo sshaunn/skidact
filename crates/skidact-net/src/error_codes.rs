@@ -52,25 +52,14 @@ mod tests {
 
     #[test]
     fn exhaustive_code_mapping() {
-        assert_eq!(
-            close_reason_from_code(VarInt::from_u32(EXPIRED)),
-            DisconnectReason::Expired
-        );
-        assert_eq!(
-            close_reason_from_code(VarInt::from_u32(REVOKED)),
-            DisconnectReason::Revoked
-        );
-        assert_eq!(
-            close_reason_from_code(VarInt::from_u32(REPLACED)),
-            DisconnectReason::Replaced
-        );
-        assert_eq!(
-            close_reason_from_code(VarInt::from_u32(CLOSE_OK)),
-            DisconnectReason::Closed
-        );
-        assert_eq!(
-            close_reason_from_code(VarInt::from_u32(CAPACITY_EXCEEDED)),
-            DisconnectReason::Closed
-        );
+        for (code, want) in [
+            (EXPIRED, DisconnectReason::Expired),
+            (REVOKED, DisconnectReason::Revoked),
+            (REPLACED, DisconnectReason::Replaced),
+            (CLOSE_OK, DisconnectReason::Closed),
+            (CAPACITY_EXCEEDED, DisconnectReason::Closed),
+        ] {
+            assert_eq!(close_reason_from_code(VarInt::from_u32(code)), want);
+        }
     }
 }

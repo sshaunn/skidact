@@ -35,61 +35,51 @@ impl AxBackend for MacOsAxBackend {
         let trusted = ax::is_process_trusted();
         match cmd {
             AxCmd::ListWindows { pid_filter, reply } => {
-                let _ = reply.send(if trusted {
-                    cg_list_windows(pid_filter)
-                } else {
-                    Err(OsError::not_trusted())
-                });
+                send_res(trusted, reply, || cg_list_windows(pid_filter));
             }
             AxCmd::Snapshot {
                 window,
                 bounds,
                 filter,
                 reply,
-            } => {
-                let _ = reply.send(if trusted {
-                    handle_snapshot(
-                        &mut self.state,
-                        window,
-                        bounds,
-                        filter.as_ref(),
-                        call_cancel,
-                    )
-                } else {
-                    Err(OsError::not_trusted())
-                });
-            }
+            } => send_res(trusted, reply, || {
+                handle_snapshot(
+                    &mut self.state,
+                    window,
+                    bounds,
+                    filter.as_ref(),
+                    call_cancel,
+                )
+            }),
             AxCmd::SnapshotSubtree {
                 handle,
                 bounds,
                 reply,
-            } => {
-                let _ = reply.send(if trusted {
-                    handle_snapshot_subtree(&mut self.state, &handle, bounds, call_cancel)
-                } else {
-                    Err(OsError::not_trusted())
-                });
-            }
+            } => send_res(trusted, reply, || {
+                handle_snapshot_subtree(&mut self.state, &handle, bounds, call_cancel)
+            }),
             AxCmd::Perform {
                 handle,
                 action,
                 reply,
-            } => {
-                let _ = reply.send(if trusted {
-                    handle_perform(&self.state, &handle, action)
-                } else {
-                    Err(OsError::not_trusted())
-                });
-            }
-            AxCmd::FocusedAppPid { reply } => {
-                let _ = reply.send(if trusted {
-                    handle_focused_app_pid()
-                } else {
-                    Err(OsError::not_trusted())
-                });
-            }
+            } => send_res(trusted, reply, || {
+                handle_perform(&self.state, &handle, action)
+            }),
+            AxCmd::FocusedAppPid { reply } => send_res(trusted, reply, handle_focused_app_pid),
         }
     }
+}
+
+fn send_res<T>(
+    trusted: bool,
+    reply: std::sync::mpsc::SyncSender<Result<T, OsError>>,
+    f: impl FnOnce() -> Result<T, OsError>,
+) {
+    let _ = reply.send(if trusted {
+        f()
+    } else {
+        Err(OsError::not_trusted())
+    });
 }
 
 fn handle_focused_app_pid() -> Result<Option<i32>, OsError> {

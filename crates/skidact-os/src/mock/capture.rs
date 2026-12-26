@@ -52,33 +52,25 @@ impl MockCapture {
     }
 
     pub fn set_permitted(&self, permitted: bool) {
-        if let Ok(mut g) = self.state.lock() {
-            g.permitted = permitted;
-        }
+        self.set_state(|g| g.permitted = permitted);
     }
 
     pub fn set_displays(&self, displays: Vec<DisplayInfo>) {
-        if let Ok(mut g) = self.state.lock() {
-            g.displays = displays;
-        }
+        self.set_state(|g| g.displays = displays);
     }
 
     pub fn add_window(&self, pid: i32, os_window_id: u64, width: u32, height: u32) {
-        if let Ok(mut g) = self.state.lock() {
+        self.set_state(|g| {
             g.windows.insert((pid, os_window_id), (width, height));
-        }
+        });
     }
 
     pub fn set_fault(&self, fault: Option<OsError>) {
-        if let Ok(mut g) = self.state.lock() {
-            g.fault = fault.map(|e| (e.kind(), e.to_string()));
-        }
+        self.set_state(|g| g.fault = fault.map(|e| (e.kind(), e.to_string())));
     }
 
     pub fn set_fill_byte(&self, fill_byte: u8) {
-        if let Ok(mut g) = self.state.lock() {
-            g.fill_byte = fill_byte;
-        }
+        self.set_state(|g| g.fill_byte = fill_byte);
     }
 }
 

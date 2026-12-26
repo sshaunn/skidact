@@ -36,92 +36,35 @@ impl Default for AxRole {
     }
 }
 
-const ROLE_TABLE: &[(AxRole, &str, &[&str])] = &[
-    (
-        AxRole::Window,
-        "window",
-        &["AXWindow", "Window", "frame", "dialog"],
-    ),
-    (
-        AxRole::Button,
-        "button",
-        &["AXButton", "Button", "push-button"],
-    ),
-    (
-        AxRole::TextField,
-        "text_field",
-        &[
-            "AXTextField",
-            "AXTextArea",
-            "Edit",
-            "Document",
-            "text",
-            "entry",
-        ],
-    ),
-    (
-        AxRole::CheckBox,
-        "check_box",
-        &["AXCheckBox", "CheckBox", "check-box"],
-    ),
-    (
-        AxRole::RadioButton,
-        "radio_button",
-        &["AXRadioButton", "RadioButton", "radio-button"],
-    ),
-    (
-        AxRole::ComboBox,
-        "combo_box",
-        &["AXPopUpButton", "AXComboBox", "ComboBox", "combo-box"],
-    ),
-    (AxRole::Menu, "menu", &["AXMenu", "Menu", "menu"]),
-    (
-        AxRole::MenuItem,
-        "menu_item",
-        &["AXMenuItem", "MenuItem", "menu-item"],
-    ),
-    (
-        AxRole::List,
-        "list",
-        &["AXList", "AXOutline", "List", "Tree", "list", "tree"],
-    ),
-    (
-        AxRole::ListItem,
-        "list_item",
-        &["AXRow", "ListItem", "TreeItem", "list-item", "tree-item"],
-    ),
-    (AxRole::Table, "table", &["AXTable", "Table", "table"]),
-    (AxRole::Cell, "cell", &["AXCell", "DataItem", "table-cell"]),
-    (
-        AxRole::TabGroup,
-        "tab_group",
-        &["AXTabGroup", "Tab", "page-tab-list"],
-    ),
-    (AxRole::Tab, "tab", &["AXTab", "TabItem", "page-tab"]),
-    (AxRole::Link, "link", &["AXLink", "Hyperlink", "link"]),
-    (
-        AxRole::StaticText,
-        "static_text",
-        &["AXStaticText", "Text", "label"],
-    ),
-    (AxRole::Image, "image", &["AXImage", "Image", "image"]),
-    (
-        AxRole::Group,
-        "group",
-        &["AXGroup", "Group", "Pane", "panel"],
-    ),
-    (
-        AxRole::ScrollArea,
-        "scroll_area",
-        &["AXScrollArea", "ScrollBar", "scroll-pane"],
-    ),
-    (
-        AxRole::Toolbar,
-        "toolbar",
-        &["AXToolbar", "ToolBar", "tool-bar"],
-    ),
-    (AxRole::Slider, "slider", &["AXSlider", "Slider", "slider"]),
-];
+macro_rules! role_table {
+    ($($variant:ident : $name:expr => [$($raw:expr),* $(,)?]),* $(,)?) => {
+        &[$((AxRole::$variant, $name, &[$($raw),*])),*]
+    };
+}
+
+const ROLE_TABLE: &[(AxRole, &str, &[&str])] = role_table! {
+    Window: "window" => ["AXWindow", "Window", "frame", "dialog"],
+    Button: "button" => ["AXButton", "Button", "push-button"],
+    TextField: "text_field" => ["AXTextField", "AXTextArea", "Edit", "Document", "text", "entry"],
+    CheckBox: "check_box" => ["AXCheckBox", "CheckBox", "check-box"],
+    RadioButton: "radio_button" => ["AXRadioButton", "RadioButton", "radio-button"],
+    ComboBox: "combo_box" => ["AXPopUpButton", "AXComboBox", "ComboBox", "combo-box"],
+    Menu: "menu" => ["AXMenu", "Menu", "menu"],
+    MenuItem: "menu_item" => ["AXMenuItem", "MenuItem", "menu-item"],
+    List: "list" => ["AXList", "AXOutline", "List", "Tree", "list", "tree"],
+    ListItem: "list_item" => ["AXRow", "ListItem", "TreeItem", "list-item", "tree-item"],
+    Table: "table" => ["AXTable", "Table", "table"],
+    Cell: "cell" => ["AXCell", "DataItem", "table-cell"],
+    TabGroup: "tab_group" => ["AXTabGroup", "Tab", "page-tab-list"],
+    Tab: "tab" => ["AXTab", "TabItem", "page-tab"],
+    Link: "link" => ["AXLink", "Hyperlink", "link"],
+    StaticText: "static_text" => ["AXStaticText", "Text", "label"],
+    Image: "image" => ["AXImage", "Image", "image"],
+    Group: "group" => ["AXGroup", "Group", "Pane", "panel"],
+    ScrollArea: "scroll_area" => ["AXScrollArea", "ScrollBar", "scroll-pane"],
+    Toolbar: "toolbar" => ["AXToolbar", "ToolBar", "tool-bar"],
+    Slider: "slider" => ["AXSlider", "Slider", "slider"],
+};
 
 impl AxRole {
     /// Normalizes a macOS AX, Windows UIA, or Linux AT-SPI role name into a canonical [`AxRole`].
@@ -191,55 +134,5 @@ impl From<String> for ElementHandle {
 impl From<&str> for ElementHandle {
     fn from(value: &str) -> Self {
         Self(value.to_string())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ax_role_normalizes_cross_platform_names() {
-        assert_eq!(AxRole::from_platform_role("AXButton"), AxRole::Button);
-        assert_eq!(AxRole::from_platform_role("push-button"), AxRole::Button);
-        assert_eq!(AxRole::from_platform_role("push button"), AxRole::Button);
-        assert_eq!(AxRole::from_platform_role("check-box"), AxRole::CheckBox);
-        assert_eq!(AxRole::from_platform_role("check box"), AxRole::CheckBox);
-        assert_eq!(
-            AxRole::from_platform_role("radio-button"),
-            AxRole::RadioButton
-        );
-        assert_eq!(
-            AxRole::from_platform_role("radio button"),
-            AxRole::RadioButton
-        );
-        assert_eq!(AxRole::from_platform_role("combo box"), AxRole::ComboBox);
-        assert_eq!(AxRole::from_platform_role("menu item"), AxRole::MenuItem);
-        assert_eq!(AxRole::from_platform_role("list item"), AxRole::ListItem);
-        assert_eq!(AxRole::from_platform_role("tree item"), AxRole::ListItem);
-        assert_eq!(AxRole::from_platform_role("table cell"), AxRole::Cell);
-        assert_eq!(
-            AxRole::from_platform_role("page tab list"),
-            AxRole::TabGroup
-        );
-        assert_eq!(AxRole::from_platform_role("page tab"), AxRole::Tab);
-        assert_eq!(
-            AxRole::from_platform_role("scroll pane"),
-            AxRole::ScrollArea
-        );
-        assert_eq!(AxRole::from_platform_role("tool bar"), AxRole::Toolbar);
-        assert_eq!(AxRole::from_platform_role("Edit"), AxRole::TextField);
-        assert_eq!(AxRole::Button.as_canonical_str(), "button");
-        assert_eq!(
-            AxRole::from_platform_role("AXCustom").as_canonical_str(),
-            "AXCustom"
-        );
-        assert_eq!(
-            AxRole::from_platform_role("custom role").as_canonical_str(),
-            "custom role"
-        );
-        let h = ElementHandle::from("e1:n2");
-        assert_eq!(h.as_str(), "e1:n2");
-        assert_eq!(h.to_string(), "e1:n2");
     }
 }

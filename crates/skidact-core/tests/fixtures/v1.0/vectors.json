@@ -1,0 +1,66 @@
+{
+  "version": "1.0",
+  "limits": {
+    "max_json_bytes": 1048576,
+    "max_json_depth": 32,
+    "max_safe_int": 9007199254740991
+  },
+  "canonical_json": {
+    "valid": [
+      { "input": "1.0", "expected": "1" },
+      { "input": "-0.0", "expected": "0" },
+      { "input": "0.0", "expected": "0" },
+      { "input": "1e2", "expected": "100" },
+      { "input": "1e15", "expected": "1000000000000000" },
+      { "input": "0.1", "expected": "0.1" },
+      { "input": "-0.5", "expected": "-0.5" },
+      { "input": "1.5", "expected": "1.5" },
+      { "input": "0.000001", "expected": "0.000001" },
+      { "input": "1e-7", "expected": "1e-7" },
+      { "input": "1e-20", "expected": "1e-20" },
+      {
+        "input": "{\"z\":\"\\/\\\"\\b\\f\\n\\r\\t\\u0001\\\\\",\"a\":1}",
+        "expected": "{\"a\":1,\"z\":\"/\\\"\\b\\f\\n\\r\\t\\u0001\\\\\"}"
+      },
+      {
+        "input": "{\"\\uE000\":1,\"\\uD83D\\uDE00\":2}",
+        "expected": "{\"😀\":2,\"\":1}"
+      }
+    ],
+    "invalid": [
+      { "input": "{\"k\":1,\"k\":2}", "error": "DuplicateKey" },
+      { "input": "9007199254740992", "error": "UnsafeNumber" },
+      { "input": "-9007199254740992", "error": "UnsafeNumber" },
+      { "input": "01", "error": "InvalidJson" },
+      { "input": "{\"k\":1} x", "error": "InvalidJson" }
+    ]
+  },
+  "blake3_schema_hash": {
+    "domain_prefix": "skidact.schema.v1\u0000",
+    "input": "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"number\"}}}",
+    "expected_hex": "a0883d4466b405904728caf1922c238c7ed12c03f79339b017fbe3382d462e6e"
+  },
+  "fixtures": {
+    "node_v0_key": {
+      "file": "node_v0.key",
+      "len": 32
+    },
+    "node_v1_key": {
+      "file": "node_v1.key",
+      "len": 42,
+      "magic": "SKKY",
+      "version": 1,
+      "alg": 1
+    },
+    "revocation_v1_wal": {
+      "file": "revocation_v1.wal",
+      "len": 128,
+      "magic": "SKWL",
+      "version": 1,
+      "record_count": 3
+    }
+  },
+  "formats": {
+    "skaddr2_sample": "skaddr2_eyJ2IjoyLCJub2RlX2lkIjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsInJlbGF5cyI6WyJodHRwczovL3JlbGF5LmV4YW1wbGUuY29tIl0sImFkZHJzIjpbIjIwMy4wLjExMy4xMDo0NDMzIl19"
+  }
+}

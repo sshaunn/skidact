@@ -72,23 +72,19 @@ fn build_filter(
     content: &sc::ShareableContent,
     target: CaptureTarget,
 ) -> Result<(arc::R<sc::ContentFilter>, i32, i32), OsError> {
-    match target {
+    let (filter, frame) = match target {
         CaptureTarget::Display(did) => {
-            let displays = content.displays();
             let raw_did = u32::try_from(did.as_raw())
                 .map_err(|_| OsError::invalid_input(format!("display {did} not found")))?;
+            let displays = content.displays();
             let display = displays
                 .iter()
                 .find(|d| d.display_id().0 == raw_did)
                 .ok_or_else(|| OsError::invalid_input(format!("display {did} not found")))?;
-            let frame = display.frame();
-            let filter =
-                sc::ContentFilter::with_display_excluding_windows(display, &ns::Array::new());
-            Ok((
-                filter,
-                frame.origin.x.round() as i32,
-                frame.origin.y.round() as i32,
-            ))
+            (
+                sc::ContentFilter::with_display_excluding_windows(display, &ns::Array::new()),
+                display.frame(),
+            )
         }
         CaptureTarget::Window(wid) => {
             let windows = content.windows();
@@ -100,15 +96,17 @@ fn build_filter(
                             .is_some_and(|app| app.process_id() == wid.pid())
                 })
                 .ok_or_else(OsError::window_not_found)?;
-            let frame = win.frame();
-            let filter = sc::ContentFilter::with_desktop_independent_window(win);
-            Ok((
-                filter,
-                frame.origin.x.round() as i32,
-                frame.origin.y.round() as i32,
-            ))
+            (
+                sc::ContentFilter::with_desktop_independent_window(win),
+                win.frame(),
+            )
         }
-    }
+    };
+    Ok((
+        filter,
+        frame.origin.x.round() as i32,
+        frame.origin.y.round() as i32,
+    ))
 }
 
 fn compute_capture_plan(

@@ -46,9 +46,7 @@ impl MockClipboard {
     }
 
     pub fn set_has_promise(&self, has_promise: bool) {
-        if let Ok(mut g) = self.state.lock() {
-            g.has_promise = has_promise;
-        }
+        self.set_state(|g| g.has_promise = has_promise);
     }
 
     #[must_use]
