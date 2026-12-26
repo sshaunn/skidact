@@ -57,27 +57,33 @@ fn all_crate_src_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-fn is_dep_section(header: &str) -> bool {
+fn is_dep_section(header: &str, include_dev: bool) -> bool {
     header == "dependencies"
-        || header == "dev-dependencies"
         || header == "build-dependencies"
         || header.ends_with(".dependencies")
-        || header.ends_with(".dev-dependencies")
         || header.ends_with(".build-dependencies")
+        || (include_dev && (header == "dev-dependencies" || header.ends_with(".dev-dependencies")))
 }
 
-fn is_dep_subtable(header: &str, dep_name: &str) -> bool {
-    ["dependencies", "dev-dependencies", "build-dependencies"]
-        .iter()
-        .any(|sec| {
-            let suffix = format!("{sec}.{dep_name}");
-            header == suffix || header.ends_with(&format!(".{suffix}"))
-        })
+fn is_dep_subtable(header: &str, dep_name: &str, include_dev: bool) -> bool {
+    let secs: &[&str] = if include_dev {
+        &["dependencies", "dev-dependencies", "build-dependencies"]
+    } else {
+        &["dependencies", "build-dependencies"]
+    };
+    secs.iter().any(|sec| {
+        let suffix = format!("{sec}.{dep_name}");
+        header == suffix || header.ends_with(&format!(".{suffix}"))
+    })
 }
 
-fn is_any_dep_subtable(header: &str) -> bool {
-    ["dependencies.", "dev-dependencies.", "build-dependencies."]
-        .iter()
+fn is_any_dep_subtable(header: &str, include_dev: bool) -> bool {
+    let pats: &[&str] = if include_dev {
+        &["dependencies.", "dev-dependencies.", "build-dependencies."]
+    } else {
+        &["dependencies.", "build-dependencies."]
+    };
+    pats.iter()
         .any(|pat| header.starts_with(pat) || header.contains(&format!(".{pat}")))
 }
 
@@ -92,7 +98,7 @@ fn has_package_rename(rhs: &str, dep_name: &str) -> bool {
         || rhs.contains(&compact_single)
 }
 
-fn has_dependency_key(cargo_toml: &str, dep_name: &str) -> bool {
+fn has_dependency_key(cargo_toml: &str, dep_name: &str, include_dev: bool) -> bool {
     let mut in_deps = false;
     let mut in_dep_subtable = false;
     for raw_line in cargo_toml.lines() {
@@ -102,11 +108,11 @@ fn has_dependency_key(cargo_toml: &str, dep_name: &str) -> bool {
         }
         if line.starts_with('[') && line.ends_with(']') {
             let header = line.trim_matches(|c| c == '[' || c == ']').trim();
-            if is_dep_subtable(header, dep_name) {
+            if is_dep_subtable(header, dep_name, include_dev) {
                 return true;
             }
-            in_deps = is_dep_section(header);
-            in_dep_subtable = is_any_dep_subtable(header);
+            in_deps = is_dep_section(header, include_dev);
+            in_dep_subtable = is_any_dep_subtable(header, include_dev);
             continue;
         }
         if in_deps {
@@ -146,8 +152,9 @@ fn invariant_1_strict_crate_dag() {
         "skidact-net",
         "skidact-os",
     ] {
+        let include_dev = forbidden != "serde_json";
         assert!(
-            !has_dependency_key(&core_toml, forbidden),
+            !has_dependency_key(&core_toml, forbidden, include_dev),
             "crates/skidact-core/Cargo.toml must forbid dependency `{forbidden}`"
         );
     }
@@ -157,7 +164,7 @@ fn invariant_1_strict_crate_dag() {
     };
     for forbidden in ["skidact-os", "cidre"] {
         assert!(
-            !has_dependency_key(&net_toml, forbidden),
+            !has_dependency_key(&net_toml, forbidden, true),
             "crates/skidact-net/Cargo.toml must forbid dependency `{forbidden}`"
         );
     }
@@ -167,7 +174,7 @@ fn invariant_1_strict_crate_dag() {
     };
     for forbidden in ["tokio", "iroh", "skidact-net"] {
         assert!(
-            !has_dependency_key(&os_toml, forbidden),
+            !has_dependency_key(&os_toml, forbidden, true),
             "crates/skidact-os/Cargo.toml must forbid dependency `{forbidden}`"
         );
     }

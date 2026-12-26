@@ -51,13 +51,14 @@ fn fuzz_unverified_ticket_decode_and_verify() {
     let valid_bytes = valid_raw.as_ref().map(|s| s.expose_bytes()).unwrap_or(&[]);
 
     let mut buf = Vec::with_capacity(512);
-    for i in 0..12_000usize {
+    for i in 0..20_000usize {
         buf.clear();
-        if i % 4 == 0 && !valid_bytes.is_empty() {
+        if i % 2 == 0 && !valid_bytes.is_empty() {
+            // 10,000 valid-magic SKTK-mutated iterations.
             buf.extend_from_slice(valid_bytes);
             let flips = 1 + rng.next_usize(4);
             for _ in 0..flips {
-                let idx = rng.next_usize(buf.len());
+                let idx = 4 + rng.next_usize(buf.len().saturating_sub(4));
                 if let Some(slot) = buf.get_mut(idx) {
                     *slot ^= (rng.next_u64() as u8) | 1;
                 }
@@ -157,9 +158,22 @@ fn fuzz_strict_json_and_canonicalize() {
 }
 
 #[cfg(unix)]
+fn test_crc32c(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
+        }
+    }
+    !crc
+}
+
+#[cfg(unix)]
 #[test]
 fn fuzz_node_key_v1_and_wal_v1_disk_formats() {
-    use skidact_core::auth::load_or_create_keypair;
+    use skidact_core::auth::{TicketId, load_or_create_keypair};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -175,36 +189,100 @@ fn fuzz_node_key_v1_and_wal_v1_disk_formats() {
     fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
     let key_path = key_dir.join("node.key");
 
-    let wal_path = tmp.join("fuzz.wal");
-    let mut buf = Vec::with_capacity(256);
+    // Generate valid node.key v1 template (42 bytes).
+    let _ = load_or_create_keypair(&key_dir).unwrap();
+    let valid_key_v1 = fs::read(&key_path).unwrap();
 
-    for i in 0..500usize {
-        let len = match i % 4 {
-            0 => 42,
-            1 => 32,
-            2 => 20,
-            _ => rng.next_usize(160),
-        };
-        buf.resize(len, 0);
-        rng.fill_bytes(&mut buf);
-        if i % 4 == 0 && len >= 6 {
-            buf[0..4].copy_from_slice(b"SKKY");
+    // Generate valid WAL v1 template (20B header + 2 * 36B records = 92 bytes).
+    let wal_path = tmp.join("fuzz.wal");
+    let now = 1_700_000_000u64;
+    {
+        let rev = RevocationSet::with_wal_at_capacity(&wal_path, now, 16).unwrap();
+        rev.revoke(TicketId::from_bytes([0x11; 16]), now + 600, now)
+            .unwrap();
+        rev.revoke(TicketId::from_bytes([0x22; 16]), now + 600, now)
+            .unwrap();
+    }
+    let valid_wal_v1 = fs::read(&wal_path).unwrap();
+
+    let mut key_buf = Vec::with_capacity(128);
+    let mut wal_buf = Vec::with_capacity(256);
+
+    // >= 5,000 valid-magic / CRC-mutated iterations for node.key v0/v1 and WAL v1.
+    for i in 0..5_500usize {
+        // 1. node.key v0 (32B) and v1 (42B + valid/mutated CRC) fuzzing.
+        key_buf.clear();
+        match i % 5 {
+            0 | 1 => {
+                // Valid-magic SKKY v1 with random byte mutations + occasional valid CRC recompute.
+                key_buf.extend_from_slice(&valid_key_v1);
+                let idx = 4 + rng.next_usize(key_buf.len() - 4);
+                key_buf[idx] ^= (rng.next_u64() as u8) | 1;
+                if i % 2 == 0 && key_buf.len() == 42 {
+                    let csum = test_crc32c(&key_buf[..38]);
+                    key_buf[38..42].copy_from_slice(&csum.to_le_bytes());
+                }
+            }
+            2 if i % 50 == 2 => {
+                // Occasional 32-byte legacy v0 raw-seed key (exercises v0 -> v1 upgrade path).
+                key_buf.resize(32, 0);
+                rng.fill_bytes(&mut key_buf);
+            }
+            3 => {
+                // Valid-magic SKKY with arbitrary length.
+                let len = 4 + rng.next_usize(80);
+                key_buf.resize(len, 0);
+                rng.fill_bytes(&mut key_buf);
+                key_buf[0..4].copy_from_slice(b"SKKY");
+            }
+            _ => {
+                let len = rng.next_usize(96);
+                key_buf.resize(len, 0);
+                rng.fill_bytes(&mut key_buf);
+            }
         }
-        fs::write(&key_path, &buf).unwrap();
+        fs::write(&key_path, &key_buf).unwrap();
         fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
         let _ = load_or_create_keypair(&key_dir);
 
-        if i % 4 == 2 && len >= 20 {
-            buf[0..4].copy_from_slice(b"SKWL");
+        // 2. WAL v1 (SKWL) valid-magic / CRC-mutated fuzzing.
+        wal_buf.clear();
+        match i % 4 {
+            0 | 1 => {
+                // Valid-magic SKWL v1 with mutated header/records and occasional valid CRC recompute.
+                wal_buf.extend_from_slice(&valid_wal_v1);
+                let idx = 4 + rng.next_usize(wal_buf.len() - 4);
+                wal_buf[idx] ^= (rng.next_u64() as u8) | 1;
+                if i % 2 == 0 {
+                    let hsum = test_crc32c(&wal_buf[..16]);
+                    wal_buf[16..20].copy_from_slice(&hsum.to_le_bytes());
+                    if wal_buf.len() >= 56 {
+                        let rsum = test_crc32c(&wal_buf[20..52]);
+                        wal_buf[52..56].copy_from_slice(&rsum.to_le_bytes());
+                    }
+                }
+            }
+            2 => {
+                // Valid-magic SKWL with random length (avoid 0B to skip unnecessary fsync).
+                let len = 4 + rng.next_usize(160);
+                wal_buf.resize(len, 0);
+                rng.fill_bytes(&mut wal_buf);
+                wal_buf[0..4].copy_from_slice(b"SKWL");
+            }
+            _ => {
+                let len = 1 + rng.next_usize(160);
+                wal_buf.resize(len, 0);
+                rng.fill_bytes(&mut wal_buf);
+            }
         }
-        fs::write(&wal_path, &buf).unwrap();
+        fs::write(&wal_path, &wal_buf).unwrap();
         fs::set_permissions(&wal_path, fs::Permissions::from_mode(0o600)).unwrap();
-        let _ = RevocationSet::with_wal_at_capacity(&wal_path, 1_700_000_000, 4);
+        let _ = RevocationSet::with_wal_at_capacity(&wal_path, now, 16);
     }
 
     let _ = fs::remove_dir_all(&tmp);
     assert!(
-        t0.elapsed().as_secs() < 5,
+        t0.elapsed().as_secs() < 30,
         "disk format fuzz exceeded budget"
     );
 }
