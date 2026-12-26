@@ -3,13 +3,13 @@
 //! Pure zero-trust identity, capability tickets, replay cache, approval gate, and clocks.
 
 pub mod auth;
-pub mod bytes;
+mod bytes;
 #[cfg(feature = "canonical")]
 pub mod canonical;
 pub mod clock;
 mod error_fmt;
 pub mod gate;
-pub mod secret;
+mod secret;
 
 pub use bytes::SharedBytes;
 pub use secret::{SecretBytes, SecretString};

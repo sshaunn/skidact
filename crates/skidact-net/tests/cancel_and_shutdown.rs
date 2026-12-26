@@ -88,7 +88,7 @@ async fn drop_midflight_call_aborts_stream_without_poisoning_session() {
     // Exercise try_send_uni + link receivers + LinkStateWatcher + idempotent &self shutdown.
     let watcher = link.watch_state();
     assert!(watcher.current().is_connected());
-    let mut uni_rx = link.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+    let mut uni_rx = link.open_uni_receiver(UniBackpressure::drop_oldest(8));
     let mut dgram_rx = link.open_datagram_receiver(8, None);
     let _ = link.try_send_uni("uni.bg", SharedBytes::from_static(b"bg"));
 
@@ -114,7 +114,7 @@ async fn drop_midflight_call_aborts_stream_without_poisoning_session() {
             .await
             .is_err()
     );
-    let mut late_uni = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 4 });
+    let mut late_uni = hsess.open_uni_receiver(UniBackpressure::drop_oldest(4));
     assert!(late_uni.recv().await.is_none());
     let mut late_dgram = hsess.open_datagram_receiver(4, None);
     assert!(late_dgram.recv().await.is_none());

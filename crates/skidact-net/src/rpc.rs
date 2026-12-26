@@ -15,67 +15,22 @@ use crate::codec::{
 };
 use crate::config::MAX_RPC_BYTES;
 use crate::datagram::DatagramDemux;
-use crate::error_codes::EXPIRED;
+use crate::error_codes::handshake_close_code;
 use crate::handshake::{client_handshake, host_handshake};
 use crate::node_access::PeerSlotGuard;
+use crate::rpc_state::SessionGuards;
+pub(crate) use crate::rpc_state::{SessionState, TicketCheck};
 use crate::uni_demux::{DemuxQueue, TopicDemux, UniDemux};
-use crate::{DisconnectReason, NetConfig, NetError, RpcCallError, RpcCallErrorKind};
-use skidact_core::SharedBytes;
+use crate::{NetConfig, NetError, RpcCallError, RpcCallErrorKind};
 use skidact_core::auth::{
-    AuthErrorKind, NodeId, RevocationSet, TicketId, VerifiedTicket, validate_topic_name,
+    AuthErrorKind, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket, VerifyOptions,
+    validate_topic_name,
 };
+use skidact_core::{SecretBytes, SharedBytes};
 
 pub(crate) const RPC_PRIORITY: i32 = 10;
 pub(crate) const UNI_PRIORITY: i32 = -10;
 pub(crate) const UNI_SEND_BYTES_BUDGET: usize = 6 * 1024 * 1024;
-
-pub(crate) struct SessionState {
-    pub(crate) peer_id: NodeId,
-    pub(crate) peer_vt: Option<VerifiedTicket>,
-    pub(crate) revocations: Arc<RevocationSet>,
-    pub(crate) conn: Connection,
-    pub(crate) cfg: NetConfig,
-    pub(crate) closed_tx: watch::Sender<Option<DisconnectReason>>,
-    pub(crate) closed_rx: watch::Receiver<Option<DisconnectReason>>,
-    pub(crate) rt_handle: tokio::runtime::Handle,
-    pub(crate) uni_send_sem: Arc<Semaphore>,
-    pub(crate) uni_send_bytes_sem: Arc<Semaphore>,
-    pub(crate) uni_send_bytes_budget: usize,
-    pub(crate) uni_seq: AtomicU64,
-    pub(crate) uni_demux: Arc<UniDemux>,
-    pub(crate) dgram_demux: Arc<DatagramDemux>,
-    pub(crate) uni_send_tasks: Mutex<JoinSet<()>>,
-}
-
-pub(crate) enum TicketCheck {
-    Ok,
-    Missing,
-    ClockAnomaly,
-    Expired,
-    Revoked,
-    UnauthorizedTopic,
-}
-
-impl SessionState {
-    pub(crate) fn check_inbound_ticket(&self, topic: &str) -> TicketCheck {
-        let Some(ref vt) = self.peer_vt else {
-            return TicketCheck::Missing;
-        };
-        let Ok(now_s) = now_unix_s() else {
-            return TicketCheck::ClockAnomaly;
-        };
-        if now_s.max(self.revocations.high_water_unix_s()) >= vt.expires_at_unix_s() {
-            return TicketCheck::Expired;
-        }
-        if self.revocations.is_revoked(&vt.ticket_id()) {
-            return TicketCheck::Revoked;
-        }
-        if !vt.can_pub(topic) {
-            return TicketCheck::UnauthorizedTopic;
-        }
-        TicketCheck::Ok
-    }
-}
 
 struct RpcStreamGuard {
     send: SendStream,
@@ -111,49 +66,40 @@ impl fmt::Debug for PeerSession {
 }
 
 impl PeerSession {
-    pub fn peer_id(&self) -> NodeId {
-        self.state.peer_id
-    }
-
-    pub fn ticket_id(&self) -> Option<TicketId> {
-        self.state.peer_vt.as_ref().map(VerifiedTicket::ticket_id)
-    }
-
-    pub fn expires_at_unix_s(&self) -> Option<u64> {
-        self.state
-            .peer_vt
-            .as_ref()
-            .map(VerifiedTicket::expires_at_unix_s)
-    }
-
-    pub fn can_pub(&self, topic: &str) -> bool {
-        self.state
-            .peer_vt
-            .as_ref()
-            .is_none_or(|vt| vt.can_pub(topic))
-    }
-
     pub(crate) async fn start_client(
         revocations: Arc<RevocationSet>,
         cfg: NetConfig,
+        local_node_id: NodeId,
         peer_id: NodeId,
         conn: Connection,
-        local_ticket: Vec<u8>,
-        permit: OwnedSemaphorePermit,
-        slot: PeerSlotGuard,
+        local_ticket: SecretBytes,
+        guards: SessionGuards,
     ) -> Result<Self, NetError> {
         if let Err(e) = client_handshake(&conn, &local_ticket, cfg.io_timeout()).await {
-            conn.close(EXPIRED.into(), b"unauthorized");
+            let (code, reason) = handshake_close_code(&e);
+            conn.close(code.into(), reason);
             return Err(e);
         }
+        let local_vt = UnverifiedTicket::decode(local_ticket.expose_bytes())
+            .ok()
+            .and_then(|uv| {
+                let now_s = now_unix_s().ok()?;
+                uv.verify(
+                    &uv.issuer_id(),
+                    &local_node_id,
+                    now_s,
+                    &revocations,
+                    VerifyOptions::new(),
+                )
+                .ok()
+            });
         Ok(Self::spawn_lifecycle(
             revocations,
             cfg,
             peer_id,
-            None,
+            (None, local_vt),
             conn,
-            permit,
-            slot,
+            guards,
         ))
     }
 
@@ -170,7 +116,8 @@ impl PeerSession {
         {
             Ok(v) => v,
             Err(e) => {
-                conn.close(EXPIRED.into(), b"unauthorized");
+                let (code, reason) = handshake_close_code(&e);
+                conn.close(code.into(), reason);
                 return Err(e);
             }
         };
@@ -194,26 +141,37 @@ impl PeerSession {
         permit: OwnedSemaphorePermit,
         slot: PeerSlotGuard,
     ) -> Self {
-        Self::spawn_lifecycle(revocations, cfg, peer_id, Some(vt), conn, permit, slot)
+        Self::spawn_lifecycle(
+            revocations,
+            cfg,
+            peer_id,
+            (Some(vt), None),
+            conn,
+            SessionGuards { permit, slot },
+        )
     }
 
     fn spawn_lifecycle(
         revocations: Arc<RevocationSet>,
         cfg: NetConfig,
         peer_id: NodeId,
-        peer_vt: Option<VerifiedTicket>,
+        tickets: (Option<VerifiedTicket>, Option<VerifiedTicket>),
         conn: Connection,
-        permit: OwnedSemaphorePermit,
-        slot: PeerSlotGuard,
+        guards: SessionGuards,
     ) -> Self {
+        let (peer_vt, local_vt) = tickets;
         let (closed_tx, closed_rx) = watch::channel(None);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let exp = peer_vt.as_ref().map(VerifiedTicket::expires_at_unix_s);
+        let exp = peer_vt
+            .as_ref()
+            .or(local_vt.as_ref())
+            .map(VerifiedTicket::expires_at_unix_s);
         let uni_permits = cfg.max_uni_streams() as usize;
         let bytes_budget = cfg.uni_send_bytes_budget().unwrap_or(UNI_SEND_BYTES_BUDGET);
         let state = Arc::new(SessionState {
             peer_id,
             peer_vt,
+            local_vt,
             revocations: Arc::clone(&revocations),
             conn: conn.clone(),
             cfg,
@@ -224,6 +182,7 @@ impl PeerSession {
             uni_send_bytes_sem: Arc::new(Semaphore::new(bytes_budget)),
             uni_send_bytes_budget: bytes_budget,
             uni_seq: AtomicU64::new(1),
+            uni_send_failures: AtomicU64::new(0),
             uni_demux: Arc::new(UniDemux::default()),
             dgram_demux: Arc::new(DatagramDemux::default()),
             uni_send_tasks: Mutex::new(JoinSet::new()),
@@ -234,8 +193,8 @@ impl PeerSession {
             revocations,
             shutdown_rx,
             closed_tx,
-            permit,
-            slot,
+            guards.permit,
+            guards.slot,
         ));
         Self {
             state,
@@ -292,7 +251,13 @@ impl PeerSession {
         let (send, recv) =
             match timeout(self.state.cfg.stream_timeout(), self.state.conn.open_bi()).await {
                 Ok(Ok(pair)) => pair,
-                Ok(Err(e)) => return Err(not_sent(&e.to_string())),
+                Ok(Err(e)) => {
+                    return Err(RpcCallError::with_source(
+                        RpcCallErrorKind::NotSent,
+                        e.to_string(),
+                        e,
+                    ));
+                }
                 Err(_) => return Err(not_sent("open_bi timeout")),
             };
         let _ = send.set_priority(RPC_PRIORITY);

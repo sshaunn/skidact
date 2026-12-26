@@ -25,7 +25,7 @@ fn pending_store_error_variants_and_lifecycle() {
             .unwrap()
             .starts_with("appr_")
     );
-    assert_eq!(store.get("missing", 10).map(|_| ()), None);
+    assert_eq!(store.get("missing", 10).unwrap().map(|_| ()), None);
     assert_eq!(
         store.set_denied("missing", 10).unwrap_err().kind(),
         GateErrorKind::NotFound
@@ -54,7 +54,7 @@ fn pending_store_error_variants_and_lifecycle() {
             .kind(),
         GateErrorKind::StoreFull
     );
-    assert_eq!(store.list_pending(10).len(), 2);
+    assert_eq!(store.list_pending(10).unwrap().len(), 2);
 
     // StillPending / PeerMismatch
     assert_eq!(
@@ -102,7 +102,9 @@ fn pending_store_error_variants_and_lifecycle() {
         .set_approved("a2", tik.clone(), approver.id(), 20)
         .unwrap();
     let lease = store.try_begin_execute("a2", &peer, 20).unwrap();
-    store.revert_to_approved("a2", lease.ticket_bytes().to_vec(), lease.approver_id());
+    store
+        .revert_to_approved("a2", lease.ticket_bytes().to_vec(), lease.approver_id())
+        .unwrap();
     assert_eq!(
         store
             .try_begin_execute("a2", &peer, 100)
@@ -117,8 +119,8 @@ fn pending_store_error_variants_and_lifecycle() {
             .kind(),
         GateErrorKind::Expired
     );
-    store.remove_completed("a2");
-    assert!(store.get("a2", 100).is_none());
+    store.remove_completed("a2").unwrap();
+    assert!(store.get("a2", 100).unwrap().is_none());
 
     // ApprovalVerifier errors
     let rev = Arc::new(RevocationSet::new());
@@ -141,12 +143,12 @@ fn pending_store_error_variants_and_lifecycle() {
     )
     .unwrap();
     let wrong_err = verifier
-        .dry_run_verify(&wrong_tik, &peer, "a.deadbeef", 20)
+        .dry_run_verify(wrong_tik.expose_bytes(), &peer, "a.deadbeef", 20)
         .unwrap_err();
     assert_eq!(wrong_err.kind(), GateErrorKind::AuthDenied);
     assert_eq!(
         verifier
-            .dry_run_verify(&tik, &peer, "a.other", 20)
+            .dry_run_verify(tik.expose_bytes(), &peer, "a.other", 20)
             .unwrap_err()
             .kind(),
         GateErrorKind::AuthDenied
@@ -164,7 +166,7 @@ fn gate_expiry_double_redeem_and_dry_run_vs_burn() {
 
     store.insert(mk_pending("a1", peer, 100), 50).unwrap();
     assert!(matches!(
-        store.get("a1", 100).unwrap().status(),
+        store.get("a1", 100).unwrap().unwrap().status(),
         ApprovalStatus::Expired
     ));
     assert_eq!(
@@ -198,16 +200,16 @@ fn gate_expiry_double_redeem_and_dry_run_vs_burn() {
     let rev = Arc::new(RevocationSet::new());
     let verifier = ApprovalVerifier::new(vec![approver.id()], Arc::clone(&rev));
     let approved = verifier
-        .dry_run_verify(&tik, &peer, "a.deadbeef", 120)
+        .dry_run_verify(tik.expose_bytes(), &peer, "a.deadbeef", 120)
         .unwrap();
     assert!(!rev.is_revoked(&approved.ticket().ticket_id()));
     verifier
-        .verify_and_burn(&tik, &peer, "a.deadbeef", 120)
+        .verify_and_burn(tik.expose_bytes(), &peer, "a.deadbeef", 120)
         .unwrap();
     assert!(rev.is_revoked(&approved.ticket().ticket_id()));
     assert_eq!(
         verifier
-            .verify_and_burn(&tik, &peer, "a.deadbeef", 120)
+            .verify_and_burn(tik.expose_bytes(), &peer, "a.deadbeef", 120)
             .unwrap_err()
             .kind(),
         GateErrorKind::AuthDenied
@@ -234,13 +236,13 @@ fn topic_mismatch_does_not_burn_one_time_ticket() {
     // P1 #9: Mismatched topic must fail WITHOUT burning the ticket
     assert_eq!(
         verifier
-            .verify_and_burn(&tik, &peer, "a.wrong", 120)
+            .verify_and_burn(tik.expose_bytes(), &peer, "a.wrong", 120)
             .unwrap_err()
             .kind(),
         GateErrorKind::AuthDenied
     );
     let approved = verifier
-        .verify_and_burn(&tik, &peer, "a.expected", 120)
+        .verify_and_burn(tik.expose_bytes(), &peer, "a.expected", 120)
         .unwrap();
     assert!(rev.is_revoked(&approved.ticket().ticket_id()));
 }
@@ -294,7 +296,7 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
     store
         .set_approved("exec_id", tik, approver.id(), 110)
         .unwrap();
-    let _ = store.try_begin_execute("exec_id", &peer, 120).unwrap();
+    let _exec_lease = store.try_begin_execute("exec_id", &peer, 120).unwrap();
 
     store
         .insert(mk_pending("denied_id", peer, 220), 120)
@@ -305,10 +307,10 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
     // insert must evict denied_id, MUST NOT evict exec_id, and succeed for new_id!
     store.insert(mk_pending("new_id", peer, 250), 200).unwrap();
     assert_eq!(
-        store.get("exec_id", 200).unwrap().status(),
+        store.get("exec_id", 200).unwrap().unwrap().status(),
         &ApprovalStatus::Executing
     );
-    assert!(store.get("denied_id", 200).is_none());
+    assert!(store.get("denied_id", 200).unwrap().is_none());
 
     // Store is now full with exec_id (Executing) + new_id (Pending), so a 3rd insert fails with StoreFull
     assert_eq!(
@@ -320,7 +322,7 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
     );
 
     // M3: non-Pending insert is rejected, and stale Executing is evicted after expires_at + MAX_APPROVAL_TTL_S.
-    let bad = store.get("exec_id", 200).unwrap();
+    let bad = store.get("exec_id", 200).unwrap().unwrap();
     assert_eq!(
         store.insert(bad, 200).unwrap_err().kind(),
         GateErrorKind::NotPending
@@ -333,5 +335,102 @@ fn insert_rejects_duplicates_enforces_ttl_and_never_evicts_executing() {
             stale_cutoff,
         )
         .unwrap();
-    assert!(store.get("exec_id", stale_cutoff).is_none());
+    assert!(store.get("exec_id", stale_cutoff).unwrap().is_none());
+}
+
+#[test]
+fn execution_lease_drop_rolls_back_and_poison_propagates() {
+    let approver = NodeKeypair::generate().unwrap();
+    let peer = NodeKeypair::generate().unwrap().id();
+    assert_eq!(PendingApprovalStore::<()>::new(0).capacity(), 1);
+    assert_eq!(
+        PendingApprovalStore::<()>::new(usize::MAX).capacity(),
+        skidact_core::gate::MAX_PENDING_APPROVALS
+    );
+
+    let store = PendingApprovalStore::new(4);
+    store
+        .insert(mk_pending("lease_id", peer, 200), 100)
+        .unwrap();
+    let tik = UnverifiedTicket::issue(
+        &approver,
+        peer,
+        random_ticket_id().unwrap(),
+        90,
+        200,
+        FLAG_ONE_TIME,
+        vec!["a.deadbeef".into()],
+    )
+    .unwrap();
+    store
+        .set_approved("lease_id", tik.clone(), approver.id(), 110)
+        .unwrap();
+
+    {
+        let lease = store.try_begin_execute("lease_id", &peer, 120).unwrap();
+        assert_eq!(lease.ticket_bytes(), tik.expose_bytes());
+        assert_eq!(
+            store.get("lease_id", 120).unwrap().unwrap().status(),
+            &ApprovalStatus::Executing
+        );
+    }
+    // Dropping lease without remove_completed rolls Executing -> Approved.
+    assert!(matches!(
+        store.get("lease_id", 120).unwrap().unwrap().status(),
+        ApprovalStatus::Approved { .. }
+    ));
+
+    // Re-acquiring lease succeeds, and remove_completed + drop keeps it removed.
+    let lease2 = store.try_begin_execute("lease_id", &peer, 121).unwrap();
+    store.remove_completed("lease_id").unwrap();
+    drop(lease2);
+    assert!(store.get("lease_id", 121).unwrap().is_none());
+
+    // Lock poison propagation via panicking Clone on metadata M.
+    #[derive(Debug)]
+    struct PanicOnClone(bool);
+    impl Clone for PanicOnClone {
+        fn clone(&self) -> Self {
+            assert!(!self.0, "intentional poison");
+            Self(false)
+        }
+    }
+    let poisoned_store = Arc::new(PendingApprovalStore::new(4));
+    poisoned_store
+        .insert(
+            PendingApproval::new(
+                "p1".into(),
+                peer,
+                "tool".into(),
+                [0u8; 32],
+                200,
+                PanicOnClone(true),
+            ),
+            100,
+        )
+        .unwrap();
+    let ps_c = Arc::clone(&poisoned_store);
+    let _ = std::thread::spawn(move || {
+        let _ = ps_c.list_pending(100);
+    })
+    .join();
+    assert_eq!(
+        poisoned_store.list_pending(100).unwrap_err().kind(),
+        GateErrorKind::LockPoisoned
+    );
+    assert_eq!(
+        poisoned_store.get("p1", 100).unwrap_err().kind(),
+        GateErrorKind::LockPoisoned
+    );
+    assert_eq!(
+        poisoned_store
+            .revert_to_approved("p1", vec![], approver.id())
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::LockPoisoned
+    );
+    assert_eq!(
+        poisoned_store.remove_completed("p1").unwrap_err().kind(),
+        GateErrorKind::LockPoisoned
+    );
 }

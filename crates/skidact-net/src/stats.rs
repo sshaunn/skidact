@@ -92,3 +92,56 @@ impl TransportStats {
         self.current_mtu
     }
 }
+
+struct PathIdExtractor(u64);
+
+impl core::hash::Hasher for PathIdExtractor {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.0 = u64::from(i);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+fn path_id_u64(id: iroh::endpoint::PathId) -> u64 {
+    use core::hash::{Hash, Hasher};
+    let mut h = PathIdExtractor(0);
+    id.hash(&mut h);
+    h.finish()
+}
+
+impl crate::PeerSession {
+    fn with_selected_path<R>(&self, f: impl FnOnce(&iroh::endpoint::Path<'_>) -> R) -> Option<R> {
+        let paths = self.state.conn.paths();
+        let p = paths
+            .iter()
+            .find(|p| p.is_selected())
+            .or_else(|| paths.iter().next())?;
+        Some(f(&p))
+    }
+
+    #[must_use]
+    pub fn path_rtt(&self) -> Option<Duration> {
+        self.with_selected_path(|p| p.rtt())
+    }
+
+    #[must_use]
+    pub fn transport_stats(&self) -> Option<TransportStats> {
+        self.with_selected_path(|p| {
+            let ps = p.stats();
+            TransportStats::from_path_stats(p.is_relay(), path_id_u64(p.id()), &ps)
+        })
+    }
+}

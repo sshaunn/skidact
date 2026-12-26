@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::auth::{MAX_CLOCK_SKEW_S, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket};
+use crate::auth::{
+    MAX_CLOCK_SKEW_S, NodeId, RevocationSet, UnverifiedTicket, VerifiedTicket, VerifyOptions,
+};
 use crate::gate::{GateError, GateErrorKind};
 
 /// Opaque verified approval result returned by `ApprovalVerifier`.
@@ -67,9 +69,8 @@ impl ApprovalVerifier {
                 &approver_id,
                 subject,
                 now_unix_s,
-                true,
                 &self.revocations,
-                false,
+                VerifyOptions::new().require_one_time(true),
             )
             .map_err(|e| GateError::with_auth_source(GateErrorKind::AuthDenied, e))?;
         if !vt.can_pub(exact_topic) {

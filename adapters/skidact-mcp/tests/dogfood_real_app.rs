@@ -205,7 +205,7 @@ async fn dogfood_20_rounds_real_macos_app() {
             vec!["mcp".into(), "video.frame".into()],
         )
         .expect("mint_invite");
-    let inv = Invite::decode(&inv_str).expect("decode invite");
+    let inv = Invite::decode(inv_str.expose_str()).expect("decode invite");
 
     let host_c = Arc::clone(&host);
     let accept_task = tokio::spawn(async move { host_c.accept_peer().await });
@@ -214,7 +214,7 @@ async fn dogfood_20_rounds_real_macos_app() {
         .await
         .expect("accept join")
         .expect("accept_peer");
-    let mut uni_rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+    let mut uni_rx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(8));
 
     // Wire skidact-core PendingApprovalStore + ApprovalVerifier + ephemeral clipboard
     let store = PendingApprovalStore::new(32);
@@ -307,7 +307,8 @@ async fn dogfood_20_rounds_real_macos_app() {
             &act_schema,
             &format!(r#"{{"round":{round}}}"#),
             &appr_id,
-        );
+        )
+        .expect("action_digest");
         let topic = action_topic(&digest);
         let ticket = UnverifiedTicket::issue(
             &approver_kp,

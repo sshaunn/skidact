@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use iroh::endpoint::{ApplicationClose, Connection, ConnectionError, RecvStream, SendStream};
+use skidact_core::SecretBytes;
 use skidact_core::auth::{
     AuthErrorKind, FLAG_ONE_TIME, MAX_TICKET_BYTES, NodeId, RevocationSet, UnverifiedTicket,
-    VerifiedTicket,
+    VerifiedTicket, VerifyOptions,
 };
 use tokio::time::timeout;
 
-use crate::error_codes::{CAPACITY_EXCEEDED, EXPIRED, REVOKED};
+use crate::error_codes::{BAD_REQUEST, CAPACITY_EXCEEDED, EXPIRED, REVOKED, TIMEOUT_OR_CANCEL};
 use crate::rpc::RPC_PRIORITY;
 use crate::{NetError, NetErrorKind};
 
@@ -49,9 +50,10 @@ async fn skip_bounded_bytes(recv: &mut RecvStream, mut len: usize) -> Result<(),
 /// Client-side stream-#0 capability presentation (`SKTK`) via TLV v1 with 2-byte host ACK.
 pub(crate) async fn client_handshake(
     conn: &Connection,
-    ticket_bytes: &[u8],
+    ticket: &SecretBytes,
     io_timeout: Duration,
 ) -> Result<(), NetError> {
+    let ticket_bytes = ticket.expose_bytes();
     if ticket_bytes.is_empty() || ticket_bytes.len() > MAX_TICKET_BYTES {
         return Err(NetError::with_detail(
             NetErrorKind::Protocol,
@@ -112,6 +114,11 @@ pub(crate) async fn client_handshake(
                         NetErrorKind::Rejected,
                         format!("handshake rejected: {e}"),
                     )),
+                    Some(BAD_REQUEST) => Err(NetError::with_detail(
+                        NetErrorKind::Protocol,
+                        format!("handshake protocol error: {e}"),
+                    )),
+                    Some(TIMEOUT_OR_CANCEL) => Err(NetError::new(NetErrorKind::Timeout)),
                     _ => Err(NetError::with_detail(
                         NetErrorKind::Transport,
                         format!("handshake read failed: {e}"),
@@ -242,7 +249,7 @@ fn verify_handshake_ticket(
             NetError::auth_kind(AuthErrorKind::WrongIssuer),
         ));
     }
-    uv.verify(&issuer, peer_id, now_s, false, revocations, false)
+    uv.verify(&issuer, peer_id, now_s, revocations, VerifyOptions::new())
         .map_err(|e| {
             #[cfg(feature = "tracing")]
             tracing::warn!(%peer_id, kind = ?e.kind(), "host handshake rejected");

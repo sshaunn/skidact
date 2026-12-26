@@ -4,111 +4,19 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{ConnectOptions, Connection, Incoming, presets};
+use iroh::endpoint::ConnectOptions;
 use iroh::{Endpoint, EndpointAddr, RelayProtocolVersion, SecretKey, TransportAddr};
 use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id};
-use tokio::sync::{
-    Mutex as AsyncMutex, Notify, OnceCell, OwnedSemaphorePermit, Semaphore, mpsc, watch,
-};
-use tokio::task::{JoinHandle, JoinSet};
+use skidact_core::{SecretBytes, SecretString};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OnceCell, Semaphore, mpsc, watch};
+use tokio::task::JoinHandle;
 
-use crate::error_codes::{CAPACITY_EXCEEDED, REVOKED};
+use crate::node_accept::{MAX_PENDING_HANDSHAKES, run_acceptor};
 use crate::node_access::{AcceptorCtx, AccessPolicy, acquire_peer_guards, sanitize_addr};
+use crate::rpc_state::SessionGuards;
 use crate::{Invite, NetConfig, NetError, NetErrorKind, PeerAddr, PeerSession, TransportMode};
 
 const SKIDACT_ALPN: &[u8] = b"skidact/net/3";
-const MAX_PENDING_HANDSHAKES: usize = 32;
-
-async fn process_incoming(incoming: Incoming, ctx: AcceptorCtx, _hs_permit: OwnedSemaphorePermit) {
-    let try_err = |e: NetError| {
-        let _ = ctx.accept_tx.try_send(Err(e));
-    };
-    let conn: Connection = match tokio::time::timeout(ctx.cfg.io_timeout(), incoming).await {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => {
-            return try_err(NetError::with_detail(
-                NetErrorKind::Transport,
-                e.to_string(),
-            ));
-        }
-        Err(_) => return try_err(NetError::new(NetErrorKind::Timeout)),
-    };
-    let peer_id = NodeId::from_bytes(*conn.remote_id().as_bytes());
-    if !ctx.access.is_peer_allowed(&peer_id) {
-        conn.close(REVOKED.into(), b"unauthorized");
-        return try_err(NetError::new(NetErrorKind::UnauthorizedPeer));
-    }
-    let issuers = ctx.access.issuers();
-    match acquire_peer_guards(
-        &ctx.peer_sem,
-        &ctx.peer_counts,
-        Some(Arc::clone(&ctx.slot_freed)),
-        ctx.cfg.max_per_peer(),
-        peer_id,
-    ) {
-        Ok((mut slot, permit)) => {
-            if !slot.attach_or_reject(&ctx.access, &conn) {
-                return try_err(NetError::new(NetErrorKind::UnauthorizedPeer));
-            }
-            let res = PeerSession::start_host(
-                ctx.revocations,
-                ctx.cfg,
-                &issuers,
-                peer_id,
-                conn,
-                permit,
-                slot,
-            )
-            .await;
-            match res {
-                Ok(sess) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::debug!(%peer_id, "accepted peer session");
-                    let _ = ctx.accept_tx.send(Ok(sess)).await;
-                }
-                Err(e) => try_err(e),
-            }
-        }
-        Err(ref e)
-            if e.kind() == crate::NetErrorKind::CapacityExceeded
-                && ctx.cfg.replace_oldest_on_peer_limit()
-                && ctx.access.has_active_conn(&peer_id) =>
-        {
-            crate::node_access::accept_replacing_oldest(ctx, peer_id, conn, &issuers).await;
-        }
-        Err(e) => {
-            conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            try_err(e);
-        }
-    }
-}
-
-async fn run_acceptor(
-    endpoint: Endpoint,
-    ctx: AcceptorCtx,
-    mut shutdown_rx: watch::Receiver<bool>,
-) {
-    let hs_sem = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
-    let mut in_flight: JoinSet<()> = JoinSet::new();
-    loop {
-        if *shutdown_rx.borrow() {
-            break;
-        }
-        tokio::select! {
-            biased;
-            _ = shutdown_rx.changed() => break,
-            Some(_) = in_flight.join_next(), if !in_flight.is_empty() => {}
-            maybe_inc = endpoint.accept() => {
-                let Some(incoming) = maybe_inc else { break; };
-                if let Ok(hs_permit) = Arc::clone(&hs_sem).try_acquire_owned() {
-                    in_flight.spawn(process_incoming(incoming, ctx.clone(), hs_permit));
-                }
-            }
-        }
-    }
-    in_flight.abort_all();
-    while in_flight.join_next().await.is_some() {}
-}
 
 /// Bound `iroh` P2P/Relay endpoint for authenticated native QUIC bidirectional RPC.
 pub struct NetNode {
@@ -156,7 +64,7 @@ impl NetNode {
         let seed: &[u8; 32] = seed_secret.expose_bytes().try_into().map_err(|_| {
             NetError::with_detail(NetErrorKind::Protocol, "invalid keypair seed length")
         })?;
-        let mut builder = Endpoint::builder(presets::Minimal)
+        let mut builder = Endpoint::builder(iroh::endpoint::presets::Minimal)
             .secret_key(SecretKey::from_bytes(seed))
             .alpns(vec![SKIDACT_ALPN.to_vec()])
             .relay_mode(relay_mode)
@@ -267,7 +175,7 @@ impl NetNode {
         target: NodeId,
         ttl_s: u64,
         pubs: Vec<String>,
-    ) -> Result<String, NetError> {
+    ) -> Result<SecretString, NetError> {
         let now = crate::codec::now_unix_s()?;
         let ticket = UnverifiedTicket::issue(
             kp,
@@ -295,8 +203,9 @@ impl NetNode {
     pub async fn connect_peer(
         &self,
         addr: &PeerAddr,
-        local_ticket: Vec<u8>,
+        local_ticket: impl Into<SecretBytes>,
     ) -> Result<PeerSession, NetError> {
+        let local_ticket = local_ticket.into();
         let peer_id = addr.node_id();
         if !self.access.is_peer_allowed(&peer_id) {
             return Err(NetError::new(NetErrorKind::UnauthorizedPeer));
@@ -327,17 +236,17 @@ impl NetNode {
         PeerSession::start_client(
             Arc::clone(&self.revocations),
             self.cfg.clone(),
+            self.node_id(),
             peer_id,
             conn,
             local_ticket,
-            permit,
-            slot,
+            SessionGuards { permit, slot },
         )
         .await
     }
 
     pub async fn connect_invite(&self, invite: &Invite) -> Result<PeerSession, NetError> {
-        self.connect_peer(invite.peer_addr(), invite.ticket().to_vec())
+        self.connect_peer(invite.peer_addr(), invite.ticket_secret().clone())
             .await
     }
 

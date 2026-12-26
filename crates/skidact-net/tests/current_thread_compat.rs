@@ -73,7 +73,7 @@ async fn current_thread_full_lifecycle_rpc_uni_datagram_and_link() {
         }
     });
 
-    let mut uni_rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 16 });
+    let mut uni_rx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(16));
     let mut dgram_rx = hsess.open_datagram_receiver(16, None);
 
     let resp = link

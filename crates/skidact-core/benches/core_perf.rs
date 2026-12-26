@@ -3,7 +3,9 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use skidact_core::auth::{NodeId, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket};
+use skidact_core::auth::{
+    NodeId, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket, VerifyOptions,
+};
 use skidact_core::canonical::{action_digest, canonicalize_json_str, schema_hash};
 use skidact_core::gate::{
     ApprovalVerifier, MAX_APPROVAL_TTL_S, PendingApproval, PendingApprovalStore,
@@ -160,9 +162,16 @@ fn run() -> Result<(), String> {
     let empty_rev = RevocationSet::new();
 
     bench_loop(&mut out, "sktk_verify_readonly", 500, 20_000, |_| {
-        let uv = UnverifiedTicket::decode(&ro_bytes).map_err(|e| format!("decode: {e:?}"))?;
+        let uv = UnverifiedTicket::decode(ro_bytes.expose_bytes())
+            .map_err(|e| format!("decode: {e:?}"))?;
         let vt = uv
-            .verify(&issuer_id, &subject, now_s + 1, false, &empty_rev, false)
+            .verify(
+                &issuer_id,
+                &subject,
+                now_s + 1,
+                &empty_rev,
+                VerifyOptions::new(),
+            )
             .map_err(|e| format!("verify: {e:?}"))?;
         black_box(vt);
         Ok(())
@@ -196,9 +205,16 @@ fn run() -> Result<(), String> {
         let raw = mem_tickets
             .get(i)
             .ok_or_else(|| "missing ticket".to_string())?;
-        let uv = UnverifiedTicket::decode(raw).map_err(|e| format!("decode: {e:?}"))?;
+        let uv =
+            UnverifiedTicket::decode(raw.expose_bytes()).map_err(|e| format!("decode: {e:?}"))?;
         let vt = uv
-            .verify(&issuer_id, &subject, now_s + 1, true, &mem_rev, true)
+            .verify(
+                &issuer_id,
+                &subject,
+                now_s + 1,
+                &mem_rev,
+                VerifyOptions::new().require_one_time(true).burn(true),
+            )
             .map_err(|e| format!("burn mem: {e:?}"))?;
         mem_count += 1;
         black_box(vt);
@@ -233,9 +249,16 @@ fn run() -> Result<(), String> {
             let raw = wal_tickets
                 .get(i)
                 .ok_or_else(|| "missing wal ticket".to_string())?;
-            let uv = UnverifiedTicket::decode(raw).map_err(|e| format!("decode: {e:?}"))?;
+            let uv = UnverifiedTicket::decode(raw.expose_bytes())
+                .map_err(|e| format!("decode: {e:?}"))?;
             let vt = uv
-                .verify(&issuer_id, &subject, now_s + 1, true, &wal_rev, true)
+                .verify(
+                    &issuer_id,
+                    &subject,
+                    now_s + 1,
+                    &wal_rev,
+                    VerifyOptions::new().require_one_time(true).burn(true),
+                )
                 .map_err(|e| format!("burn wal: {e:?}"))?;
             black_box(vt);
             Ok(())
@@ -291,7 +314,9 @@ fn run() -> Result<(), String> {
         let approved = verifier
             .dry_run_verify(lease.ticket_bytes(), &subject, "bench.echo", now_s + 2)
             .map_err(|e| format!("dry_run: {e}"))?;
-        store.remove_completed(&aid);
+        store
+            .remove_completed(&aid)
+            .map_err(|e| format!("remove_completed: {e}"))?;
         black_box(approved);
         Ok(())
     })?;
@@ -301,7 +326,8 @@ fn run() -> Result<(), String> {
     bench_loop(&mut out, "canonical_json_blake3", 500, 20_000, |_| {
         let canon = canonicalize_json_str(sample_json).map_err(|e| format!("canon: {e}"))?;
         let sh = schema_hash(sample_json).map_err(|e| format!("schema_hash: {e}"))?;
-        let digest = action_digest(&peer, "ax_set_value", &sh, &canon, "appr_1");
+        let digest = action_digest(&peer, "ax_set_value", &sh, &canon, "appr_1")
+            .map_err(|e| format!("action_digest: {e}"))?;
         black_box(digest);
         Ok(())
     })?;

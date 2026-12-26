@@ -1,6 +1,6 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -49,6 +49,7 @@ pub struct NativeAx {
     tx: Mutex<Option<mpsc::SyncSender<AxCmd>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     cancel: Arc<AtomicBool>,
+    shutdown_once: Once,
 }
 
 impl fmt::Debug for NativeAx {
@@ -75,20 +76,25 @@ impl NativeAx {
             tx: Mutex::new(Some(tx)),
             worker: Mutex::new(Some(worker)),
             cancel,
+            shutdown_once: Once::new(),
         })
     }
 
     /// Signals any in-flight AX walk to abort and joins the worker thread.
+    ///
+    /// Concurrently idempotent: all callers block until the worker thread has
+    /// finished joining, and subsequent calls return immediately.
     pub fn shutdown(&self) {
-        self.cancel.store(true, Ordering::Release);
-        if let Ok(mut guard) = self.tx.lock() {
-            guard.take();
-        }
-        if let Ok(mut w) = self.worker.lock()
-            && let Some(handle) = w.take()
-        {
-            let _ = handle.join();
-        }
+        self.shutdown_once.call_once(|| {
+            self.cancel.store(true, Ordering::Release);
+            if let Ok(mut guard) = self.tx.lock() {
+                guard.take();
+            }
+            let handle = self.worker.lock().ok().and_then(|mut w| w.take());
+            if let Some(handle) = handle {
+                let _ = handle.join();
+            }
+        });
     }
 
     fn call<T>(
@@ -274,5 +280,32 @@ fn handle_focused_app_pid() -> Result<Option<i32>, OsError> {
             .map_err(|e| OsError::ActionFailed(format!("focused_app pid: {e:?}"))),
         Err(err) if err == ax::err::NO_VALUE => Ok(None),
         Err(err) => Err(OsError::ActionFailed(format!("focused_app: {err:?}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+
+    #[test]
+    fn shutdown_is_concurrently_idempotent() {
+        let ax = Arc::new(NativeAx::new().expect("spawn ax worker"));
+        let threads = 8;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let ax = Arc::clone(&ax);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                ax.shutdown();
+            }));
+        }
+        for h in handles {
+            h.join().expect("shutdown caller thread");
+        }
+        ax.shutdown();
     }
 }

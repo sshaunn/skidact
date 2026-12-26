@@ -4,6 +4,11 @@ version = "1.0.0-rc.1"
 edition.workspace = true
 license.workspace = true
 rust-version = "1.91"
+description = "Native QUIC P2P and Relay RPC transport with capability-ticket handshake for Skidact"
+repository = "https://github.com/sshaunn/skidact"
+readme = "../../README.md"
+keywords = ["quic", "iroh", "p2p", "rpc", "networking"]
+categories = ["network-programming", "asynchronous"]
 
 [features]
 default = []

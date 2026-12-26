@@ -95,6 +95,7 @@ pub enum KeyCode {
     Period,
     Slash,
     Grave,
+    /// Unmapped USB HID Keyboard/Keypad Usage Page (`0x07`) code.
     Raw(u16),
 }
 

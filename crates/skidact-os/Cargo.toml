@@ -4,6 +4,11 @@ version = "0.12.0"
 edition.workspace = true
 license.workspace = true
 rust-version = "1.88"
+description = "Cross-platform OS automation abstractions (accessibility, screen capture, clipboard, foreground input) with macOS native backends"
+repository = "https://github.com/sshaunn/skidact"
+readme = "../../README.md"
+keywords = ["automation", "accessibility", "macos", "input", "clipboard"]
+categories = ["os", "os::macos-apis", "api-bindings"]
 
 [lints]
 workspace = true

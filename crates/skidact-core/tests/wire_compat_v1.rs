@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use skidact_core::auth::{
     AuthErrorKind, FLAG_ONE_TIME, NodeId, NodeKeypair, RevocationSet, TicketId, UnverifiedTicket,
-    encode_hex, load_or_create_keypair, write_secret_file,
+    VerifyOptions, encode_hex, load_or_create_keypair, write_secret_file,
 };
 use skidact_core::canonical::{
     MAX_JSON_BYTES, MAX_JSON_DEPTH, StrictJsonErrorKind, action_digest, canonicalize_json_str,
@@ -67,12 +67,18 @@ fn golden_sktk_v2_and_canonical_json_v1_and_digests() {
         vec!["a.deadbeef".into()],
     )
     .unwrap();
-    assert_eq!(&raw_tk[0..4], b"SKTK");
-    assert_eq!(raw_tk[4], 2);
+    assert_eq!(&raw_tk.expose_bytes()[0..4], b"SKTK");
+    assert_eq!(raw_tk.expose_bytes()[4], 2);
     let rev = RevocationSet::new();
-    let vt = UnverifiedTicket::decode(&raw_tk)
+    let vt = UnverifiedTicket::decode(raw_tk.expose_bytes())
         .unwrap()
-        .verify(&issuer.id(), &subject, 1_700_000_010, true, &rev, true)
+        .verify(
+            &issuer.id(),
+            &subject,
+            1_700_000_010,
+            &rev,
+            VerifyOptions::new().require_one_time(true).burn(true),
+        )
         .unwrap();
     assert_eq!(vt.ticket_id(), tid);
 
@@ -130,7 +136,8 @@ fn golden_sktk_v2_and_canonical_json_v1_and_digests() {
         &sh,
         r#"{"a":1}"#,
         "appr_1",
-    );
+    )
+    .unwrap();
     assert_ne!(ad, [0u8; 32]);
 }
 

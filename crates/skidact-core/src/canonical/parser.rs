@@ -6,6 +6,12 @@ fn err(msg: &str) -> StrictJsonError {
     StrictJsonError::with_detail(StrictJsonErrorKind::InvalidJson, msg.into())
 }
 
+fn has_nonzero_significand(text: &str) -> bool {
+    text.bytes()
+        .take_while(|&b| b != b'e' && b != b'E')
+        .any(|b| matches!(b, b'1'..=b'9'))
+}
+
 pub(super) struct Parser<'a> {
     raw: &'a str,
     bytes: &'a [u8],
@@ -221,6 +227,9 @@ impl<'a> Parser<'a> {
                 return Err(StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber));
             }
             if f == 0.0 {
+                if has_nonzero_significand(text) {
+                    return Err(StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber));
+                }
                 return Ok(JsonVal::Int(0));
             }
             if f.fract() == 0.0 {

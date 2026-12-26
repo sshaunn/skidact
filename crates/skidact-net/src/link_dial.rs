@@ -2,16 +2,40 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use skidact_core::auth::AuthErrorKind;
+use skidact_core::SecretBytes;
+use skidact_core::auth::{AuthErrorKind, NodeId, random_ticket_id};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::link::LinkState;
-use crate::{DisconnectReason, NetError, NetErrorKind, NetNode, PeerAddr, PeerSession};
+use crate::{DisconnectReason, Invite, NetError, NetErrorKind, NetNode, PeerSession};
 
 const BACKOFF_INITIAL: Duration = Duration::from_millis(200);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const HEALTHY_RESET: Duration = Duration::from_secs(5);
+
+fn jittered_backoff(attempt: u32, node_id: NodeId) -> Duration {
+    let shift = attempt.saturating_sub(1).min(20);
+    let max_delay = BACKOFF_INITIAL
+        .saturating_mul(1u32 << shift)
+        .min(BACKOFF_MAX);
+    let half_ms = u64::try_from(max_delay.as_millis() / 2).unwrap_or(u64::MAX);
+    let rand_u64 = random_ticket_id().map_or_else(
+        |_| {
+            let mut h = u64::from(attempt).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            for b in node_id.as_bytes() {
+                h = h.rotate_left(7) ^ u64::from(*b);
+            }
+            h
+        },
+        |tid| {
+            let b = tid.as_bytes();
+            u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+        },
+    );
+    let jitter_ms = rand_u64 % half_ms.saturating_add(1);
+    Duration::from_millis(half_ms.saturating_add(jitter_ms))
+}
 
 async fn wait_backoff_or_cancel(delay: Duration, rx: &mut watch::Receiver<bool>) -> bool {
     if *rx.borrow() {
@@ -29,28 +53,28 @@ pub(crate) async fn dial_loop<F, Fut>(
     mut shutdown_rx: watch::Receiver<bool>,
 ) where
     F: FnMut() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(PeerAddr, Vec<u8>), NetError>> + Send + 'static,
+    Fut: Future<Output = Result<Invite, NetError>> + Send + 'static,
 {
     let mut attempt = 0u32;
-    let mut expired_ticket: Option<Vec<u8>> = None;
+    let mut expired_ticket: Option<SecretBytes> = None;
     loop {
         if *shutdown_rx.borrow() {
             break;
         }
         attempt = attempt.saturating_add(1);
         let _ = state_tx.send(LinkState::Connecting);
-        let (addr, ticket) = match tokio::select! {
+        let invite = match tokio::select! {
             biased;
             _ = shutdown_rx.changed() => break,
             r = refresh() => r,
         } {
-            Ok(pair) => pair,
+            Ok(inv) => inv,
             Err(err) => {
                 let _ = state_tx.send(LinkState::Terminal(Arc::new(err)));
                 return;
             }
         };
-        if can_refresh && expired_ticket.as_ref() == Some(&ticket) {
+        if can_refresh && expired_ticket.as_ref() == Some(invite.ticket_secret()) {
             let _ = state_tx.send(LinkState::Terminal(Arc::new(NetError::auth_kind(
                 AuthErrorKind::Expired,
             ))));
@@ -59,7 +83,7 @@ pub(crate) async fn dial_loop<F, Fut>(
         let res = tokio::select! {
             biased;
             _ = shutdown_rx.changed() => break,
-            r = node.connect_peer(&addr, ticket.clone()) => r,
+            r = node.connect_invite(&invite) => r,
         };
         match res {
             Ok(session) => {
@@ -79,7 +103,7 @@ pub(crate) async fn dial_loop<F, Fut>(
                     SessionEnd::Shutdown => break,
                     SessionEnd::Terminal => return,
                     SessionEnd::ExpiredRefresh => {
-                        expired_ticket = Some(ticket);
+                        expired_ticket = Some(invite.ticket_secret().clone());
                         if reset {
                             continue;
                         }
@@ -93,9 +117,9 @@ pub(crate) async fn dial_loop<F, Fut>(
                 if err.kind() == NetErrorKind::Auth
                     && err.auth_category() == Some(AuthErrorKind::Expired)
                     && can_refresh
-                    && expired_ticket.as_ref() != Some(&ticket)
+                    && expired_ticket.as_ref() != Some(invite.ticket_secret())
                 {
-                    expired_ticket = Some(ticket);
+                    expired_ticket = Some(invite.ticket_secret().clone());
                     continue;
                 }
                 if !matches!(
@@ -109,10 +133,7 @@ pub(crate) async fn dial_loop<F, Fut>(
                 }
             }
         }
-        let shift = attempt.saturating_sub(1).min(20);
-        let delay = BACKOFF_INITIAL
-            .saturating_mul(1u32 << shift)
-            .min(BACKOFF_MAX);
+        let delay = jittered_backoff(attempt, node.node_id());
         if !wait_backoff_or_cancel(delay, &mut shutdown_rx).await {
             break;
         }

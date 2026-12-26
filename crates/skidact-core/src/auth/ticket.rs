@@ -1,5 +1,6 @@
 use core::fmt;
 
+use crate::SecretBytes;
 use crate::auth::{
     AuthError, AuthErrorKind, NodeId, NodeKeypair, RevocationSet, TicketId, take_arr, take_u8,
 };
@@ -55,11 +56,66 @@ impl fmt::Debug for UnverifiedTicket {
     }
 }
 
+/// Policy and replay-burn options for [`UnverifiedTicket::verify`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyOptions {
+    require_one_time: bool,
+    burn: bool,
+}
+
+impl VerifyOptions {
+    /// Creates default verification options (`require_one_time: false`, `burn: false`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            require_one_time: false,
+            burn: false,
+        }
+    }
+
+    /// Requires `FLAG_ONE_TIME` to be set on the ticket (`AuthErrorKind::PolicyDenied` otherwise).
+    #[must_use]
+    pub const fn require_one_time(mut self, require: bool) -> Self {
+        self.require_one_time = require;
+        self
+    }
+
+    /// Records a one-time burn in `RevocationSet` (with WAL fsync) when `FLAG_ONE_TIME` is set.
+    #[must_use]
+    pub const fn burn(mut self, burn: bool) -> Self {
+        self.burn = burn;
+        self
+    }
+
+    /// Returns whether `FLAG_ONE_TIME` is required.
+    #[must_use]
+    pub const fn is_require_one_time(&self) -> bool {
+        self.require_one_time
+    }
+
+    /// Returns whether one-time tickets should be burned on verification.
+    #[must_use]
+    pub const fn is_burn(&self) -> bool {
+        self.burn
+    }
+}
+
+impl Default for VerifyOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Cryptographically verified capability ticket.
 #[derive(Debug, Clone)]
 pub struct VerifiedTicket {
+    issuer_id: NodeId,
+    subject_id: NodeId,
     ticket_id: TicketId,
+    iat_unix_s: u64,
     exp_unix_s: u64,
+    flags: u8,
     allow_pub: Vec<String>,
 }
 
@@ -70,10 +126,40 @@ impl VerifiedTicket {
         self.allow_pub.iter().any(|p| p == topic)
     }
 
+    /// Returns the verified issuer `NodeId`.
+    #[must_use]
+    pub fn issuer_id(&self) -> NodeId {
+        self.issuer_id
+    }
+
+    /// Returns the verified subject `NodeId`.
+    #[must_use]
+    pub fn subject_id(&self) -> NodeId {
+        self.subject_id
+    }
+
+    /// Returns the ticket issued-at timestamp (Unix seconds).
+    #[must_use]
+    pub fn iat_unix_s(&self) -> u64 {
+        self.iat_unix_s
+    }
+
     /// Returns the ticket expiration timestamp (Unix seconds).
     #[must_use]
     pub fn expires_at_unix_s(&self) -> u64 {
         self.exp_unix_s
+    }
+
+    /// Returns the raw ticket flags bitmask.
+    #[must_use]
+    pub fn flags(&self) -> u8 {
+        self.flags
+    }
+
+    /// Returns the canonical list of authorized publish topics.
+    #[must_use]
+    pub fn allow_pub(&self) -> &[String] {
+        &self.allow_pub
     }
 
     /// Returns the opaque `TicketId`.
@@ -98,7 +184,7 @@ impl UnverifiedTicket {
         self.issuer_id
     }
 
-    /// Issues and signs a binary `SKTK v2` capability ticket.
+    /// Issues and signs a binary `SKTK v2` capability ticket wrapped in [`SecretBytes`].
     pub fn issue(
         issuer: &NodeKeypair,
         subject: NodeId,
@@ -107,7 +193,7 @@ impl UnverifiedTicket {
         exp_unix_s: u64,
         flags: u8,
         mut allow_pub: Vec<String>,
-    ) -> Result<Vec<u8>, AuthError> {
+    ) -> Result<SecretBytes, AuthError> {
         req!(
             (flags & !FLAG_ONE_TIME) == 0 && exp_unix_s > iat_unix_s,
             AuthErrorKind::BadFormat
@@ -142,7 +228,7 @@ impl UnverifiedTicket {
         let sig = issuer.sign(&[DOMAIN_PREFIX, &out].concat());
         out.extend_from_slice(&sig);
         req!(out.len() <= MAX_TICKET_BYTES, AuthErrorKind::BadFormat);
-        Ok(out)
+        Ok(SecretBytes::new(out))
     }
 
     /// Decodes an unverified `SKTK v2` binary ticket without checking its signature.
@@ -193,15 +279,14 @@ impl UnverifiedTicket {
     }
 
     /// Verifies signature, binding, clock bounds, and replay cache.
-    /// When `burn == true` and `FLAG_ONE_TIME` is set, records the burn in `revocations` (fsync-before-return).
+    /// When `options.is_burn()` and `FLAG_ONE_TIME` is set, records the burn in `revocations` (fsync-before-return).
     pub fn verify(
         &self,
         expected_issuer: &NodeId,
         expected_subject: &NodeId,
         now_unix_s: u64,
-        require_one_time: bool,
         revocations: &RevocationSet,
-        burn: bool,
+        options: VerifyOptions,
     ) -> Result<VerifiedTicket, AuthError> {
         req!(
             &self.issuer_id == expected_issuer,
@@ -215,7 +300,7 @@ impl UnverifiedTicket {
             self.exp_unix_s > self.iat_unix_s && self.exp_unix_s - self.iat_unix_s <= MAX_TTL_S,
             AuthErrorKind::TtlExceeded
         );
-        if require_one_time {
+        if options.require_one_time {
             req!(
                 (self.flags & FLAG_ONE_TIME) != 0,
                 AuthErrorKind::PolicyDenied
@@ -233,12 +318,16 @@ impl UnverifiedTicket {
         req!(eff_now < self.exp_unix_s, AuthErrorKind::Expired);
         self.issuer_id
             .verify(&[DOMAIN_PREFIX, &self.body].concat(), &self.sig)?;
-        if burn && (self.flags & FLAG_ONE_TIME) != 0 {
+        if options.burn && (self.flags & FLAG_ONE_TIME) != 0 {
             revocations.record_burn(self.ticket_id, self.exp_unix_s, eff_now, MAX_CLOCK_SKEW_S)?;
         }
         Ok(VerifiedTicket {
+            issuer_id: self.issuer_id,
+            subject_id: self.subject_id,
             ticket_id: self.ticket_id,
+            iat_unix_s: self.iat_unix_s,
             exp_unix_s: self.exp_unix_s,
+            flags: self.flags,
             allow_pub: self.allow_pub.clone(),
         })
     }
@@ -262,34 +351,6 @@ fn parse_topics(body: &[u8], off: &mut usize, count: usize) -> Result<Vec<String
             AuthErrorKind::NonCanonicalOrder
         );
         out.push(topic);
-    }
-    Ok(out)
-}
-
-/// Encodes `bytes` as lowercase hexadecimal.
-#[must_use]
-pub fn encode_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(char::from_digit(u32::from(b >> 4), 16).unwrap_or('0'));
-        out.push(char::from_digit(u32::from(b & 0x0f), 16).unwrap_or('0'));
-    }
-    out
-}
-
-/// Decodes a lowercase or uppercase hexadecimal string into bytes.
-pub fn decode_hex(s: &str) -> Result<Vec<u8>, AuthError> {
-    let b = s.as_bytes();
-    req!(b.len().is_multiple_of(2), AuthErrorKind::BadFormat);
-    let mut out = Vec::with_capacity(b.len() / 2);
-    for &[a, c] in b.as_chunks::<2>().0 {
-        let hi = (a as char)
-            .to_digit(16)
-            .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))? as u8;
-        let lo = (c as char)
-            .to_digit(16)
-            .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))? as u8;
-        out.push((hi << 4) | lo);
     }
     Ok(out)
 }

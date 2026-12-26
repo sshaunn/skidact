@@ -2,20 +2,17 @@ use core::fmt;
 use std::net::SocketAddr;
 
 use data_encoding::BASE64URL_NOPAD;
-use iroh::{EndpointAddr, PublicKey, RelayUrl, TransportAddr};
 use serde::{Deserialize, Serialize};
 
-use crate::node_access::sanitize_addr;
-use crate::ssrf::validate_relay_url_safe;
-use crate::{NetError, NetErrorKind};
+use crate::NetError;
+pub use crate::peer_addr::PeerAddr;
+use crate::peer_addr::{
+    WIRE_VER, decode_b64_json, encode_addr_parts, encode_b64_json, parse_endpoint_addr, proto_err,
+};
 use skidact_core::auth::{MAX_TICKET_BYTES, NodeId, UnverifiedTicket};
+use skidact_core::{SecretBytes, SecretString};
 
 const INVITE_PREFIX: &str = "skinv2_";
-const INVITE_VER: u8 = 2;
-const MAX_INVITE_BYTES: usize = 8192;
-const MAX_RELAYS: usize = 4;
-const MAX_IPS: usize = 16;
-const MAX_RELAY_URL_LEN: usize = 256;
 
 #[derive(Serialize, Deserialize)]
 struct InviteWire {
@@ -26,159 +23,11 @@ struct InviteWire {
     ticket: String,
 }
 
-/// Opaque peer endpoint addressing handle (hides `iroh::EndpointAddr` from public API).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerAddr(pub(crate) EndpointAddr);
-
-#[derive(Serialize, Deserialize)]
-struct PeerAddrWire {
-    v: u8,
-    node_id: String,
-    relays: Vec<String>,
-    addrs: Vec<String>,
-}
-
-const ADDR_PREFIX: &str = "skaddr2_";
-
-fn proto_err(msg: impl Into<String>) -> NetError {
-    NetError::with_detail(NetErrorKind::Protocol, msg)
-}
-
-fn encode_addr_parts(
-    addr: &EndpointAddr,
-    allow_private_relays: bool,
-) -> Result<(String, Vec<String>, Vec<String>), NetError> {
-    let clean = sanitize_addr(addr.clone());
-    if !allow_private_relays {
-        for url in clean.relay_urls() {
-            validate_relay_url_safe(url)?;
-        }
-    }
-    let relays: Vec<String> = clean.relay_urls().map(ToString::to_string).collect();
-    let addrs: Vec<String> = clean.ip_addrs().map(ToString::to_string).collect();
-    if relays.len() > MAX_RELAYS || addrs.len() > MAX_IPS {
-        return Err(proto_err("too many addrs"));
-    }
-    if relays.iter().any(|r| r.len() > MAX_RELAY_URL_LEN) {
-        return Err(proto_err("relay url too long"));
-    }
-    Ok((
-        NodeId::from_bytes(*clean.id.as_bytes()).to_hex(),
-        relays,
-        addrs,
-    ))
-}
-
-fn encode_b64_json<T: Serialize>(
-    prefix: &str,
-    value: &T,
-    err_msg: &str,
-) -> Result<String, NetError> {
-    let json = serde_json::to_vec(value).map_err(|e| proto_err(e.to_string()))?;
-    if json.len() > MAX_INVITE_BYTES {
-        return Err(proto_err(err_msg));
-    }
-    Ok(format!("{prefix}{}", BASE64URL_NOPAD.encode(&json)))
-}
-
-fn decode_b64_json<T: for<'de> Deserialize<'de>>(raw: &str, prefix: &str) -> Result<T, NetError> {
-    let b64 = raw
-        .trim()
-        .strip_prefix(prefix)
-        .ok_or_else(|| proto_err("bad prefix"))?;
-    if b64.len() > MAX_INVITE_BYTES * 4 / 3 + 4 {
-        return Err(proto_err("payload too large"));
-    }
-    let bytes = BASE64URL_NOPAD
-        .decode(b64.as_bytes())
-        .map_err(|_| proto_err("bad base64"))?;
-    if bytes.len() > MAX_INVITE_BYTES {
-        return Err(proto_err("payload too large"));
-    }
-    serde_json::from_slice(&bytes).map_err(|_| proto_err("bad json"))
-}
-
-fn parse_endpoint_addr(
-    node_id_hex: &str,
-    relays: Vec<String>,
-    raw_addrs: Vec<String>,
-    allow_private_relays: bool,
-) -> Result<PeerAddr, NetError> {
-    if relays.len() > MAX_RELAYS || raw_addrs.len() > MAX_IPS {
-        return Err(proto_err("bad header"));
-    }
-    let node_id = NodeId::from_hex(node_id_hex)?;
-    let pk = PublicKey::from_bytes(node_id.as_bytes()).map_err(|_| proto_err("invalid pubkey"))?;
-    let mut addrs = Vec::with_capacity(relays.len() + raw_addrs.len());
-    for raw_url in relays {
-        if raw_url.len() > MAX_RELAY_URL_LEN {
-            return Err(NetError::new(NetErrorKind::InvalidRelayUrl));
-        }
-        let url: RelayUrl = raw_url
-            .parse()
-            .map_err(|_| NetError::new(NetErrorKind::InvalidRelayUrl))?;
-        if !allow_private_relays {
-            validate_relay_url_safe(&url)?;
-        }
-        addrs.push(TransportAddr::Relay(url));
-    }
-    for raw_sa in raw_addrs {
-        let sa: SocketAddr = raw_sa.parse().map_err(|_| proto_err("bad socket addr"))?;
-        addrs.push(TransportAddr::Ip(sa));
-    }
-    Ok(PeerAddr(sanitize_addr(
-        EndpointAddr::new(pk).with_addrs(addrs),
-    )))
-}
-
-impl PeerAddr {
-    pub fn node_id(&self) -> NodeId {
-        NodeId::from_bytes(*self.0.id.as_bytes())
-    }
-
-    pub fn relay_urls(&self) -> Vec<String> {
-        self.0.relay_urls().map(ToString::to_string).collect()
-    }
-
-    pub fn direct_addrs(&self) -> Vec<SocketAddr> {
-        self.0.ip_addrs().copied().collect()
-    }
-
-    /// Encodes a sanitized `skaddr2_<base64url>` peer address string.
-    pub fn encode(&self) -> Result<String, NetError> {
-        self.encode_with_options(false)
-    }
-
-    pub fn encode_with_options(&self, allow_private_relays: bool) -> Result<String, NetError> {
-        let (node_id, relays, addrs) = encode_addr_parts(&self.0, allow_private_relays)?;
-        let wire = PeerAddrWire {
-            v: INVITE_VER,
-            node_id,
-            relays,
-            addrs,
-        };
-        encode_b64_json(ADDR_PREFIX, &wire, "peer addr exceeds max bytes")
-    }
-
-    /// Decodes, structurally validates, and sanitizes a `skaddr2_...` peer address string.
-    pub fn decode(raw: &str) -> Result<Self, NetError> {
-        Self::decode_with_options(raw, false)
-    }
-
-    pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
-        let wire: PeerAddrWire = decode_b64_json(raw, ADDR_PREFIX)?;
-        if wire.v != INVITE_VER {
-            return Err(proto_err("bad peer addr header"));
-        }
-        parse_endpoint_addr(&wire.node_id, wire.relays, wire.addrs, allow_private_relays)
-    }
-}
-
 /// Single-string pairing bundle (`PeerAddr` + `SKTK` capability ticket).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Invite {
     addr: PeerAddr,
-    ticket: Vec<u8>,
+    ticket: SecretBytes,
 }
 
 impl fmt::Debug for Invite {
@@ -192,51 +41,69 @@ impl fmt::Debug for Invite {
 }
 
 impl Invite {
-    pub fn new(addr: PeerAddr, ticket: Vec<u8>) -> Self {
-        Self { addr, ticket }
+    #[must_use]
+    pub fn new(addr: PeerAddr, ticket: impl Into<SecretBytes>) -> Self {
+        Self {
+            addr,
+            ticket: ticket.into(),
+        }
     }
 
+    #[must_use]
     pub fn peer_addr(&self) -> &PeerAddr {
         &self.addr
     }
 
+    #[must_use]
     pub fn node_id(&self) -> NodeId {
         self.addr.node_id()
     }
 
+    #[must_use]
     pub fn relay_urls(&self) -> Vec<String> {
         self.addr.relay_urls()
     }
 
+    #[must_use]
     pub fn direct_addrs(&self) -> Vec<SocketAddr> {
         self.addr.direct_addrs()
     }
 
+    #[must_use]
     pub fn ticket(&self) -> &[u8] {
+        self.ticket.expose_bytes()
+    }
+
+    #[must_use]
+    pub fn ticket_secret(&self) -> &SecretBytes {
         &self.ticket
     }
 
-    /// Encodes a sanitized `skinv2_<base64url>` pairing string.
-    pub fn encode(&self) -> Result<String, NetError> {
+    /// Encodes a sanitized `skinv2_<base64url>` pairing secret string.
+    pub fn encode(&self) -> Result<SecretString, NetError> {
         self.encode_with_options(false)
     }
 
-    /// Encodes a sanitized `skinv2_<base64url>` pairing string, optionally permitting private
+    /// Encodes a sanitized `skinv2_<base64url>` pairing secret string, optionally permitting private
     /// relay URLs.
-    pub fn encode_with_options(&self, allow_private_relays: bool) -> Result<String, NetError> {
+    pub fn encode_with_options(
+        &self,
+        allow_private_relays: bool,
+    ) -> Result<SecretString, NetError> {
         let (node_id, relays, addrs) = encode_addr_parts(&self.addr.0, allow_private_relays)?;
-        if self.ticket.len() > MAX_TICKET_BYTES {
+        let raw_ticket = self.ticket.expose_bytes();
+        if raw_ticket.len() > MAX_TICKET_BYTES {
             return Err(proto_err("invite field too large"));
         }
-        let _ = UnverifiedTicket::decode(&self.ticket)?;
+        let _ = UnverifiedTicket::decode(raw_ticket)?;
         let wire = InviteWire {
-            v: INVITE_VER,
+            v: WIRE_VER,
             node_id,
             relays,
             addrs,
-            ticket: BASE64URL_NOPAD.encode(&self.ticket),
+            ticket: BASE64URL_NOPAD.encode(raw_ticket),
         };
-        encode_b64_json(INVITE_PREFIX, &wire, "invite exceeds max bytes")
+        encode_b64_json(INVITE_PREFIX, &wire, "invite exceeds max bytes").map(SecretString::new)
     }
 
     /// Decodes, structurally validates, and sanitizes a `skinv2_...` pairing string.
@@ -248,7 +115,7 @@ impl Invite {
     /// permitting private relay URLs.
     pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let wire: InviteWire = decode_b64_json(raw, INVITE_PREFIX)?;
-        if wire.v != INVITE_VER {
+        if wire.v != WIRE_VER {
             return Err(proto_err("bad invite header"));
         }
         let addr =
@@ -260,13 +127,18 @@ impl Invite {
             return Err(proto_err("ticket too large"));
         }
         let _ = UnverifiedTicket::decode(&ticket)?;
-        Ok(Self { addr, ticket })
+        Ok(Self {
+            addr,
+            ticket: SecretBytes::new(ticket),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node_access::sanitize_addr;
+    use iroh::{EndpointAddr, PublicKey, TransportAddr};
     use skidact_core::auth::{NodeKeypair, random_ticket_id};
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -304,10 +176,10 @@ mod tests {
 
         let inv = Invite::new(PeerAddr(addr), ticket.clone());
         let encoded = inv.encode().unwrap();
-        let decoded = Invite::decode(&encoded).unwrap();
+        let decoded = Invite::decode(encoded.expose_str()).unwrap();
         assert_eq!(decoded.direct_addrs().len(), 1);
         assert_eq!(decoded.node_id(), kp.id());
-        assert_eq!(decoded.ticket(), ticket.as_slice());
+        assert_eq!(decoded.ticket(), ticket.expose_bytes());
 
         for bad_relay in [
             "http://relay.example.com/",

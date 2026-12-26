@@ -69,7 +69,7 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
             vec!["mcp".into(), "video.frame".into()],
         )
         .expect("mint_invite");
-    let inv = Invite::decode(&inv_str).expect("Invite::decode");
+    let inv = Invite::decode(inv_str.expose_str()).expect("Invite::decode");
 
     let host_c = Arc::clone(&host);
     let accept_task = tokio::spawn(async move { host_c.accept_peer().await });
@@ -96,7 +96,7 @@ async fn wan_relay_only_rpc_and_uni_e2e() {
     let rpc_ms = t_rpc.elapsed().as_millis();
     assert_eq!(rpc_resp.len(), 64);
 
-    let mut rx = hsess.open_uni_receiver(UniBackpressure::DropOldest { capacity: 8 });
+    let mut rx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(8));
     let payload = vec![0xA5u8; 64 * 1024];
     let t_uni = Instant::now();
     csess

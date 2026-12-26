@@ -168,6 +168,21 @@ pub(crate) fn stream_wal_records(
         if idx == max_records {
             return Err(AuthError::new(AuthErrorKind::RevocationFull));
         }
+        if rec == [0u8; WAL_RECORD_LEN] {
+            let mut tail = [0u8; 256];
+            loop {
+                let n = reader.read(&mut tail)?;
+                if n == 0 {
+                    break;
+                }
+                if tail.get(..n).is_some_and(|s| s.iter().any(|&b| b != 0)) {
+                    return Err(bad_fmt());
+                }
+            }
+            needs_rewrite = true;
+            records_read = idx;
+            break;
+        }
         let (id, exp, observed_now) = parse_record(&rec)?;
         persisted_hw = persisted_hw.max(observed_now);
         raw_entries.push((id, exp));

@@ -119,19 +119,26 @@ pub fn schema_hash(input_schema_json: &str) -> Result<[u8; 32], StrictJsonError>
 }
 
 fn update_len_prefixed(h: &mut blake3::Hasher, s: &str) {
-    h.update(&(s.len() as u32).to_le_bytes());
+    let len = u32::try_from(s.len()).unwrap_or(u32::MAX);
+    h.update(&len.to_le_bytes());
     h.update(s.as_bytes());
 }
 
-/// Computes the domain-separated BLAKE3 action digest (`"skidact.action.v1\0"`).
-#[must_use]
+/// Computes the domain-separated BLAKE3 action digest (`"skidact.action.v1\0"`),
+/// enforcing `MAX_JSON_BYTES` on `canon_args`, `tool`, and `approval_id`.
 pub fn action_digest(
     peer: &NodeId,
     tool: &str,
     schema_hash: &[u8; 32],
     canon_args: &str,
     approval_id: &str,
-) -> [u8; 32] {
+) -> Result<[u8; 32], StrictJsonError> {
+    if canon_args.len() > MAX_JSON_BYTES
+        || tool.len() > MAX_JSON_BYTES
+        || approval_id.len() > MAX_JSON_BYTES
+    {
+        return Err(StrictJsonError::new(StrictJsonErrorKind::InputTooLarge));
+    }
     let mut h = blake3::Hasher::new();
     h.update(b"skidact.action.v1\0");
     h.update(peer.as_bytes());
@@ -139,7 +146,7 @@ pub fn action_digest(
     h.update(schema_hash);
     update_len_prefixed(&mut h, canon_args);
     update_len_prefixed(&mut h, approval_id);
-    *h.finalize().as_bytes()
+    Ok(*h.finalize().as_bytes())
 }
 
 /// Formats an `action_digest` into its `a.<hex>` capability topic string.

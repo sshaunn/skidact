@@ -1,18 +1,32 @@
 use core::fmt;
 
+use crate::SecretBytes;
 use crate::auth::NodeId;
+use crate::gate::approval::LeaseRollbackGuard;
 
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub enum ApprovalStatus {
     Pending,
+    #[non_exhaustive]
     Approved {
-        ticket_bytes: Vec<u8>,
+        ticket_bytes: SecretBytes,
         approver_id: NodeId,
     },
     Executing,
     Denied,
     Expired,
+}
+
+impl ApprovalStatus {
+    /// Constructs an [`ApprovalStatus::Approved`] variant from `ticket_bytes` and `approver_id`.
+    #[must_use]
+    pub fn approved(ticket_bytes: impl Into<SecretBytes>, approver_id: NodeId) -> Self {
+        Self::Approved {
+            ticket_bytes: ticket_bytes.into(),
+            approver_id,
+        }
+    }
 }
 
 impl fmt::Debug for ApprovalStatus {
@@ -110,10 +124,15 @@ impl<M> PendingApproval<M> {
 }
 
 /// Opaque execution lease returned by `PendingApprovalStore::try_begin_execute`.
+///
+/// Dropping the lease without removing or reverting the entry automatically rolls
+/// `Executing` back to `Approved` so callers cannot strand stuck approvals.
+#[must_use]
 pub struct ExecutionLease<M = ()> {
     pub(super) approval: PendingApproval<M>,
-    pub(super) ticket_bytes: Vec<u8>,
+    pub(super) ticket_bytes: SecretBytes,
     pub(super) approver_id: NodeId,
+    pub(super) _rollback: LeaseRollbackGuard<M>,
 }
 
 impl<M: fmt::Debug> fmt::Debug for ExecutionLease<M> {
@@ -142,6 +161,12 @@ impl<M> ExecutionLease<M> {
     /// Returns the raw approved one-time `SKTK` ticket bytes.
     #[must_use]
     pub fn ticket_bytes(&self) -> &[u8] {
+        self.ticket_bytes.expose_bytes()
+    }
+
+    /// Returns a reference to the drop-scrubbed `SecretBytes` ticket container.
+    #[must_use]
+    pub fn ticket_secret(&self) -> &SecretBytes {
         &self.ticket_bytes
     }
 
