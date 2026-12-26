@@ -33,7 +33,7 @@ cidre = { version = "0.30", default-features = false, features = ["ax", "cg"], o
 core-graphics = { version = "0.25", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5", default-features = false, features = ["blocking-api"], optional = true }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"], optional = true }
 x11rb = { version = "0.13", default-features = false, features = ["xtest", "randr"], optional = true }
 
 [dev-dependencies]

@@ -63,13 +63,6 @@ impl WorkerState {
 }
 
 pub(crate) fn connect_atspi() -> Result<Connection, OsError> {
-    if let Ok(addr) = std::env::var("AT_SPI_BUS_ADDRESS")
-        && !addr.is_empty()
-        && let Ok(conn) = zbus::blocking::connection::Builder::address(addr.as_str())
-            .and_then(zbus::blocking::connection::Builder::build)
-    {
-        return Ok(conn);
-    }
     let session = Connection::session().map_err(|_| OsError::not_trusted())?;
     let proxy = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
         .map_err(|_| OsError::not_trusted())?;
@@ -150,20 +143,17 @@ fn read_actions(conn: &Connection, bus: &str, path: &str) -> Vec<String> {
     out
 }
 
-fn read_text_value(conn: &Connection, bus: &str, path: &str) -> Option<String> {
-    let p = proxy(conn, bus, path, IFACE_TEXT)?;
-    let count: i32 = p.get_property("CharacterCount").ok()?;
-    if count <= 0 {
-        return None;
-    }
-    let end = count.min(4096);
-    p.call::<_, _, String>("GetText", &(0i32, end)).ok()
-}
-
-fn read_numeric_value(conn: &Connection, bus: &str, path: &str) -> Option<AxValue> {
-    let p = proxy(conn, bus, path, IFACE_VALUE)?;
-    let val: f64 = p.get_property("CurrentValue").ok()?;
-    Some(AxValue::Float(val))
+fn read_prop_str(
+    conn: &Connection,
+    bus: &str,
+    path: &str,
+    iface: &str,
+    prop: &str,
+) -> Option<String> {
+    proxy(conn, bus, path, iface)?
+        .get_property::<String>(prop)
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 fn find_window_root(conn: &Connection, window: WindowId) -> Result<(String, String), OsError> {
@@ -215,25 +205,24 @@ fn walk_node(
     let role: String = acc
         .call("GetRoleName", &())
         .unwrap_or_else(|_| "unknown".to_string());
-    let title = acc
-        .get_property::<String>("Name")
-        .ok()
-        .filter(|s| !s.is_empty())
+    let title = read_prop_str(ctx.conn, bus, path, IFACE_ACCESSIBLE, "Name")
         .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes()));
-    let help = acc
-        .get_property::<String>("Description")
-        .ok()
-        .filter(|s| !s.is_empty())
+    let help = read_prop_str(ctx.conn, bus, path, IFACE_ACCESSIBLE, "Description")
         .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes()));
     let states: Vec<u32> = acc.call("GetState", &()).unwrap_or_default();
     let enabled = Some(has_state(&states, STATE_ENABLED) && has_state(&states, STATE_SENSITIVE));
     let focused = Some(has_state(&states, STATE_FOCUSED));
     let selected = Some(has_state(&states, STATE_SELECTED) || has_state(&states, STATE_CHECKED));
 
-    let value = read_text_value(ctx.conn, bus, path)
-        .as_deref()
-        .map(|s| sanitize_text(&role, s, ctx.bounds.max_text_bytes()));
-    let typed_value = read_numeric_value(ctx.conn, bus, path);
+    let value = proxy(ctx.conn, bus, path, IFACE_TEXT)
+        .and_then(|p| {
+            let n: i32 = p.get_property("CharacterCount").ok()?;
+            (n > 0).then(|| p.call::<_, _, String>("GetText", &(0i32, n.min(4096))).ok())?
+        })
+        .map(|s| sanitize_text(&role, &s, ctx.bounds.max_text_bytes()));
+    let typed_value = proxy(ctx.conn, bus, path, IFACE_VALUE)
+        .and_then(|p| p.get_property::<f64>("CurrentValue").ok())
+        .map(AxValue::Float);
     let bounds = read_extents(ctx.conn, bus, path);
     let actions = read_actions(ctx.conn, bus, path);
 

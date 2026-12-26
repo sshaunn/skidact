@@ -142,14 +142,6 @@ impl OsDoctor for NativeOsDoctor {
 
 #[cfg(target_os = "linux")]
 fn probe_atspi_bus() -> bool {
-    if let Ok(addr) = std::env::var("AT_SPI_BUS_ADDRESS")
-        && !addr.is_empty()
-        && zbus::blocking::connection::Builder::address(addr.as_str())
-            .and_then(zbus::blocking::connection::Builder::build)
-            .is_ok()
-    {
-        return true;
-    }
     let Ok(session) = zbus::blocking::Connection::session() else {
         return false;
     };
