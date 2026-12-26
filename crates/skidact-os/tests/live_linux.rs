@@ -208,10 +208,23 @@ mod ax_e2e {
         );
         let wid = windows[0].id();
 
-        let snap = ax.snapshot(wid, AxBounds::default()).expect("snapshot");
+        let mut snap = None;
+        for attempt in 0..20 {
+            let s = ax.snapshot(wid, AxBounds::default()).expect("snapshot");
+            let ready = find_node(s.root(), AxRole::Button).is_some();
+            snap = Some(s);
+            if ready {
+                break;
+            }
+            if attempt + 1 < 20 {
+                let _ = rx.recv_timeout(Duration::from_millis(100));
+            }
+        }
+        let snap = snap.expect("snapshot");
         assert!(!contains_plaintext(snap.root(), "super-secret-pass"));
 
-        let btn = find_node(snap.root(), AxRole::Button).expect("expected Button node in fixture");
+        let btn = find_node(snap.root(), AxRole::Button)
+            .unwrap_or_else(|| panic!("expected Button node in fixture; root: {:#?}", snap.root()));
         ax.perform(btn.handle(), AxAction::Press)
             .expect("AxAction::Press on Button");
         assert!(

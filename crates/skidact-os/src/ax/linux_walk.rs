@@ -77,9 +77,9 @@ impl WorkerState {
 }
 
 pub(crate) fn has_state(states: &[u32], state: u32) -> bool {
-    let word = (state / 32) as usize;
-    let bit = state % 32;
-    states.get(word).is_some_and(|w| (w & (1u32 << bit)) != 0)
+    states
+        .get((state / 32) as usize)
+        .is_some_and(|w| (w & (1u32 << (state % 32))) != 0)
 }
 
 pub(crate) fn proxy<'a>(
@@ -92,26 +92,35 @@ pub(crate) fn proxy<'a>(
 }
 
 pub(crate) fn bus_pid(conn: &Connection, bus_name: &str) -> Option<i32> {
-    let p = proxy(
-        conn,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-    )?;
-    let pid: u32 = p.call("GetConnectionUnixProcessID", &(bus_name,)).ok()?;
-    i32::try_from(pid).ok()
+    const DBUS: &str = "org.freedesktop.DBus";
+    let p = proxy(conn, DBUS, "/org/freedesktop/DBus", DBUS)?;
+    i32::try_from(
+        p.call::<_, _, u32>("GetConnectionUnixProcessID", &(bus_name,))
+            .ok()?,
+    )
+    .ok()
 }
 
 pub(crate) fn get_children(conn: &Connection, bus: &str, path: &str) -> Vec<(String, String)> {
     let Some(p) = proxy(conn, bus, path, IFACE_ACCESSIBLE) else {
         return Vec::new();
     };
-    let Ok(children): Result<Vec<(String, OwnedObjectPath)>, _> = p.call("GetChildren", &()) else {
-        return Vec::new();
-    };
-    children
-        .into_iter()
-        .map(|(b, o)| (b, o.to_string()))
+    let mut raw: Vec<(String, OwnedObjectPath)> = p.call("GetChildren", &()).unwrap_or_default();
+    if raw.is_empty()
+        && let Ok(n) = p.get_property::<i32>("ChildCount")
+    {
+        raw = (0..n.clamp(0, 4096))
+            .filter_map(|i| p.call("GetChildAtIndex", &(i,)).ok())
+            .collect();
+    }
+    raw.into_iter()
+        .filter(|(_, o)| o.as_str() != "/org/a11y/atspi/null")
+        .map(|(b, o)| {
+            (
+                if b.is_empty() { bus.to_string() } else { b },
+                o.to_string(),
+            )
+        })
         .collect()
 }
 
@@ -130,16 +139,13 @@ fn read_actions(conn: &Connection, bus: &str, path: &str) -> Vec<String> {
     let Ok(count): Result<i32, _> = p.get_property("NActions") else {
         return Vec::new();
     };
-    let n = count.clamp(0, 32);
-    let mut out = Vec::with_capacity(n as usize);
-    for idx in 0..n {
-        if let Ok(name) = p.call::<_, _, String>("GetName", &(idx,))
-            && !name.is_empty()
-        {
-            out.push(name);
-        }
-    }
-    out
+    (0..count.clamp(0, 32))
+        .filter_map(|i| {
+            p.call::<_, _, String>("GetName", &(i,))
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .collect()
 }
 
 pub(crate) fn read_prop_str(
@@ -299,7 +305,7 @@ fn walk_node(
     )
 }
 
-fn snapshot_from_root(
+fn snap_root(
     state: &mut WorkerState,
     conn: &Connection,
     window: WindowId,
@@ -324,7 +330,7 @@ pub(crate) fn handle_snapshot(
     call_cancel: &AtomicBool,
 ) -> Result<AxSnapshot, OsError> {
     let (conn, (bus, path)) = with_reconnect(state, |c| find_window_root(c, window))?;
-    Ok(snapshot_from_root(
+    Ok(snap_root(
         state,
         &conn,
         window,
@@ -342,7 +348,7 @@ pub(crate) fn handle_snapshot_subtree(
     call_cancel: &AtomicBool,
 ) -> Result<AxSnapshot, OsError> {
     let (conn, bus, path, window) = resolve_and_verify_handle(state, handle)?;
-    Ok(snapshot_from_root(
+    Ok(snap_root(
         state,
         &conn,
         window,
