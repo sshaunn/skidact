@@ -1,5 +1,13 @@
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 pub(crate) mod handle_store;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod linux_actions;
+#[cfg(target_os = "linux")]
+mod linux_walk;
+#[cfg(target_os = "linux")]
+mod linux_win;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -18,8 +26,10 @@ use std::sync::Arc;
 use crate::error::OsError;
 
 pub use crate::WindowId;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use crate::stub::StubAx as NativeAx;
+#[cfg(target_os = "linux")]
+pub use linux::NativeAx;
 #[cfg(target_os = "macos")]
 pub use macos::NativeAx;
 pub use node::{AxNode, AxSnapshot};
@@ -30,7 +40,7 @@ pub use types::{
     WindowBounds, WindowInfo,
 };
 
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 pub(crate) fn handle_identity_matches(
     expected_title: &Option<String>,
     cur_title: &Option<String>,

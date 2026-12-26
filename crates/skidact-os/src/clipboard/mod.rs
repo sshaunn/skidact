@@ -1,3 +1,7 @@
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
+#[cfg(target_os = "linux")]
+mod linux_x11;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(any(target_os = "macos", feature = "mock"))]
@@ -8,8 +12,10 @@ use std::sync::Arc;
 
 use skidact_core::SharedBytes;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use crate::stub::StubClipboard as NativeClipboard;
+#[cfg(target_os = "linux")]
+pub use linux::LinuxClipboard as NativeClipboard;
 #[cfg(target_os = "macos")]
 pub use macos::MacOsClipboard as NativeClipboard;
 pub use types::{
@@ -28,7 +34,7 @@ pub(crate) fn is_promise_uti(uti: &str) -> bool {
     lower.contains("promise") || lower.starts_with("com.apple.nsfilepromise")
 }
 
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 pub(crate) fn validate_clipboard_len(len: usize, label: &str) -> Result<(), OsError> {
     if len > DEFAULT_MAX_CLIPBOARD_BYTES {
         return Err(OsError::invalid_input(format!(
@@ -38,7 +44,7 @@ pub(crate) fn validate_clipboard_len(len: usize, label: &str) -> Result<(), OsEr
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 pub(crate) fn validate_entries_size(entries: &[ClipboardEntry]) -> Result<(), OsError> {
     let total = entries
         .iter()

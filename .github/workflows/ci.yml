@@ -79,6 +79,25 @@ jobs:
       - run: make deny
       - run: cargo llvm-cov --workspace --all-features --fail-under-lines 80
       - run: cargo llvm-cov --manifest-path adapters/skidact-mcp/Cargo.toml --fail-under-lines 80
+      - name: Install headless X11, AT-SPI2, and GTK3 runtime packages
+        run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0 python3-tk
+      - name: Run headless Linux live-app TCK
+        run: |
+          xvfb-run -a dbus-run-session -- bash -c '
+            set -euo pipefail
+            export GTK_MODULES=gail:atk-bridge NO_AT_BRIDGE=0
+            if [ -x /usr/libexec/at-spi-bus-launcher ]; then
+              LAUNCHER=/usr/libexec/at-spi-bus-launcher
+            elif [ -x /usr/lib/at-spi2-core/at-spi-bus-launcher ]; then
+              LAUNCHER=/usr/lib/at-spi2-core/at-spi-bus-launcher
+            else
+              echo "at-spi-bus-launcher not found" >&2
+              exit 1
+            fi
+            "$LAUNCHER" --launch-immediately >/dev/null 2>&1 &
+            sleep 1
+            cargo test -p skidact-os --all-features --test live_linux -- --nocapture
+          '
 
   verify-windows:
     runs-on: windows-latest

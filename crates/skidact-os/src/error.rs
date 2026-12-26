@@ -173,3 +173,33 @@ impl std::error::Error for OsError {
             .map(|e| e as &(dyn std::error::Error + 'static))
     }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    any(
+        feature = "doctor",
+        feature = "foreground-input",
+        feature = "capture",
+        feature = "clipboard"
+    )
+))]
+impl From<x11rb::errors::ReplyError> for OsError {
+    fn from(err: x11rb::errors::ReplyError) -> Self {
+        Self::action_failed(format!("x11 reply error: {err}"))
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(
+        feature = "doctor",
+        feature = "foreground-input",
+        feature = "capture",
+        feature = "clipboard"
+    )
+))]
+impl From<x11rb::errors::ConnectionError> for OsError {
+    fn from(err: x11rb::errors::ConnectionError) -> Self {
+        Self::action_failed(format!("x11 connection error: {err}"))
+    }
+}
