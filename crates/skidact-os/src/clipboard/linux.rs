@@ -58,27 +58,19 @@ impl Inner {
         let revision = Arc::new(AtomicU64::new(1));
         let we_own = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let (tc, te, tt, tr) = (
-            owner_conn.clone(),
-            entries.clone(),
-            transfers.clone(),
-            revision.clone(),
-        );
-        let (to, ts) = (we_own.clone(), stop.clone());
+        let loop_ctx = OwnerLoopCtx {
+            conn: owner_conn.clone(),
+            owner_win,
+            atoms,
+            entries: entries.clone(),
+            transfers: transfers.clone(),
+            revision: revision.clone(),
+            we_own: we_own.clone(),
+            stop: stop.clone(),
+        };
         let thread = std::thread::Builder::new()
             .name("skidact-x11-clipboard".into())
-            .spawn(move || {
-                owner_loop(OwnerLoopCtx {
-                    conn: tc,
-                    owner_win,
-                    atoms,
-                    entries: te,
-                    transfers: tt,
-                    revision: tr,
-                    we_own: to,
-                    stop: ts,
-                });
-            })
+            .spawn(move || owner_loop(loop_ctx))
             .map_err(|e| OsError::action_failed(format!("spawn clipboard thread: {e}")))?;
 
         Ok(Self {
