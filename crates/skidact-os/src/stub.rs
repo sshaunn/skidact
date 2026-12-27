@@ -106,7 +106,6 @@ impl Clipboard for StubClipboard {
         fn available_formats(&self) -> Result<ClipboardFormats, OsError>;
         fn read_text_with_revision(&self) -> Result<ClipboardText, OsError>;
         fn read_format_with_revision(&self, _m: &str) -> Result<ClipboardRead, OsError>;
-        fn write_text(&self, _t: &str, _o: ClipboardWriteOptions) -> Result<ClipboardRevision, OsError>;
         fn write_entries_with_options(&self, _e: &[ClipboardEntry], _o: ClipboardWriteOptions) -> Result<ClipboardRevision, OsError>;
         fn clear(&self) -> Result<ClipboardRevision, OsError>;
         fn snapshot(&self, _m: usize) -> Result<ClipboardSnapshot, OsError>;

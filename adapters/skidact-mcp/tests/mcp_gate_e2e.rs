@@ -137,9 +137,7 @@ fn pending_store_atomic_execute_and_display_sanitizer() {
     assert!(store.try_begin_execute("appr_1", &other, now).is_err());
     let lease = store.try_begin_execute("appr_1", &peer, now).unwrap();
     assert!(store.try_begin_execute("appr_1", &peer, now).is_err());
-    store
-        .revert_to_approved("appr_1", lease.ticket_bytes().to_vec(), lease.approver_id())
-        .unwrap();
+    drop(lease);
     assert!(store.try_begin_execute("appr_1", &peer, now).is_ok());
 
     let clean = sanitize_display("ok\x1b[31mred\x1b[0m\u{202E}evil");

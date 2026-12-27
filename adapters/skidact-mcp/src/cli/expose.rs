@@ -7,13 +7,28 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::BoxFuture;
 use crate::mcp::io::{LineRead, read_bounded_line};
 use crate::mcp::registry::{ToolDef, ToolHandler, ToolRegistry, ToolRisk};
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+// Must stay below `NetConfig::default().stream_timeout()` (15s) so child timeouts fire
+// before the outer QUIC stream timeout cancels `rpc_raw`.
+const CALL_TIMEOUT: Duration = Duration::from_secs(12);
+
+struct PoisonOnDrop<'a> {
+    guard: MutexGuard<'a, ChildIo>,
+    armed: bool,
+}
+
+impl Drop for PoisonOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.guard.poisoned = true;
+        }
+    }
+}
 
 pub struct ChildSandboxConfig {
     pub cmd: Vec<String>,
@@ -127,15 +142,20 @@ impl SandboxedChildMcp {
         }))
         .map_err(|e| e.to_string())?;
         line.push('\n');
+        let mut pod = PoisonOnDrop {
+            guard: g,
+            armed: true,
+        };
         let res = tokio::time::timeout(CALL_TIMEOUT, async {
-            g.stdin
+            let io = &mut *pod.guard;
+            io.stdin
                 .write_all(line.as_bytes())
                 .await
                 .map_err(|e| e.to_string())?;
-            g.stdin.flush().await.map_err(|e| e.to_string())?;
+            io.stdin.flush().await.map_err(|e| e.to_string())?;
             let mut buf = Vec::with_capacity(4096);
             loop {
-                let resp = match read_bounded_line(&mut g.stdout, &mut buf).await? {
+                let resp = match read_bounded_line(&mut io.stdout, &mut buf).await? {
                     LineRead::Eof => return Err("child mcp closed stdout".to_string()),
                     LineRead::TooLong => {
                         return Err("child stdout line exceeded 256 KiB limit".to_string());
@@ -164,17 +184,17 @@ impl SandboxedChildMcp {
         })
         .await;
         match res {
-            Ok(Ok(v)) => Ok(v),
+            Ok(Ok(v)) => {
+                pod.armed = false;
+                Ok(v)
+            }
             Ok(Err(e)) => {
-                if !e.starts_with("child error:") {
-                    g.poisoned = true;
+                if e.starts_with("child error:") {
+                    pod.armed = false;
                 }
                 Err(e)
             }
-            Err(_) => {
-                g.poisoned = true;
-                Err("child mcp timeout".to_string())
-            }
+            Err(_) => Err("child mcp timeout".to_string()),
         }
     }
 
@@ -222,5 +242,62 @@ impl ToolHandler for ChildToolProxy {
             )
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rpc_raw_cancellation_poisons_child_stdio() {
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"t","version":"1"}}}\n' ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"slow","description":"d","inputSchema":{"type":"object"}}]}}\n' ;;
+    *'"slow1"'*) /bin/sleep 0.25; printf '{"jsonrpc":"2.0","id":3,"result":{"ok":1}}\n' ;;
+    *) printf '{"jsonrpc":"2.0","id":4,"result":{"ok":2}}\n' ;;
+  esac
+done
+"#;
+        let child = SandboxedChildMcp::spawn(ChildSandboxConfig {
+            cmd: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            env_allow: Vec::new(),
+            read_only_tools: BTreeSet::new(),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("spawn failed: {e}"));
+
+        // Cancel rpc_raw mid-flight while waiting for the delayed response.
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(50),
+            SandboxedChildMcp::rpc_raw(
+                &child.io,
+                &child.rug_pulled,
+                "tools/call",
+                json!({ "name": "slow1" }),
+            ),
+        )
+        .await;
+        assert!(cancelled.is_err(), "outer timeout must cancel rpc_raw");
+
+        // Let the child finish writing the stale id=3 response.
+        let _ =
+            tokio::time::timeout(Duration::from_millis(300), std::future::pending::<()>()).await;
+        assert!(child.io.lock().await.poisoned);
+
+        let next = SandboxedChildMcp::rpc_raw(
+            &child.io,
+            &child.rug_pulled,
+            "tools/call",
+            json!({ "name": "fast2" }),
+        )
+        .await;
+        let err = match next {
+            Err(e) => e,
+            Ok(v) => panic!("expected poisoned error, got stale/desynced ok: {v}"),
+        };
+        assert!(err.contains("poisoned"), "unexpected error: {err}");
     }
 }

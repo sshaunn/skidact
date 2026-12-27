@@ -32,7 +32,6 @@ pub(crate) fn is_promise_uti(uti: &str) -> bool {
     lower.contains("promise") || lower.starts_with("com.apple.nsfilepromise")
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
 pub(crate) fn validate_clipboard_len(len: usize, label: &str) -> Result<(), OsError> {
     if len > DEFAULT_MAX_CLIPBOARD_BYTES {
         return Err(OsError::invalid_input(format!(
@@ -67,7 +66,11 @@ pub trait Clipboard: Send + Sync {
         &self,
         text: &str,
         options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError>;
+    ) -> Result<ClipboardRevision, OsError> {
+        validate_clipboard_len(text.len(), "clipboard text")?;
+        let entry = ClipboardEntry::new("text/plain", SharedBytes::from(text.as_bytes().to_vec()));
+        self.write_entries_with_options(&[entry], options)
+    }
     fn write_entries_with_options(
         &self,
         entries: &[ClipboardEntry],

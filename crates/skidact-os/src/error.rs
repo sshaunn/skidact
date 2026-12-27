@@ -174,16 +174,12 @@ impl std::error::Error for OsError {
         feature = "clipboard"
     )
 ))]
-mod linux_from {
-    use super::OsError;
-    impl From<x11rb::errors::ReplyError> for OsError {
-        fn from(err: x11rb::errors::ReplyError) -> Self {
-            Self::action_failed(format!("x11 reply error: {err}"))
-        }
+impl OsError {
+    pub(crate) fn from_x11_reply(err: x11rb::errors::ReplyError) -> Self {
+        Self::action_failed(format!("x11 reply error: {err}"))
     }
-    impl From<x11rb::errors::ConnectionError> for OsError {
-        fn from(err: x11rb::errors::ConnectionError) -> Self {
-            Self::action_failed(format!("x11 connection error: {err}"))
-        }
+
+    pub(crate) fn from_x11_conn(err: x11rb::errors::ConnectionError) -> Self {
+        Self::action_failed(format!("x11 connection error: {err}"))
     }
 }

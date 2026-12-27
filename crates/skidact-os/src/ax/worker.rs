@@ -22,7 +22,22 @@ pub(crate) trait AxBackend: Send + 'static {
     const CHECK_TRUST_ON_CALL: bool = true;
     fn is_trusted() -> bool;
     fn init(config: AxConfig, cancel: Arc<AtomicBool>) -> Self;
-    fn dispatch(&mut self, cmd: AxCmd, call_cancel: &AtomicBool);
+    fn list_windows(&mut self, pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError>;
+    fn snapshot(
+        &mut self,
+        window: WindowId,
+        bounds: AxBounds,
+        filter: Option<&AxFilter>,
+        call_cancel: &AtomicBool,
+    ) -> Result<AxSnapshot, OsError>;
+    fn snapshot_subtree(
+        &mut self,
+        handle: &str,
+        bounds: AxBounds,
+        call_cancel: &AtomicBool,
+    ) -> Result<AxSnapshot, OsError>;
+    fn perform(&mut self, handle: &str, action: AxAction) -> Result<(), OsError>;
+    fn focused_app_pid(&mut self) -> Result<Option<i32>, OsError>;
 }
 
 pub(crate) enum AxCmd {
@@ -219,13 +234,76 @@ impl BackgroundAx for NativeAx {
     }
 }
 
+fn reply_untrusted(cmd: AxCmd) {
+    match cmd {
+        AxCmd::ListWindows { reply, .. } => {
+            let _ = reply.send(Err(OsError::not_trusted()));
+        }
+        AxCmd::Snapshot { reply, .. } => {
+            let _ = reply.send(Err(OsError::not_trusted()));
+        }
+        AxCmd::SnapshotSubtree { reply, .. } => {
+            let _ = reply.send(Err(OsError::not_trusted()));
+        }
+        AxCmd::Perform { reply, .. } => {
+            let _ = reply.send(Err(OsError::not_trusted()));
+        }
+        AxCmd::FocusedAppPid { reply } => {
+            let _ = reply.send(Err(OsError::not_trusted()));
+        }
+    }
+}
+
 fn worker_loop<B: AxBackend>(
     rx: mpsc::Receiver<QueuedCmd>,
     config: AxConfig,
     cancel: Arc<AtomicBool>,
 ) {
-    let mut backend = B::init(config, cancel);
+    let mut backend = B::init(config, Arc::clone(&cancel));
     while let Ok(QueuedCmd { cmd, call_cancel }) = rx.recv() {
-        backend.dispatch(cmd, &call_cancel);
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        if call_cancel.load(Ordering::Acquire) {
+            continue;
+        }
+        if B::CHECK_TRUST_ON_CALL && !B::is_trusted() {
+            reply_untrusted(cmd);
+            continue;
+        }
+        match cmd {
+            AxCmd::ListWindows { pid_filter, reply } => {
+                let _ = reply.send(backend.list_windows(pid_filter));
+            }
+            AxCmd::Snapshot {
+                window,
+                bounds,
+                filter,
+                reply,
+            } => {
+                let _ = reply.send(backend.snapshot(window, bounds, filter.as_ref(), &call_cancel));
+            }
+            AxCmd::SnapshotSubtree {
+                handle,
+                bounds,
+                reply,
+            } => {
+                let _ = reply.send(backend.snapshot_subtree(&handle, bounds, &call_cancel));
+            }
+            AxCmd::Perform {
+                handle,
+                action,
+                reply,
+            } => {
+                let _ = reply.send(backend.perform(&handle, action));
+            }
+            AxCmd::FocusedAppPid { reply } => {
+                let _ = reply.send(backend.focused_app_pid());
+            }
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;

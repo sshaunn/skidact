@@ -1051,7 +1051,10 @@ mod m4_capture_clipboard_tck {
         cb.set_has_promise(true);
         let incomplete = cb.snapshot(4096).unwrap();
         assert!(!incomplete.complete());
-        assert!(!cb.restore_if_unchanged(&incomplete).unwrap());
+        assert_eq!(
+            cb.restore_if_unchanged(&incomplete).unwrap_err().kind(),
+            skidact_os::error::OsErrorKind::InvalidInput
+        );
     }
 }
 
@@ -1660,5 +1663,59 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
         assert!(inp.is_permitted());
         assert!(inp.send_event(InputEvent::KeyDown(KeyCode::A)).is_ok());
         assert!(inp.cursor_position().is_ok());
+    }
+}
+
+#[cfg(all(feature = "ax", feature = "mock"))]
+#[test]
+fn tck_unified_walker_root_depth_one_and_incomplete_clipboard_rejects() {
+    use skidact_os::ax::{
+        AxBounds, AxConfig, AxNode, BackgroundAx, ElementHandle, WindowId, WindowInfo,
+    };
+    use skidact_os::mock::MockOs;
+
+    let mock = MockOs::with_ax_config(AxConfig::default());
+    let wid = WindowId::new(42, 7);
+    let root = AxNode::new(ElementHandle::default(), "AXWindow").with_children(vec![
+        AxNode::new(ElementHandle::default(), "AXButton").with_title(Some("Click".into())),
+    ]);
+    mock.add_window(
+        WindowInfo::new(wid, "Test", "App", skidact_os::Rect::new(0, 0, 100, 100)),
+        root,
+    );
+    let snap = mock
+        .snapshot(wid, AxBounds::default().with_max_depth(1))
+        .expect("depth 1 snapshot");
+    assert!(
+        snap.truncated(),
+        "root at depth 1 with children must truncate"
+    );
+    assert!(snap.root().children().is_empty());
+
+    #[cfg(feature = "clipboard")]
+    {
+        use skidact_os::clipboard::{
+            Clipboard, ClipboardRevision, ClipboardSnapshot, ClipboardWriteOptions,
+        };
+        use skidact_os::error::OsErrorKind;
+        use skidact_os::mock::MockClipboard;
+
+        let cb = MockClipboard::new();
+        let rev = cb
+            .write_text("hello", ClipboardWriteOptions::default())
+            .expect("default write_text");
+        let incomplete = ClipboardSnapshot::new(rev, vec![], false);
+        assert_eq!(
+            cb.restore_if_revision(&incomplete, rev)
+                .expect_err("incomplete snapshot must fail")
+                .kind(),
+            OsErrorKind::InvalidInput
+        );
+        assert_eq!(
+            cb.restore_if_revision(&incomplete, ClipboardRevision::from_raw(999))
+                .expect_err("incomplete snapshot must fail even on rev mismatch")
+                .kind(),
+            OsErrorKind::InvalidInput
+        );
     }
 }

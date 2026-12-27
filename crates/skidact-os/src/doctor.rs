@@ -1,4 +1,10 @@
-use std::sync::Arc;
+pub trait OsDoctor: Send + Sync {
+    fn check(&self) -> DoctorReport;
+}
+
+crate::delegate_ptr_impls!(OsDoctor {
+    fn check(&self) -> DoctorReport;
+});
 
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,28 +76,6 @@ impl DoctorReport {
     }
 }
 
-pub trait OsDoctor: Send + Sync {
-    fn check(&self) -> DoctorReport;
-}
-
-impl<T: OsDoctor + ?Sized> OsDoctor for &T {
-    fn check(&self) -> DoctorReport {
-        (**self).check()
-    }
-}
-
-impl<T: OsDoctor + ?Sized> OsDoctor for Box<T> {
-    fn check(&self) -> DoctorReport {
-        (**self).check()
-    }
-}
-
-impl<T: OsDoctor + ?Sized> OsDoctor for Arc<T> {
-    fn check(&self) -> DoctorReport {
-        (**self).check()
-    }
-}
-
 #[cfg(target_os = "macos")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeOsDoctor;
@@ -137,37 +121,45 @@ impl OsDoctor for NativeOsDoctor {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeOsDoctor;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 struct X11Probe {
     xtest_present: bool,
-    _is_xwayland: bool,
+    is_xwayland: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn report_from_probes(ax_ok: bool, x11: Option<X11Probe>) -> DoctorReport {
+    let status = |ok: bool| {
+        if ok {
+            PermissionStatus::Granted
+        } else {
+            PermissionStatus::Denied
+        }
+    };
+    match x11 {
+        Some(x11) => DoctorReport::new(
+            status(ax_ok),
+            if x11.is_xwayland {
+                PermissionStatus::NotApplicable
+            } else {
+                PermissionStatus::Granted
+            },
+            status(x11.xtest_present),
+            PermissionStatus::NotApplicable,
+        ),
+        None => DoctorReport::new(
+            status(ax_ok),
+            PermissionStatus::NotApplicable,
+            PermissionStatus::NotApplicable,
+            PermissionStatus::NotApplicable,
+        ),
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl OsDoctor for NativeOsDoctor {
     fn check(&self) -> DoctorReport {
-        let ax_ok = probe_atspi_bus();
-        let status = |ok: bool| {
-            if ok {
-                PermissionStatus::Granted
-            } else {
-                PermissionStatus::Denied
-            }
-        };
-        match probe_x11() {
-            Some(x11) => DoctorReport::new(
-                status(ax_ok),
-                PermissionStatus::Granted,
-                status(x11.xtest_present),
-                PermissionStatus::NotApplicable,
-            ),
-            None => DoctorReport::new(
-                status(ax_ok),
-                PermissionStatus::NotApplicable,
-                PermissionStatus::NotApplicable,
-                PermissionStatus::NotApplicable,
-            ),
-        }
+        report_from_probes(probe_atspi_bus(), probe_x11())
     }
 }
 
@@ -198,9 +190,65 @@ fn probe_x11() -> Option<X11Probe> {
         });
     Some(X11Probe {
         xtest_present,
-        _is_xwayland: xwayland_ext || xwayland_randr,
+        is_xwayland: xwayland_ext || xwayland_randr,
     })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use crate::stub::StubOsDoctor as NativeOsDoctor;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct FixedDoctor(DoctorReport);
+    impl OsDoctor for FixedDoctor {
+        fn check(&self) -> DoctorReport {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn xwayland_reports_screen_capture_not_applicable() {
+        let xwayland = report_from_probes(
+            true,
+            Some(X11Probe {
+                xtest_present: true,
+                is_xwayland: true,
+            }),
+        );
+        assert_eq!(xwayland.screen_capture(), PermissionStatus::NotApplicable);
+        assert_eq!(xwayland.input_post(), PermissionStatus::Granted);
+
+        let native_x11 = report_from_probes(
+            true,
+            Some(X11Probe {
+                xtest_present: true,
+                is_xwayland: false,
+            }),
+        );
+        assert_eq!(native_x11.screen_capture(), PermissionStatus::Granted);
+
+        let wayland = report_from_probes(false, None);
+        assert_eq!(wayland.accessibility(), PermissionStatus::Denied);
+        assert_eq!(wayland.screen_capture(), PermissionStatus::NotApplicable);
+        assert_eq!(wayland.input_post(), PermissionStatus::NotApplicable);
+    }
+
+    #[test]
+    fn os_doctor_delegate_ptr_impls() {
+        let d = FixedDoctor(DoctorReport::new(
+            PermissionStatus::Granted,
+            PermissionStatus::NotApplicable,
+            PermissionStatus::Denied,
+            PermissionStatus::NotApplicable,
+        ));
+        let r: &FixedDoctor = &d;
+        let b: Box<FixedDoctor> = Box::new(FixedDoctor(d.0.clone()));
+        let a: Arc<FixedDoctor> = Arc::new(FixedDoctor(d.0.clone()));
+        assert_eq!(OsDoctor::check(&r), d.0);
+        assert_eq!(OsDoctor::check(&b), d.0);
+        assert_eq!(OsDoctor::check(&a), d.0);
+    }
+}

@@ -5,6 +5,7 @@ pub mod error;
 pub mod platform;
 
 #[cfg(any(
+    feature = "doctor",
     feature = "ax",
     feature = "capture",
     feature = "clipboard",
@@ -24,6 +25,7 @@ macro_rules! delegate_ptr_impls {
     };
 }
 #[cfg(any(
+    feature = "doctor",
     feature = "ax",
     feature = "capture",
     feature = "clipboard",

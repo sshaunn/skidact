@@ -1,10 +1,9 @@
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use skidact_core::SharedBytes;
-use x11rb::connection::Connection as _;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, ImageFormat, Screen};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, ImageFormat, MapState, Screen};
 use x11rb::rust_connection::RustConnection;
 
 use crate::capture::linux_pixel::{PixelLayout, convert_zpixmap};
@@ -12,16 +11,23 @@ use crate::capture::{
     CaptureOptions, CaptureTarget, ColorSpace, DisplayBounds, DisplayId, DisplayInfo, RawFrame,
     ScreenCapture, plan_capture_frame,
 };
-use crate::error::{OsError, OsErrorKind};
+use crate::error::OsError;
+use crate::platform::linux_x11::{X11Pool, window_bounds};
 
 struct PooledX11 {
     conn: RustConnection,
     screen_num: usize,
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct NativeScreenCapture {
-    state: Arc<Mutex<Option<PooledX11>>>,
+    pool: Arc<X11Pool<PooledX11>>,
+}
+
+impl Default for NativeScreenCapture {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl fmt::Debug for NativeScreenCapture {
@@ -34,7 +40,9 @@ impl fmt::Debug for NativeScreenCapture {
 impl NativeScreenCapture {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            pool: Arc::new(X11Pool::new(Self::connect, "capture connection")),
+        }
     }
 
     fn connect() -> Result<PooledX11, OsError> {
@@ -45,42 +53,17 @@ impl NativeScreenCapture {
         }
         Ok(PooledX11 { conn, screen_num })
     }
-
-    fn with_conn<T>(
-        &self,
-        mut f: impl FnMut(&RustConnection, usize) -> Result<T, OsError>,
-    ) -> Result<T, OsError> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| OsError::action_failed("capture connection lock poisoned"))?;
-        if guard.is_none() {
-            *guard = Some(Self::connect()?);
-        }
-        if let Some(ref pooled) = *guard {
-            match f(&pooled.conn, pooled.screen_num) {
-                Ok(v) => return Ok(v),
-                Err(e) if e.kind() == OsErrorKind::ActionFailed => {
-                    *guard = None;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        let pooled = Self::connect()?;
-        let res = f(&pooled.conn, pooled.screen_num);
-        *guard = Some(pooled);
-        res
-    }
 }
 
 impl ScreenCapture for NativeScreenCapture {
     fn is_permitted(&self) -> bool {
-        self.with_conn(|_, _| Ok(())).is_ok()
+        self.pool.with_conn_retry_disconnect(|_| Ok(())).is_ok()
     }
 
     fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        self.with_conn(|conn, screen_num| {
-            let screen = x11_screen(conn, screen_num)?;
+        self.pool.with_conn_retry_disconnect(|pooled| {
+            let conn = &pooled.conn;
+            let screen = x11_screen(conn, pooled.screen_num)?;
             let root = screen.root;
             let scale_milli = read_scale_factor_milli(conn, root);
             let primary_out = conn
@@ -122,12 +105,14 @@ impl ScreenCapture for NativeScreenCapture {
     }
 
     fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError> {
+        let opts = options.clamp();
         let displays = match target {
             CaptureTarget::Display(_) => Some(self.active_displays()?),
             CaptureTarget::Window(_) => None,
         };
-        self.with_conn(|conn, screen_num| {
-            let screen = x11_screen(conn, screen_num)?;
+        self.pool.with_conn_retry_disconnect(|pooled| {
+            let conn = &pooled.conn;
+            let screen = x11_screen(conn, pooled.screen_num)?;
             let root = screen.root;
 
             let (drawable, local_x, local_y, plan, scale_milli) = match target {
@@ -137,8 +122,7 @@ impl ScreenCapture for NativeScreenCapture {
                         .and_then(|ds| ds.iter().find(|d| d.id() == did))
                         .ok_or_else(|| OsError::invalid_input("unknown display id"))?;
                     let b = disp.bounds_points();
-                    let plan =
-                        plan_capture_frame(b.x(), b.y(), b.width(), b.height(), 1.0, &options)?;
+                    let plan = plan_capture_frame(b.x(), b.y(), b.width(), b.height(), 1.0, &opts)?;
                     (
                         root,
                         plan.content_rect.x(),
@@ -148,7 +132,7 @@ impl ScreenCapture for NativeScreenCapture {
                     )
                 }
                 CaptureTarget::Window(wid) => {
-                    let (win, lx, ly, plan) = plan_window_capture(conn, screen, wid, &options)?;
+                    let (win, lx, ly, plan) = plan_window_capture(conn, screen, wid, &opts)?;
                     (win, lx, ly, plan, read_scale_factor_milli(conn, root))
                 }
             };
@@ -175,18 +159,14 @@ impl ScreenCapture for NativeScreenCapture {
                 src_h,
                 plan.cap_w,
                 plan.cap_h,
-                options.pixel_format(),
+                opts.pixel_format(),
             )?;
-            let bytes_per_row = plan
-                .cap_w
-                .checked_mul(4)
-                .ok_or_else(|| OsError::action_failed("bytes_per_row overflow"))?;
 
             Ok(RawFrame::new(
                 plan.cap_w,
                 plan.cap_h,
-                bytes_per_row,
-                options.pixel_format(),
+                plan.bytes_per_row,
+                opts.pixel_format(),
                 ColorSpace::Srgb,
                 SharedBytes::from(buf),
             )
@@ -273,14 +253,16 @@ fn plan_window_capture(
         .ok()
         .filter(|&w| w != 0)
         .ok_or_else(OsError::window_not_found)?;
-    let geom = win_not_found(win_not_found(conn.get_geometry(win))?.reply())?;
-    let tr =
-        win_not_found(win_not_found(conn.translate_coordinates(win, screen.root, 0, 0))?.reply())?;
+    let attrs = win_not_found(win_not_found(conn.get_window_attributes(win))?.reply())?;
+    if attrs.map_state != MapState::VIEWABLE {
+        return Err(OsError::window_not_found());
+    }
+    let b = window_bounds(conn, screen.root, win)?;
 
-    let wx0 = i32::from(tr.dst_x);
-    let wy0 = i32::from(tr.dst_y);
-    let wx1 = wx0.saturating_add(i32::from(geom.width));
-    let wy1 = wy0.saturating_add(i32::from(geom.height));
+    let wx0 = b.x();
+    let wy0 = b.y();
+    let wx1 = wx0.saturating_add(i32::try_from(b.width()).unwrap_or(i32::MAX));
+    let wy1 = wy0.saturating_add(i32::try_from(b.height()).unwrap_or(i32::MAX));
     let vis_x0 = wx0.max(0);
     let vis_y0 = wy0.max(0);
     let vis_x1 = wx1.min(i32::from(screen.width_in_pixels));

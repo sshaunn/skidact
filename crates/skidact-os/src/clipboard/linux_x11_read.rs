@@ -6,8 +6,11 @@ use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{Atom, ConnectionExt as _, GetPropertyType, Property};
 use x11rb::rust_connection::RustConnection;
 
-use crate::clipboard::linux_x11::{Atoms, INCR_CHUNK_SIZE, INCR_TIMEOUT, READ_TIMEOUT};
+use crate::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES;
+use crate::clipboard::linux_x11::{Atoms, INCR_TIMEOUT, READ_TIMEOUT};
 use crate::error::OsError;
+
+const PROP_SLICE_WORDS: usize = 16 * 1024;
 
 fn poll_event_until<T>(
     conn: &RustConnection,
@@ -17,7 +20,7 @@ fn poll_event_until<T>(
 ) -> Result<T, OsError> {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(ev) = conn.poll_for_event()? {
+        if let Some(ev) = conn.poll_for_event().map_err(OsError::from_x11_conn)? {
             if let Some(res) = on_event(ev)? {
                 return Ok(res);
             }
@@ -30,6 +33,56 @@ fn poll_event_until<T>(
     }
 }
 
+fn read_property_full(
+    conn: &RustConnection,
+    win: u32,
+    prop_atom: Atom,
+    max_bytes: usize,
+) -> Result<(Atom, Vec<u8>), OsError> {
+    let mut offset_words: u32 = 0;
+    let mut buf = Vec::new();
+    let mut actual_type: Atom = 0;
+    loop {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        let req_words = u32::try_from((remaining / 4).saturating_add(1).min(PROP_SLICE_WORDS))
+            .unwrap_or(PROP_SLICE_WORDS as u32);
+        let rep = conn
+            .get_property(
+                false,
+                win,
+                prop_atom,
+                GetPropertyType::ANY,
+                offset_words,
+                req_words,
+            )
+            .map_err(OsError::from_x11_conn)?
+            .reply()
+            .map_err(OsError::from_x11_reply)?;
+        if rep.type_ != 0 {
+            actual_type = rep.type_;
+        }
+        let next_len = buf.len().saturating_add(rep.value.len());
+        let remaining_after = usize::try_from(rep.bytes_after).unwrap_or(usize::MAX);
+        if next_len > max_bytes || next_len.saturating_add(remaining_after) > max_bytes {
+            let _ = conn.delete_property(win, prop_atom);
+            let _ = conn.flush();
+            return Err(OsError::invalid_input(
+                "clipboard payload exceeds max_bytes",
+            ));
+        }
+        buf.extend_from_slice(&rep.value);
+        if rep.bytes_after == 0 || rep.value.is_empty() {
+            break;
+        }
+        let words_read = u32::try_from(rep.value.len().div_ceil(4)).unwrap_or(u32::MAX);
+        offset_words = offset_words.saturating_add(words_read);
+    }
+    conn.delete_property(win, prop_atom)
+        .map_err(OsError::from_x11_conn)?;
+    conn.flush().map_err(OsError::from_x11_conn)?;
+    Ok((actual_type, buf))
+}
+
 pub(crate) fn read_x11_selection(
     conn: &RustConnection,
     win: u32,
@@ -37,9 +90,16 @@ pub(crate) fn read_x11_selection(
     target: Atom,
     max_bytes: usize,
 ) -> Result<Option<(Atom, Vec<u8>)>, OsError> {
-    conn.delete_property(win, atoms.prop)?;
-    conn.convert_selection(win, atoms.clipboard, target, atoms.prop, CURRENT_TIME)?;
-    conn.flush()?;
+    while conn
+        .poll_for_event()
+        .map_err(OsError::from_x11_conn)?
+        .is_some()
+    {}
+    conn.delete_property(win, atoms.prop)
+        .map_err(OsError::from_x11_conn)?;
+    conn.convert_selection(win, atoms.clipboard, target, atoms.prop, CURRENT_TIME)
+        .map_err(OsError::from_x11_conn)?;
+    conn.flush().map_err(OsError::from_x11_conn)?;
 
     let (_tx, rx) = std::sync::mpsc::channel::<()>();
     let prop_atom = poll_event_until(conn, READ_TIMEOUT, &rx, |ev| {
@@ -56,22 +116,11 @@ pub(crate) fn read_x11_selection(
         return Ok(None);
     }
 
-    let max_words = u32::try_from((max_bytes / 4).saturating_add(1)).unwrap_or(u32::MAX / 4);
-    let prop = conn
-        .get_property(true, win, prop_atom, GetPropertyType::ANY, 0, max_words)?
-        .reply()?;
-    if prop.type_ != atoms.incr {
-        if prop.bytes_after > 0 || prop.value.len() > max_bytes {
-            return Err(OsError::invalid_input(
-                "clipboard payload exceeds max_bytes",
-            ));
-        }
-        return Ok(Some((prop.type_, prop.value)));
+    let (prop_type, prop_val) = read_property_full(conn, win, prop_atom, max_bytes)?;
+    if prop_type != atoms.incr {
+        return Ok(Some((prop_type, prop_val)));
     }
 
-    conn.flush()?;
-    let chunk_words =
-        u32::try_from((INCR_CHUNK_SIZE / 4).saturating_add(1)).unwrap_or(u32::MAX / 4);
     let (mut buf, mut actual_type) = (Vec::new(), target);
     poll_event_until(conn, INCR_TIMEOUT, &rx, |ev| {
         if let Event::PropertyNotify(pn) = ev
@@ -79,22 +128,15 @@ pub(crate) fn read_x11_selection(
             && pn.atom == prop_atom
             && pn.state == Property::NEW_VALUE
         {
-            let chunk = conn
-                .get_property(true, win, prop_atom, GetPropertyType::ANY, 0, chunk_words)?
-                .reply()?;
-            conn.flush()?;
-            if chunk.value.is_empty() {
+            let remaining = max_bytes.saturating_sub(buf.len());
+            let (chunk_type, chunk_val) = read_property_full(conn, win, prop_atom, remaining)?;
+            if chunk_val.is_empty() {
                 return Ok(Some(Some((actual_type, std::mem::take(&mut buf)))));
             }
-            if chunk.type_ != 0 {
-                actual_type = chunk.type_;
+            if chunk_type != 0 {
+                actual_type = chunk_type;
             }
-            if buf.len().saturating_add(chunk.value.len()) > max_bytes {
-                return Err(OsError::invalid_input(
-                    "INCR clipboard payload exceeds max_bytes",
-                ));
-            }
-            buf.extend_from_slice(&chunk.value);
+            buf.extend_from_slice(&chunk_val);
         }
         Ok(None)
     })
@@ -106,8 +148,19 @@ pub(crate) fn read_owner_tag(conn: &RustConnection, win: u32, atoms: &Atoms) -> 
     {
         return fnv1a_64(&ts) | 1;
     }
-    if let Ok(Some((_, text))) = read_x11_selection(conn, win, atoms, atoms.utf8_string, 4096) {
+    if let Ok(Some((_, text))) = read_x11_selection(
+        conn,
+        win,
+        atoms,
+        atoms.utf8_string,
+        DEFAULT_MAX_CLIPBOARD_BYTES,
+    ) {
         return fnv1a_64(&text) | 1;
+    }
+    if let Ok(Some((_, targets))) = read_x11_selection(conn, win, atoms, atoms.targets, 64 * 1024)
+        && !targets.is_empty()
+    {
+        return fnv1a_64(&targets) | 1;
     }
     0
 }

@@ -1300,10 +1300,6 @@ pub const fn skidact_os::error::OsError::watchdog_triggered() -> Self
 pub const fn skidact_os::error::OsError::window_not_found() -> Self
 pub fn skidact_os::error::OsError::with_message(skidact_os::error::OsErrorKind, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn skidact_os::error::OsError::with_source(skidact_os::error::OsErrorKind, impl core::convert::Into<alloc::string::String>, impl core::error::Error + core::marker::Send + core::marker::Sync + 'static) -> Self
-impl core::convert::From<x11rb::errors::ConnectionError> for skidact_os::error::OsError
-pub fn skidact_os::error::OsError::from(x11rb::errors::ConnectionError) -> Self
-impl core::convert::From<x11rb::errors::ReplyError> for skidact_os::error::OsError
-pub fn skidact_os::error::OsError::from(x11rb::errors::ReplyError) -> Self
 impl core::error::Error for skidact_os::error::OsError
 pub fn skidact_os::error::OsError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
 impl core::fmt::Debug for skidact_os::error::OsError

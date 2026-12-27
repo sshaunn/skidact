@@ -26,6 +26,7 @@ use crate::platform::linux_x11::intern_atom;
 pub(super) const READ_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const INCR_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const INCR_CHUNK_SIZE: usize = 64 * 1024;
+const MAX_ACTIVE_TRANSFERS: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Atoms {
@@ -58,13 +59,31 @@ impl Atoms {
     }
 }
 
-struct IncrTransfer {
+pub(crate) struct IncrTransfer {
     requestor: u32,
     property: Atom,
     target: Atom,
     data: SharedBytes,
     offset: usize,
     deadline: Instant,
+}
+
+pub(crate) type TransferMap = HashMap<(u32, Atom), IncrTransfer>;
+
+fn reset_requestor_mask(conn: &RustConnection, requestor: u32) {
+    let _ = conn.change_window_attributes(
+        requestor,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+    );
+    let _ = conn.flush();
+}
+
+pub(crate) fn clear_transfers(conn: &RustConnection, transfers: &Mutex<TransferMap>) {
+    if let Ok(mut guard) = transfers.lock() {
+        for (_, t) in guard.drain() {
+            reset_requestor_mask(conn, t.requestor);
+        }
+    }
 }
 
 pub(crate) fn create_hidden_window(conn: &RustConnection, root: u32) -> Result<u32, OsError> {
@@ -84,8 +103,9 @@ pub(crate) fn create_hidden_window(conn: &RustConnection, root: u32) -> Result<u
         WindowClass::INPUT_ONLY,
         0,
         &aux,
-    )?;
-    conn.flush()?;
+    )
+    .map_err(OsError::from_x11_conn)?;
+    conn.flush().map_err(OsError::from_x11_conn)?;
     Ok(win)
 }
 
@@ -94,25 +114,43 @@ pub(crate) fn owner_loop(
     owner_win: u32,
     atoms: Atoms,
     entries: Arc<Mutex<Vec<ClipboardEntry>>>,
+    transfers: Arc<Mutex<TransferMap>>,
     revision: Arc<AtomicU64>,
     we_own: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
-    let mut transfers: HashMap<(u32, Atom), IncrTransfer> = HashMap::new();
     while !stop.load(Ordering::Acquire) {
         let Ok(ev) = conn.wait_for_event() else { break };
         let now = Instant::now();
-        transfers.retain(|_, t| t.deadline > now);
+        if let Ok(mut t_guard) = transfers.lock() {
+            let expired: Vec<(u32, Atom)> = t_guard
+                .iter()
+                .filter(|(_, t)| t.deadline <= now)
+                .map(|(k, _)| *k)
+                .collect();
+            for k in expired {
+                if let Some(t) = t_guard.remove(&k)
+                    && !t_guard.values().any(|o| o.requestor == t.requestor)
+                {
+                    reset_requestor_mask(&conn, t.requestor);
+                }
+            }
+        }
         match ev {
             Event::SelectionRequest(req) => {
-                handle_selection_request(&conn, &atoms, &entries, &req, &mut transfers);
+                if let Ok(mut t_guard) = transfers.lock() {
+                    let rev = revision.load(Ordering::Acquire);
+                    handle_selection_request(&conn, &atoms, &entries, &req, rev, &mut t_guard);
+                }
             }
             Event::PropertyNotify(pn) if pn.state == Property::DELETE => {
-                advance_incr_transfer(&conn, &mut transfers, pn.window, pn.atom);
+                if let Ok(mut t_guard) = transfers.lock() {
+                    advance_incr_transfer(&conn, &mut t_guard, pn.window, pn.atom);
+                }
             }
             Event::SelectionClear(clr) if clr.selection == atoms.clipboard => {
                 we_own.store(false, Ordering::Release);
-                transfers.clear();
+                clear_transfers(&conn, &transfers);
                 revision.fetch_add(1, Ordering::AcqRel);
             }
             Event::ClientMessage(msg) if msg.window == owner_win && msg.type_ == atoms.stop => {
@@ -121,11 +159,12 @@ pub(crate) fn owner_loop(
             _ => {}
         }
     }
+    clear_transfers(&conn, &transfers);
 }
 
 fn advance_incr_transfer(
     conn: &RustConnection,
-    transfers: &mut HashMap<(u32, Atom), IncrTransfer>,
+    transfers: &mut TransferMap,
     window: u32,
     atom: Atom,
 ) {
@@ -145,7 +184,11 @@ fn advance_incr_transfer(
     }
     let _ = conn.change_property8(PropMode::REPLACE, t.requestor, t.property, t.target, &[]);
     let _ = conn.flush();
-    transfers.remove(&(window, atom));
+    if let Some(done) = transfers.remove(&(window, atom))
+        && !transfers.values().any(|o| o.requestor == done.requestor)
+    {
+        reset_requestor_mask(conn, done.requestor);
+    }
 }
 
 fn handle_selection_request(
@@ -153,7 +196,8 @@ fn handle_selection_request(
     atoms: &Atoms,
     entries: &Mutex<Vec<ClipboardEntry>>,
     req: &SelectionRequestEvent,
-    transfers: &mut HashMap<(u32, Atom), IncrTransfer>,
+    revision: u64,
+    transfers: &mut TransferMap,
 ) {
     let prop = if req.property == 0 {
         req.target
@@ -163,7 +207,7 @@ fn handle_selection_request(
     let mut served = false;
     if let Ok(guard) = entries.lock() {
         if req.target == atoms.targets {
-            let mut list: Vec<u32> = vec![atoms.targets];
+            let mut list: Vec<u32> = vec![atoms.targets, atoms.timestamp];
             for e in guard.iter() {
                 if e.mime() == "text/plain" {
                     list.extend_from_slice(&[
@@ -173,10 +217,8 @@ fn handle_selection_request(
                         atoms.text,
                         Atom::from(AtomEnum::STRING),
                     ]);
-                } else if let Ok(c) = conn.intern_atom(false, e.mime().as_bytes())
-                    && let Ok(r) = c.reply()
-                {
-                    list.push(r.atom);
+                } else if let Ok(atom) = intern_atom(conn, e.mime().as_bytes()) {
+                    list.push(atom);
                 }
             }
             let _ = conn.change_property32(
@@ -187,9 +229,32 @@ fn handle_selection_request(
                 &list,
             );
             served = true;
+        } else if req.target == atoms.timestamp {
+            let ts = u32::try_from(revision & u64::from(u32::MAX))
+                .unwrap_or(1)
+                .max(1);
+            let _ = conn.change_property32(
+                PropMode::REPLACE,
+                req.requestor,
+                prop,
+                AtomEnum::INTEGER,
+                &[ts],
+            );
+            served = true;
         } else if let Some(entry) = find_matching_entry(conn, atoms, &guard, req.target) {
             let data = entry.data();
             if data.len() > INCR_CHUNK_SIZE {
+                if !transfers.contains_key(&(req.requestor, prop))
+                    && transfers.len() >= MAX_ACTIVE_TRANSFERS
+                    && let Some(evict_key) = transfers
+                        .iter()
+                        .min_by_key(|(_, t)| t.deadline)
+                        .map(|(k, _)| *k)
+                    && let Some(evicted) = transfers.remove(&evict_key)
+                    && !transfers.values().any(|o| o.requestor == evicted.requestor)
+                {
+                    reset_requestor_mask(conn, evicted.requestor);
+                }
                 let _ = conn.change_window_attributes(
                     req.requestor,
                     &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),

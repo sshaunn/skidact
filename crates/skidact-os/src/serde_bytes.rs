@@ -129,55 +129,26 @@ pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SharedBytes
 
 #[cfg(feature = "clipboard")]
 pub(crate) mod option {
-    use core::fmt;
-
-    use serde::de::{Error as DeError, Visitor};
-    use serde::{Deserializer, Serialize, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use skidact_core::SharedBytes;
 
-    struct Wrap<'a>(&'a SharedBytes);
-
-    impl Serialize for Wrap<'_> {
-        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-            super::serialize(self.0, s)
-        }
-    }
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    struct OptHelper(#[serde(with = "super")] SharedBytes);
 
     pub(crate) fn serialize<S: Serializer>(
         val: &Option<SharedBytes>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         match val {
-            Some(b) => s.serialize_some(&Wrap(b)),
+            Some(b) => s.serialize_some(&OptHelper(b.clone())),
             None => s.serialize_none(),
-        }
-    }
-
-    struct OptVisitor;
-
-    impl<'de> Visitor<'de> for OptVisitor {
-        type Value = Option<SharedBytes>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("null, a base64 string, or a byte sequence")
-        }
-
-        fn visit_none<E: DeError>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E: DeError>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            super::deserialize(d).map(Some)
         }
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<Option<SharedBytes>, D::Error> {
-        d.deserialize_option(OptVisitor)
+        Option::<OptHelper>::deserialize(d).map(|opt| opt.map(|h| h.0))
     }
 }

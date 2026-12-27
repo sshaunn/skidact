@@ -1,16 +1,105 @@
-use std::collections::HashMap;
-
 use crate::ax::{
-    AxAction, AxBounds, AxFilter, AxNode, AxSnapshot, BackgroundAx, ElementHandle, WalkBudget,
-    WindowId, WindowInfo, handle_identity_matches,
+    AxAction, AxBounds, AxFilter, AxNode, AxSnapshot, AxValue, AxWalkBackend, BackgroundAx,
+    ElementHandle, WalkBudget, WindowId, WindowInfo, handle_identity_matches, sanitize_text,
+    walk_and_snapshot,
 };
 use crate::error::OsError;
-use crate::mock::ax_walk::walk_mock;
 use crate::mock::{MockHandle, MockOs, MockOsState, RecordedAxAction};
 
 mock_lock!(pub(crate) MockOs, MockOsState, "mock lock poisoned");
 
+struct MockWalkBackend;
+
+impl AxWalkBackend for MockWalkBackend {
+    type Node<'a> = &'a AxNode;
+    type Handle = MockHandle;
+
+    fn default_role(&self) -> &'static str {
+        "AXWindow"
+    }
+
+    fn role_and_subrole(&self, node: &&AxNode) -> (String, Option<String>) {
+        (node.role().to_string(), node.subrole().map(str::to_owned))
+    }
+
+    fn actions(&self, node: &&AxNode) -> Vec<String> {
+        node.actions().to_vec()
+    }
+
+    fn raw_title(&self, node: &&AxNode) -> Option<String> {
+        node.title().map(str::to_owned)
+    }
+
+    fn raw_identifier(&self, node: &&AxNode) -> Option<String> {
+        node.identifier().map(str::to_owned)
+    }
+
+    fn make_handle(
+        &self,
+        node: &&AxNode,
+        window: WindowId,
+        role: &str,
+        raw_title: &Option<String>,
+        raw_id: &Option<String>,
+        _max_text_bytes: usize,
+    ) -> MockHandle {
+        MockHandle {
+            window,
+            node: (*node).clone(),
+            expected_role: role.to_string(),
+            expected_raw_title: raw_title.clone(),
+            expected_identifier: raw_id.clone(),
+            live_role: role.to_string(),
+            live_title: raw_title.clone(),
+            live_identifier: raw_id.clone(),
+        }
+    }
+
+    fn children<'a>(&self, node: &Self::Node<'a>) -> Vec<Self::Node<'a>> {
+        node.children().iter().collect()
+    }
+
+    fn has_children(&self, node: &&AxNode) -> bool {
+        !node.children().is_empty()
+    }
+
+    fn populate_node(
+        &self,
+        node: &&AxNode,
+        base: AxNode,
+        role: &str,
+        raw_title: Option<&str>,
+        raw_id: Option<&str>,
+        max_text_bytes: usize,
+    ) -> AxNode {
+        let san = |s: &str| sanitize_text(role, s, max_text_bytes);
+        let typed_value = node.typed_value().map(|tv| match tv {
+            AxValue::Text(s) => AxValue::Text(san(s)),
+            other => other.clone(),
+        });
+        base.with_title(raw_title.map(san))
+            .with_value(node.value().map(san))
+            .with_typed_value(typed_value)
+            .with_bounds(node.bounds())
+            .with_identifier(raw_id.map(san))
+            .with_enabled(node.enabled())
+            .with_selected(node.selected())
+            .with_placeholder(node.placeholder().map(san))
+            .with_help(node.help().map(san))
+            .with_url(node.url().map(san))
+            .with_focused(node.focused())
+    }
+}
+
 impl MockOs {
+    fn lock_trusted(&self) -> Result<std::sync::MutexGuard<'_, MockOsState>, OsError> {
+        let g = self.lock()?;
+        if !g.ax.trusted {
+            return Err(OsError::not_trusted());
+        }
+        Ok(g)
+    }
+
     fn snapshot_node(
         g: &mut MockOsState,
         window: WindowId,
@@ -19,16 +108,14 @@ impl MockOs {
         filter: Option<&AxFilter>,
         merge: bool,
     ) -> AxSnapshot {
-        let mut budget = WalkBudget::new(window, bounds, filter, &mut g.ax.epoch, g.ax.config);
-        let mut handles: HashMap<String, (u64, usize, MockHandle)> = HashMap::new();
-        let root = walk_mock(node, 1, &mut budget, &mut handles);
-        budget.finish_snapshot(
+        let budget = WalkBudget::new(window, bounds, filter, &mut g.ax.epoch, g.ax.config);
+        walk_and_snapshot(
+            &MockWalkBackend,
+            &node,
+            budget,
             &mut g.ax.handles,
-            handles,
             g.ax.config,
             merge,
-            root,
-            "AXWindow",
         )
     }
 
@@ -38,10 +125,7 @@ impl MockOs {
         bounds: AxBounds,
         filter: Option<&AxFilter>,
     ) -> Result<AxSnapshot, OsError> {
-        let mut g = self.lock()?;
-        if !g.ax.trusted {
-            return Err(OsError::not_trusted());
-        }
+        let mut g = self.lock_trusted()?;
         let node =
             g.ax.trees
                 .get(&window)
@@ -59,10 +143,7 @@ impl BackgroundAx for MockOs {
     }
 
     fn list_windows(&self, pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
-        let g = self.lock()?;
-        if !g.ax.trusted {
-            return Err(OsError::not_trusted());
-        }
+        let g = self.lock_trusted()?;
         if g.ax.fail_list_windows {
             return Err(OsError::action_failed("injected list_windows fault"));
         }
@@ -83,10 +164,7 @@ impl BackgroundAx for MockOs {
         handle: &ElementHandle,
         bounds: AxBounds,
     ) -> Result<AxSnapshot, OsError> {
-        let mut g = self.lock()?;
-        if !g.ax.trusted {
-            return Err(OsError::not_trusted());
-        }
+        let mut g = self.lock_trusted()?;
         let (window, node) =
             g.ax.handles
                 .get(handle.as_str())
@@ -108,10 +186,7 @@ impl BackgroundAx for MockOs {
     }
 
     fn perform(&self, handle: &ElementHandle, action: AxAction) -> Result<(), OsError> {
-        let mut g = self.lock()?;
-        if !g.ax.trusted {
-            return Err(OsError::not_trusted());
-        }
+        let mut g = self.lock_trusted()?;
         if g.ax.fail_perform {
             return Err(OsError::action_failed("injected perform fault"));
         }
@@ -148,10 +223,7 @@ impl BackgroundAx for MockOs {
     }
 
     fn focused_app_pid(&self) -> Result<Option<i32>, OsError> {
-        let g = self.lock()?;
-        if !g.ax.trusted {
-            return Err(OsError::not_trusted());
-        }
+        let g = self.lock_trusted()?;
         Ok(g.ax.focused_pid)
     }
 }

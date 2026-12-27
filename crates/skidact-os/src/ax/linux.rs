@@ -1,14 +1,15 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use crate::ax::AxConfig;
 use crate::ax::linux_actions::handle_perform;
-use crate::ax::linux_walk::{WorkerState, handle_snapshot, handle_snapshot_subtree};
+use crate::ax::linux_walk::{LinuxWorkerState, handle_snapshot, handle_snapshot_subtree};
 use crate::ax::linux_win::{focused_app_pid_impl, list_windows_impl};
-use crate::ax::worker::{AxBackend, AxCmd};
+use crate::ax::worker::AxBackend;
+use crate::ax::{AxAction, AxBounds, AxConfig, AxFilter, AxSnapshot, WindowId, WindowInfo};
+use crate::error::OsError;
 
 pub(crate) struct LinuxAxBackend {
-    state: WorkerState,
+    state: LinuxWorkerState,
 }
 
 impl AxBackend for LinuxAxBackend {
@@ -20,51 +21,38 @@ impl AxBackend for LinuxAxBackend {
 
     fn init(config: AxConfig, cancel: Arc<AtomicBool>) -> Self {
         Self {
-            state: WorkerState::new(config, cancel),
+            state: LinuxWorkerState::new(config, cancel),
         }
     }
 
-    fn dispatch(&mut self, cmd: AxCmd, call_cancel: &AtomicBool) {
-        match cmd {
-            AxCmd::ListWindows { pid_filter, reply } => {
-                let _ = reply.send(list_windows_impl(pid_filter));
-            }
-            AxCmd::Snapshot {
-                window,
-                bounds,
-                filter,
-                reply,
-            } => {
-                let _ = reply.send(handle_snapshot(
-                    &mut self.state,
-                    window,
-                    bounds,
-                    filter.as_ref(),
-                    call_cancel,
-                ));
-            }
-            AxCmd::SnapshotSubtree {
-                handle,
-                bounds,
-                reply,
-            } => {
-                let _ = reply.send(handle_snapshot_subtree(
-                    &mut self.state,
-                    &handle,
-                    bounds,
-                    call_cancel,
-                ));
-            }
-            AxCmd::Perform {
-                handle,
-                action,
-                reply,
-            } => {
-                let _ = reply.send(handle_perform(&mut self.state, &handle, action));
-            }
-            AxCmd::FocusedAppPid { reply } => {
-                let _ = reply.send(focused_app_pid_impl());
-            }
-        }
+    fn list_windows(&mut self, pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
+        list_windows_impl(pid_filter)
+    }
+
+    fn snapshot(
+        &mut self,
+        window: WindowId,
+        bounds: AxBounds,
+        filter: Option<&AxFilter>,
+        call_cancel: &AtomicBool,
+    ) -> Result<AxSnapshot, OsError> {
+        handle_snapshot(&mut self.state, window, bounds, filter, call_cancel)
+    }
+
+    fn snapshot_subtree(
+        &mut self,
+        handle: &str,
+        bounds: AxBounds,
+        call_cancel: &AtomicBool,
+    ) -> Result<AxSnapshot, OsError> {
+        handle_snapshot_subtree(&mut self.state, handle, bounds, call_cancel)
+    }
+
+    fn perform(&mut self, handle: &str, action: AxAction) -> Result<(), OsError> {
+        handle_perform(&mut self.state, handle, action)
+    }
+
+    fn focused_app_pid(&mut self) -> Result<Option<i32>, OsError> {
+        focused_app_pid_impl()
     }
 }

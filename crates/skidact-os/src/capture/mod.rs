@@ -36,7 +36,7 @@ pub(crate) struct CapturePlan {
     pub content_rect: DisplayBounds,
     #[cfg(any(target_os = "macos", feature = "mock"))]
     pub scale_factor_milli: u32,
-    #[cfg(feature = "mock")]
+    #[cfg(any(target_os = "linux", feature = "mock"))]
     pub bytes_per_row: u32,
     #[cfg(feature = "mock")]
     pub total_bytes: usize,
@@ -115,7 +115,7 @@ pub(crate) fn plan_capture_frame(
         content_rect,
         #[cfg(any(target_os = "macos", feature = "mock"))]
         scale_factor_milli: (scale * 1000.0).round().max(1000.0) as u32,
-        #[cfg(feature = "mock")]
+        #[cfg(any(target_os = "linux", feature = "mock"))]
         bytes_per_row,
         #[cfg(feature = "mock")]
         total_bytes,

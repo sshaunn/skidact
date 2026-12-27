@@ -936,10 +936,10 @@ mod clipboard_e2e {
         );
         let incomplete = cb.snapshot(2).expect("truncated snapshot");
         assert!(!incomplete.complete());
-        assert!(
-            !cb.restore_if_unchanged(&incomplete)
-                .expect("incomplete restore returns false")
-        );
+        let inc_err = cb
+            .restore_if_unchanged(&incomplete)
+            .expect_err("incomplete restore returns InvalidInput");
+        assert_eq!(inc_err.kind(), skidact_os::error::OsErrorKind::InvalidInput);
 
         // A7: CAS restore_if_change_count after intermediate write_text.
         let c_orig = cb

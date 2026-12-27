@@ -1,6 +1,6 @@
 [package]
 name = "skidact-os"
-version = "0.14.0"
+version = "0.14.1"
 edition.workspace = true
 license-file = "LICENSE"
 rust-version = "1.88"
@@ -30,7 +30,7 @@ test-util = ["mock"]
 mock = []
 
 [dependencies]
-skidact-core = { path = "../skidact-core", version = "1.0.0-rc.2", optional = true }
+skidact-core = { path = "../skidact-core", version = "1.0.0-rc.4", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

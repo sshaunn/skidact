@@ -180,8 +180,8 @@ impl McpHost {
         let approval_id = PendingApprovalStore::<McpApprovalMeta>::new_approval_id()
             .map_err(|e| e.to_string())?;
         let expires_at = now_s.saturating_add(MAX_APPROVAL_TTL_S);
-        let digest = action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id)
-            .map_err(|e| format!("StrictJsonError: {e}"))?;
+        let digest =
+            compute_action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id)?;
         let challenge = ApprovalChallenge {
             approval_id: approval_id.clone(),
             tool_name: name.clone(),
@@ -263,15 +263,25 @@ fn decode_strict_rpc<T: DeserializeOwned>(body: &[u8], label: &str) -> Result<T,
     serde_json::from_str(&canon).map_err(|e| format!("{label}: {e}"))
 }
 
+fn compute_action_digest(
+    peer: &NodeId,
+    tool_name: &str,
+    schema_hash: &[u8; 32],
+    canon_args: &str,
+    approval_id: &str,
+) -> Result<[u8; 32], String> {
+    action_digest(peer, tool_name, schema_hash, canon_args, approval_id)
+        .map_err(|e| format!("StrictJsonError: {e}"))
+}
+
 fn approval_topic(p: &PendingApproval<McpApprovalMeta>) -> Result<String, String> {
-    let d = action_digest(
+    let d = compute_action_digest(
         &p.peer_id(),
         p.action_name(),
         p.schema_hash(),
         &p.meta().canon_args,
         p.approval_id(),
-    )
-    .map_err(|e| format!("StrictJsonError: {e}"))?;
+    )?;
     Ok(action_topic(&d))
 }
 

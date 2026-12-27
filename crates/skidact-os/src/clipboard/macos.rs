@@ -291,7 +291,7 @@ impl Clipboard for MacOsClipboard {
         expected_revision: ClipboardRevision,
     ) -> Result<bool, OsError> {
         if !snapshot.complete() {
-            return Ok(false);
+            return Err(OsError::invalid_input("incomplete clipboard snapshot"));
         }
         self.with_locked_pb(|pb| {
             if pb_rev(pb) != expected_revision {

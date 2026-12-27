@@ -1,17 +1,18 @@
 use crate::ax::AxAction;
 use crate::error::OsError;
 
-use super::linux_walk::{
+use super::linux_atspi::{
     IFACE_ACCESSIBLE, IFACE_ACTION, IFACE_COMPONENT, IFACE_EDITABLE_TEXT, IFACE_VALUE,
-    STATE_CHECKED, WorkerState, has_state, proxy, resolve_and_verify_handle,
+    STATE_CHECKED, has_state, proxy,
 };
+use super::linux_walk::{LinuxWorkerState, resolve_and_verify_handle};
 
 fn act_err(label: &str, e: impl std::fmt::Display) -> OsError {
     OsError::action_failed(format!("{label}: {e}"))
 }
 
 pub(crate) fn handle_perform(
-    state: &mut WorkerState,
+    state: &mut LinuxWorkerState,
     handle: &str,
     action: AxAction,
 ) -> Result<(), OsError> {

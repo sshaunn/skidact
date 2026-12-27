@@ -73,22 +73,13 @@ mock_lock!(
 );
 
 fn append_mock_sensitivity(entries: &mut Vec<ClipboardEntry>, sensitivity: ClipboardSensitivity) {
-    match sensitivity {
-        ClipboardSensitivity::Normal => {}
-        ClipboardSensitivity::Transient => entries.push(ClipboardEntry::new(
-            TRANSIENT_MIME,
-            SharedBytes::from_static(b""),
-        )),
-        ClipboardSensitivity::Concealed => {
-            entries.push(ClipboardEntry::new(
-                CONCEALED_MIME,
-                SharedBytes::from_static(b""),
-            ));
-            entries.push(ClipboardEntry::new(
-                TRANSIENT_MIME,
-                SharedBytes::from_static(b""),
-            ));
-        }
+    let markers: &[&str] = match sensitivity {
+        ClipboardSensitivity::Normal => &[],
+        ClipboardSensitivity::Transient => &[TRANSIENT_MIME],
+        ClipboardSensitivity::Concealed => &[CONCEALED_MIME, TRANSIENT_MIME],
+    };
+    for mime in markers {
+        entries.push(ClipboardEntry::new(*mime, SharedBytes::from_static(b"")));
     }
 }
 
@@ -163,21 +154,6 @@ impl Clipboard for MockClipboard {
         Ok(ClipboardRevision::from_raw(g.revision))
     }
 
-    fn write_text(
-        &self,
-        text: &str,
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        validate_clipboard_len(text.len(), "clipboard text")?;
-        self.write_entries_with_options(
-            &[ClipboardEntry::new(
-                TEXT_PLAIN_MIME,
-                SharedBytes::from(text.as_bytes().to_vec()),
-            )],
-            options,
-        )
-    }
-
     fn clear(&self) -> Result<ClipboardRevision, OsError> {
         let mut g = self.lock()?;
         g.revision = g.revision.saturating_add(1);
@@ -215,7 +191,7 @@ impl Clipboard for MockClipboard {
         expected_revision: ClipboardRevision,
     ) -> Result<bool, OsError> {
         if !snapshot.complete() {
-            return Ok(false);
+            return Err(OsError::invalid_input("incomplete clipboard snapshot"));
         }
         let mut g = self.lock()?;
         if ClipboardRevision::from_raw(g.revision) != expected_revision {

@@ -4,13 +4,14 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, MapState};
 use x11rb::rust_connection::RustConnection;
 use zbus::blocking::Connection;
 
-use super::linux_walk::{
+use super::linux_atspi::{
     ATSPI_REGISTRY_BUS, ATSPI_ROOT_PATH, IFACE_ACCESSIBLE, bus_pid, get_children, read_extents,
     read_prop_str,
 };
+use crate::ax::sanitize::sanitize_text;
 use crate::ax::{WindowBounds, WindowId, WindowInfo};
 use crate::error::OsError;
-use crate::platform::linux_x11::{connect_x11_root, intern_atom};
+use crate::platform::linux_x11::{connect_x11_root, intern_atom, window_bounds};
 
 const TREE_FALLBACK_MAX_DEPTH: usize = 3;
 const TREE_FALLBACK_MAX_WINDOWS: usize = 4096;
@@ -56,7 +57,7 @@ pub(crate) fn list_windows_impl(pid_filter: Option<i32>) -> Result<Vec<WindowInf
         let title = read_window_title(&conn, win, &atoms);
         let app_name = read_x11_class(&conn, win).unwrap_or_default();
         let bounds =
-            read_x11_bounds(&conn, root, win).unwrap_or_else(|| crate::Rect::new(0, 0, 0, 0));
+            window_bounds(&conn, root, win).unwrap_or_else(|_| crate::Rect::new(0, 0, 0, 0));
         windows.push(WindowInfo::new(
             WindowId::new(pid, u64::from(win)),
             title,
@@ -80,7 +81,7 @@ pub(crate) fn lookup_x11_window(window: WindowId) -> Result<Option<X11WindowMeta
     }
     let atoms = X11Atoms::intern(&conn)?;
     let title = read_window_title(&conn, xwin, &atoms);
-    let bounds = read_x11_bounds(&conn, root, xwin).unwrap_or_else(|| crate::Rect::new(0, 0, 0, 0));
+    let bounds = window_bounds(&conn, root, xwin).unwrap_or_else(|_| crate::Rect::new(0, 0, 0, 0));
 
     let candidates = enumerate_candidate_windows(&conn, root, atoms.client_list)?;
     let same_pid: Vec<u32> = candidates
@@ -103,8 +104,10 @@ pub(crate) fn focused_app_pid_impl() -> Result<Option<i32>, OsError> {
     let atom_active = intern_atom(&conn, b"_NET_ACTIVE_WINDOW")?;
     let atom_pid = intern_atom(&conn, b"_NET_WM_PID")?;
     let active = conn
-        .get_property(false, root, atom_active, AtomEnum::WINDOW, 0, 1)?
-        .reply()?;
+        .get_property(false, root, atom_active, AtomEnum::WINDOW, 0, 1)
+        .map_err(OsError::from_x11_conn)?
+        .reply()
+        .map_err(OsError::from_x11_reply)?;
     let Some(win) = active
         .value32()
         .and_then(|mut it| it.next())
@@ -121,8 +124,10 @@ fn enumerate_candidate_windows(
     atom_client_list: u32,
 ) -> Result<Vec<u32>, OsError> {
     let reply = conn
-        .get_property(false, root, atom_client_list, AtomEnum::WINDOW, 0, 4096)?
-        .reply()?;
+        .get_property(false, root, atom_client_list, AtomEnum::WINDOW, 0, 4096)
+        .map_err(OsError::from_x11_conn)?
+        .reply()
+        .map_err(OsError::from_x11_reply)?;
     let mut wins: Vec<u32> = reply.value32().into_iter().flatten().collect();
     if wins.is_empty() {
         // Reparented WM frames sit between root and client windows; walk bounded depth.
@@ -180,6 +185,7 @@ fn read_window_pid(conn: &impl ConnectionExt, win: u32, atom_pid: u32) -> Option
 fn read_window_title(conn: &impl ConnectionExt, win: u32, atoms: &X11Atoms) -> String {
     read_x11_str(conn, win, atoms.net_name, atoms.utf8)
         .or_else(|| read_x11_str(conn, win, AtomEnum::WM_NAME.into(), AtomEnum::STRING.into()))
+        .map(|s| sanitize_text("AXWindow", &s, 512))
         .unwrap_or_default()
 }
 
@@ -204,22 +210,7 @@ fn read_x11_class(conn: &impl ConnectionExt, win: u32) -> Option<String> {
     parts
         .get(1)
         .or_else(|| parts.first())
-        .map(|s| String::from_utf8_lossy(s).into_owned())
-}
-
-fn read_x11_bounds(conn: &impl ConnectionExt, root: u32, win: u32) -> Option<crate::Rect> {
-    let geom = conn.get_geometry(win).ok()?.reply().ok()?;
-    let tr = conn
-        .translate_coordinates(win, root, 0, 0)
-        .ok()?
-        .reply()
-        .ok()?;
-    Some(crate::Rect::new(
-        i32::from(tr.dst_x),
-        i32::from(tr.dst_y),
-        u32::from(geom.width),
-        u32::from(geom.height),
-    ))
+        .map(|s| sanitize_text("AXApplication", &String::from_utf8_lossy(s), 512))
 }
 
 fn bounds_distance(a: WindowBounds, b: crate::Rect) -> u64 {
@@ -230,6 +221,22 @@ fn bounds_distance(a: WindowBounds, b: crate::Rect) -> u64 {
     u64::from(dx) + u64::from(dy) + u64::from(dw) + u64::from(dh)
 }
 
+fn score_atspi_window(
+    title_match: bool,
+    dist: u64,
+    idx: usize,
+    same_pid_index: usize,
+) -> Option<(u8, Reverse<u64>, u8)> {
+    if !title_match && dist == u64::MAX {
+        return None;
+    }
+    Some((
+        u8::from(title_match),
+        Reverse(dist),
+        u8::from(idx == same_pid_index),
+    ))
+}
+
 fn match_atspi_window(
     conn: &Connection,
     wins: Vec<(String, String)>,
@@ -237,18 +244,16 @@ fn match_atspi_window(
 ) -> Result<(String, String), OsError> {
     wins.into_iter()
         .enumerate()
-        .max_by_key(|(idx, (w_bus, w_path))| {
+        .filter_map(|(idx, (w_bus, w_path))| {
             let title_match = !meta.title.is_empty()
-                && read_prop_str(conn, w_bus, w_path, IFACE_ACCESSIBLE, "Name").as_deref()
+                && read_prop_str(conn, &w_bus, &w_path, IFACE_ACCESSIBLE, "Name").as_deref()
                     == Some(meta.title.as_str());
-            let dist = read_extents(conn, w_bus, w_path)
+            let dist = read_extents(conn, &w_bus, &w_path)
                 .map_or(u64::MAX, |ext| bounds_distance(ext, meta.bounds));
-            (
-                u8::from(title_match),
-                Reverse(dist),
-                u8::from(*idx == meta.same_pid_index),
-            )
+            let score = score_atspi_window(title_match, dist, idx, meta.same_pid_index)?;
+            Some((score, (w_bus, w_path)))
         })
+        .max_by_key(|(score, _)| *score)
         .map(|(_, w)| w)
         .ok_or_else(OsError::window_not_found)
 }
@@ -287,4 +292,16 @@ pub(crate) fn find_window_root(
         .into_iter()
         .nth(idx)
         .ok_or_else(OsError::window_not_found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn score_atspi_window_fails_closed_when_no_title_or_bounds_match() {
+        assert!(score_atspi_window(false, u64::MAX, 0, 0).is_none());
+        assert!(score_atspi_window(true, u64::MAX, 0, 0).is_some());
+        assert!(score_atspi_window(false, 42, 0, 0).is_some());
+    }
 }

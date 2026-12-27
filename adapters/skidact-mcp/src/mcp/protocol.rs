@@ -8,7 +8,7 @@ use tokio::sync::{Semaphore, mpsc};
 use crate::mcp::io::{LineRead, read_bounded_line};
 use crate::mcp::wire::{McpRpcReq, McpRpcRes};
 use crate::{BoxFuture, RESERVED_EXECUTE_TOOL};
-use skidact_core::canonical::{action_topic, canonicalize_json_str};
+use skidact_core::canonical::canonicalize_json_str;
 
 const MAX_CONCURRENT_CALLS: usize = 16;
 
@@ -152,11 +152,7 @@ async fn handle_tools_call(call_fn: &RpcCallFn, id: Value, params: Value) -> Val
             tool_result(id, &text, false)
         }
         Ok(McpRpcRes::PendingApproval { challenge }) => {
-            let topic = skidact_core::auth::decode_hex(&challenge.action_digest_hex)
-                .ok()
-                .and_then(|b| <[u8; 32]>::try_from(b).ok())
-                .map(|d| action_topic(&d))
-                .unwrap_or_default();
+            let topic = format!("a.{}", challenge.action_digest_hex);
             let payload = json!({
                 "status": "pending_approval",
                 "approval_id": challenge.approval_id,

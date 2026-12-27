@@ -5,6 +5,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod linux_actions;
 #[cfg(target_os = "linux")]
+mod linux_atspi;
+#[cfg(target_os = "linux")]
 mod linux_walk;
 #[cfg(target_os = "linux")]
 mod linux_win;
@@ -165,6 +167,166 @@ impl<'a> WalkBudget<'a> {
         });
         AxSnapshot::new(self.window, self.epoch, self.truncated, root)
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) struct AxWorkerState<H> {
+    pub(crate) epoch: u64,
+    pub(crate) config: AxConfig,
+    pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) handles: handle_store::HandleStore<H>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl<H> AxWorkerState<H> {
+    pub(crate) fn new(
+        config: AxConfig,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            epoch: 0,
+            config,
+            cancel,
+            handles: handle_store::HandleStore::new(),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+pub(crate) trait AxWalkBackend {
+    type Node<'a>;
+    type Handle;
+
+    fn default_role(&self) -> &'static str;
+    fn role_and_subrole(&self, node: &Self::Node<'_>) -> (String, Option<String>);
+    fn actions(&self, node: &Self::Node<'_>) -> Vec<String>;
+    fn raw_title(&self, node: &Self::Node<'_>) -> Option<String>;
+    fn raw_identifier(&self, node: &Self::Node<'_>) -> Option<String>;
+    fn make_handle(
+        &self,
+        node: &Self::Node<'_>,
+        window: WindowId,
+        role: &str,
+        raw_title: &Option<String>,
+        raw_id: &Option<String>,
+        max_text_bytes: usize,
+    ) -> Self::Handle;
+    fn children<'a>(&self, node: &Self::Node<'a>) -> Vec<Self::Node<'a>>;
+    fn has_children(&self, node: &Self::Node<'_>) -> bool {
+        !self.children(node).is_empty()
+    }
+    fn populate_node(
+        &self,
+        node: &Self::Node<'_>,
+        base: AxNode,
+        role: &str,
+        raw_title: Option<&str>,
+        raw_id: Option<&str>,
+        max_text_bytes: usize,
+    ) -> AxNode;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+fn walk_with_backend<'a, B: AxWalkBackend>(
+    backend: &B,
+    node: &B::Node<'a>,
+    depth: usize,
+    budget: &mut WalkBudget<'_>,
+    table: &mut std::collections::HashMap<String, (u64, usize, B::Handle)>,
+) -> Option<AxNode> {
+    if budget.is_cancelled() {
+        budget.truncated = true;
+        return None;
+    }
+    budget.visited = budget.visited.saturating_add(1);
+    let (role, subrole) = backend.role_and_subrole(node);
+    let actions = backend.actions(node);
+    let canonical_role = AxRole::from_platform_role(&role);
+    let is_match = budget
+        .filter
+        .is_none_or(|f| f.matches(&canonical_role, &actions));
+    let raw_title = backend.raw_title(node);
+    let raw_id = backend.raw_identifier(node).filter(|s| !s.is_empty());
+    let max_text_bytes = budget.bounds.max_text_bytes();
+    // Pre-order handle allocation ensures root & ancestors never become phantom handles when children hit the cap.
+    let handle = if (depth == 1 || is_match)
+        && let Some((id, h)) = budget.alloc_handle(table.len())
+    {
+        let entry = backend.make_handle(
+            node,
+            budget.window,
+            &role,
+            &raw_title,
+            &raw_id,
+            max_text_bytes,
+        );
+        table.insert(h.clone(), (budget.epoch, id, entry));
+        h
+    } else {
+        String::new()
+    };
+
+    let mut children = Vec::new();
+    if depth < budget.bounds.max_depth() {
+        for ch in backend.children(node) {
+            if budget.should_stop(table.len()) {
+                budget.truncated = true;
+                break;
+            }
+            if let Some(child_node) = walk_with_backend(backend, &ch, depth + 1, budget, table) {
+                children.push(child_node);
+            }
+        }
+    } else if backend.has_children(node) {
+        budget.truncated = true;
+    }
+
+    if depth > 1 && !is_match && children.is_empty() {
+        return None;
+    }
+
+    if !is_match && depth > 1 {
+        return Some(
+            AxNode::new(ElementHandle::default(), role)
+                .with_subrole(subrole)
+                .with_actions(actions)
+                .with_children(children),
+        );
+    }
+
+    let base = AxNode::new(ElementHandle::new(handle), role.clone())
+        .with_subrole(subrole)
+        .with_actions(actions)
+        .with_children(children);
+    Some(backend.populate_node(
+        node,
+        base,
+        &role,
+        raw_title.as_deref(),
+        raw_id.as_deref(),
+        max_text_bytes,
+    ))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+pub(crate) fn walk_and_snapshot<'a, B: AxWalkBackend>(
+    backend: &B,
+    root_node: &B::Node<'a>,
+    mut budget: WalkBudget<'_>,
+    handles: &mut handle_store::HandleStore<B::Handle>,
+    config: AxConfig,
+    merge_handles: bool,
+) -> AxSnapshot {
+    let mut table = std::collections::HashMap::new();
+    let root = walk_with_backend(backend, root_node, 1, &mut budget, &mut table);
+    budget.finish_snapshot(
+        handles,
+        table,
+        config,
+        merge_handles,
+        root,
+        backend.default_role(),
+    )
 }
 
 pub trait BackgroundAx: Send + Sync {

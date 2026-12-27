@@ -1,12 +1,13 @@
 use cidre::{ax, cf, cg};
 
-use crate::ax::macos_walk::WorkerState;
+use crate::ax::AxWorkerState;
+use crate::ax::macos_walk::HandleEntry;
 use crate::ax::macos_win::{read_label, read_role, read_str_attr};
 use crate::ax::{AxAction, handle_identity_matches};
 use crate::error::OsError;
 
 pub(crate) fn handle_perform(
-    state: &WorkerState,
+    state: &AxWorkerState<HandleEntry>,
     handle: &str,
     action: AxAction,
 ) -> Result<(), OsError> {
@@ -16,7 +17,7 @@ pub(crate) fn handle_perform(
 }
 
 fn validate_handle(
-    state: &WorkerState,
+    state: &AxWorkerState<HandleEntry>,
     handle: &str,
 ) -> Result<cidre::arc::R<ax::UiElement>, OsError> {
     let ent = state

@@ -12,8 +12,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use crate::clipboard::linux_x11::{
-    Atoms, create_hidden_window, owner_loop, parse_targets_formats, read_owner_tag,
-    read_x11_selection,
+    Atoms, TransferMap, clear_transfers, create_hidden_window, owner_loop, parse_targets_formats,
+    read_owner_tag, read_x11_selection,
 };
 use crate::clipboard::{
     Clipboard, ClipboardEntry, ClipboardFormats, ClipboardRead, ClipboardRevision,
@@ -21,6 +21,7 @@ use crate::clipboard::{
     validate_clipboard_len, validate_entries_size,
 };
 use crate::error::OsError;
+use crate::platform::linux_x11::intern_atom;
 
 struct Inner {
     owner_conn: Arc<RustConnection>,
@@ -29,6 +30,7 @@ struct Inner {
     reader_win: u32,
     atoms: Atoms,
     entries: Arc<Mutex<Vec<ClipboardEntry>>>,
+    transfers: Arc<Mutex<TransferMap>>,
     revision: Arc<AtomicU64>,
     last_ext_sig: Mutex<(u32, u64)>,
     we_own: Arc<AtomicBool>,
@@ -52,14 +54,20 @@ impl Inner {
         let reader_win = create_hidden_window(&reader_conn, reader_root)?;
 
         let entries = Arc::new(Mutex::new(Vec::new()));
+        let transfers = Arc::new(Mutex::new(TransferMap::new()));
         let revision = Arc::new(AtomicU64::new(1));
         let we_own = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let (tc, te, tr) = (owner_conn.clone(), entries.clone(), revision.clone());
+        let (tc, te, tt, tr) = (
+            owner_conn.clone(),
+            entries.clone(),
+            transfers.clone(),
+            revision.clone(),
+        );
         let (to, ts) = (we_own.clone(), stop.clone());
         let thread = std::thread::Builder::new()
             .name("skidact-x11-clipboard".into())
-            .spawn(move || owner_loop(tc, owner_win, atoms, te, tr, to, ts))
+            .spawn(move || owner_loop(tc, owner_win, atoms, te, tt, tr, to, ts))
             .map_err(|e| OsError::action_failed(format!("spawn clipboard thread: {e}")))?;
 
         Ok(Self {
@@ -69,6 +77,7 @@ impl Inner {
             reader_win,
             atoms,
             entries,
+            transfers,
             revision,
             last_ext_sig: Mutex::new((0, 0)),
             we_own,
@@ -81,8 +90,10 @@ impl Inner {
     fn sync_external_owner(&self) -> Result<ClipboardRevision, OsError> {
         let owner = self
             .owner_conn
-            .get_selection_owner(self.atoms.clipboard)?
-            .reply()?
+            .get_selection_owner(self.atoms.clipboard)
+            .map_err(OsError::from_x11_conn)?
+            .reply()
+            .map_err(OsError::from_x11_reply)?
             .owner;
         if owner == self.owner_win {
             self.we_own.store(true, Ordering::Release);
@@ -118,8 +129,9 @@ impl Inner {
             *sig = (0, 0);
         }
         self.owner_conn
-            .set_selection_owner(owner, self.atoms.clipboard, CURRENT_TIME)?;
-        self.owner_conn.flush()?;
+            .set_selection_owner(owner, self.atoms.clipboard, CURRENT_TIME)
+            .map_err(OsError::from_x11_conn)?;
+        self.owner_conn.flush().map_err(OsError::from_x11_conn)?;
         Ok(ClipboardRevision::from_raw(
             self.revision
                 .fetch_add(1, Ordering::AcqRel)
@@ -131,11 +143,13 @@ impl Inner {
         &self,
         new_entries: Vec<ClipboardEntry>,
     ) -> Result<ClipboardRevision, OsError> {
+        clear_transfers(&self.owner_conn, &self.transfers);
         *lock_m(&self.entries, "clipboard entries")? = new_entries;
         self.publish_owner(self.owner_win, true)
     }
 
     fn clear_owned(&self) -> Result<ClipboardRevision, OsError> {
+        clear_transfers(&self.owner_conn, &self.transfers);
         lock_m(&self.entries, "clipboard entries")?.clear();
         self.publish_owner(0, false)
     }
@@ -270,7 +284,7 @@ impl Clipboard for LinuxClipboard {
         let target = if mime == "text/plain" || mime == "text/plain;charset=utf-8" {
             inner.atoms.utf8_string
         } else {
-            reader.intern_atom(false, mime.as_bytes())?.reply()?.atom
+            intern_atom(&reader, mime.as_bytes())?
         };
         let Some((_, data)) = read_x11_selection(
             &reader,
@@ -284,16 +298,6 @@ impl Clipboard for LinuxClipboard {
         };
         validate_clipboard_len(data.len(), "clipboard payload")?;
         Ok(ClipboardRead::new(rev, Some(SharedBytes::from(data))))
-    }
-
-    fn write_text(
-        &self,
-        text: &str,
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        validate_clipboard_len(text.len(), "clipboard text")?;
-        let entry = ClipboardEntry::new("text/plain", SharedBytes::from(text.as_bytes().to_vec()));
-        self.write_entries_with_options(&[entry], options)
     }
 
     fn write_entries_with_options(

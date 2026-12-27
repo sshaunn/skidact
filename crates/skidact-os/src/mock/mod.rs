@@ -24,8 +24,6 @@ macro_rules! mock_lock {
 
 #[cfg(feature = "ax")]
 mod ax;
-#[cfg(feature = "ax")]
-mod ax_walk;
 #[cfg(feature = "capture")]
 mod capture;
 #[cfg(feature = "clipboard")]

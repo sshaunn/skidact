@@ -1,18 +1,16 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
 
-use crate::ax::handle_store::HandleStore;
 use crate::ax::macos_win::{
     read_bounds, read_label, read_role, read_role_and_subrole, read_str_attr, resolve_ax_window,
 };
 use crate::ax::sanitize::sanitize_text;
 use crate::ax::{
-    AxBounds, AxConfig, AxFilter, AxNode, AxRole, AxSnapshot, AxValue, ElementHandle, WalkBudget,
-    WindowId,
+    AxBounds, AxFilter, AxNode, AxSnapshot, AxValue, AxWalkBackend, AxWorkerState, WalkBudget,
+    WindowId, walk_and_snapshot,
 };
 use crate::error::OsError;
 
@@ -24,13 +22,6 @@ pub(crate) struct HandleEntry {
     pub(crate) expected_role: String,
     pub(crate) expected_raw_title: Option<String>,
     pub(crate) expected_identifier: Option<String>,
-}
-
-pub(crate) struct WorkerState {
-    pub(crate) epoch: u64,
-    pub(crate) config: AxConfig,
-    pub(crate) cancel: Arc<AtomicBool>,
-    pub(crate) handles: HandleStore<HandleEntry>,
 }
 
 fn cf_as_bool(v: &cf::Type) -> Option<bool> {
@@ -90,7 +81,7 @@ fn read_value_and_typed(
 }
 
 pub(crate) fn handle_snapshot(
-    state: &mut WorkerState,
+    state: &mut AxWorkerState<HandleEntry>,
     window: WindowId,
     bounds: AxBounds,
     filter: Option<&AxFilter>,
@@ -101,7 +92,7 @@ pub(crate) fn handle_snapshot(
 }
 
 pub(crate) fn handle_snapshot_subtree(
-    state: &mut WorkerState,
+    state: &mut AxWorkerState<HandleEntry>,
     handle: &str,
     bounds: AxBounds,
     call_cancel: &AtomicBool,
@@ -122,7 +113,7 @@ pub(crate) fn handle_snapshot_subtree(
 }
 
 fn snapshot_from_elem(
-    state: &mut WorkerState,
+    state: &mut AxWorkerState<HandleEntry>,
     window: WindowId,
     root_elem: &ax::UiElement,
     bounds: AxBounds,
@@ -131,123 +122,103 @@ fn snapshot_from_elem(
     call_cancel: &AtomicBool,
 ) -> Result<AxSnapshot, OsError> {
     let cancel = Arc::clone(&state.cancel);
-    let mut budget = WalkBudget::new(window, bounds, filter, &mut state.epoch, state.config)
+    let budget = WalkBudget::new(window, bounds, filter, &mut state.epoch, state.config)
         .with_abort(Instant::now() + WALK_DEADLINE, &cancel, call_cancel);
-    let mut table: HashMap<String, (u64, usize, HandleEntry)> = HashMap::new();
-    let root = walk_ax(root_elem, 1, &mut budget, &mut table);
-    Ok(budget.finish_snapshot(
+    Ok(walk_and_snapshot(
+        &MacOsWalkBackend,
+        &root_elem.retained(),
+        budget,
         &mut state.handles,
-        table,
         state.config,
         merge_handles,
-        root,
-        "AXWindow",
     ))
 }
 
-fn walk_ax(
-    elem: &ax::UiElement,
-    depth: usize,
-    budget: &mut WalkBudget<'_>,
-    table: &mut HashMap<String, (u64, usize, HandleEntry)>,
-) -> Option<AxNode> {
-    if budget.is_cancelled() {
-        budget.truncated = true;
-        return None;
+struct MacOsWalkBackend;
+
+impl AxWalkBackend for MacOsWalkBackend {
+    type Node<'a> = arc::R<ax::UiElement>;
+    type Handle = HandleEntry;
+
+    fn default_role(&self) -> &'static str {
+        "AXWindow"
     }
-    budget.visited = budget.visited.saturating_add(1);
-    let _ = elem.set_messaging_timeout_secs(0.5);
-    let (role, subrole) = read_role_and_subrole(elem);
-    let actions: Vec<String> = elem
-        .actions()
-        .map(|arr| arr.iter().map(|a| a.to_string()).collect())
-        .unwrap_or_default();
-    let canonical_role = AxRole::from_platform_role(&role);
-    let is_match = budget
-        .filter
-        .is_none_or(|f| f.matches(&canonical_role, &actions));
 
-    let raw_title = read_label(elem);
-    let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
-    let raw_identifier = read_str_attr(elem, id_attr).filter(|s| !s.is_empty());
+    fn role_and_subrole(&self, elem: &arc::R<ax::UiElement>) -> (String, Option<String>) {
+        let _ = elem.set_messaging_timeout_secs(0.5);
+        read_role_and_subrole(elem)
+    }
 
-    // Pre-order handle allocation ensures root & ancestors never become phantom handles when children hit the cap.
-    let handle = if depth == 1 || is_match {
-        if let Some((id, h)) = budget.alloc_handle(table.len()) {
-            table.insert(
-                h.clone(),
-                (
-                    budget.epoch,
-                    id,
-                    HandleEntry {
-                        elem: elem.retained(),
-                        window: budget.window,
-                        expected_role: role.clone(),
-                        expected_raw_title: raw_title.clone(),
-                        expected_identifier: raw_identifier.clone(),
-                    },
-                ),
-            );
-            h
-        } else {
-            String::new()
+    fn actions(&self, elem: &arc::R<ax::UiElement>) -> Vec<String> {
+        elem.actions()
+            .map(|arr| arr.iter().map(|a| a.to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    fn raw_title(&self, elem: &arc::R<ax::UiElement>) -> Option<String> {
+        read_label(elem)
+    }
+
+    fn raw_identifier(&self, elem: &arc::R<ax::UiElement>) -> Option<String> {
+        let id_attr = ax::Attr::with_string(cf::str!(c"AXIdentifier"));
+        read_str_attr(elem, id_attr)
+    }
+
+    fn make_handle(
+        &self,
+        elem: &arc::R<ax::UiElement>,
+        window: WindowId,
+        role: &str,
+        raw_title: &Option<String>,
+        raw_id: &Option<String>,
+        _max_text_bytes: usize,
+    ) -> HandleEntry {
+        HandleEntry {
+            elem: elem.retained(),
+            window,
+            expected_role: role.to_string(),
+            expected_raw_title: raw_title.clone(),
+            expected_identifier: raw_id.clone(),
         }
-    } else {
-        String::new()
-    };
-
-    let mut children = Vec::new();
-    if depth < budget.bounds.max_depth() {
-        if let Ok(arr) = elem.children() {
-            for ch in arr.iter() {
-                if budget.should_stop(table.len()) {
-                    budget.truncated = true;
-                    break;
-                }
-                if let Some(child_node) = walk_ax(ch, depth + 1, budget, table) {
-                    children.push(child_node);
-                }
-            }
-        }
-    } else if elem.children().is_ok_and(|a| !a.is_empty()) {
-        budget.truncated = true;
     }
 
-    if depth > 1 && !is_match && children.is_empty() {
-        return None;
+    fn children<'a>(&self, elem: &Self::Node<'a>) -> Vec<Self::Node<'a>> {
+        elem.children()
+            .map(|arr| arr.iter().map(|c| c.retained()).collect())
+            .unwrap_or_default()
     }
 
-    if !is_match && depth > 1 {
-        return Some(
-            AxNode::new(ElementHandle::default(), role)
-                .with_subrole(subrole)
-                .with_actions(actions)
-                .with_children(children),
-        );
+    fn has_children(&self, elem: &arc::R<ax::UiElement>) -> bool {
+        elem.children().is_ok_and(|a| !a.is_empty())
     }
 
-    let max_text_bytes = budget.bounds.max_text_bytes();
-    let san = |s: &str| sanitize_text(&role, s, max_text_bytes);
-    let title = raw_title.as_deref().map(san);
-    let (value, typed_value) = read_value_and_typed(elem, &role, max_text_bytes);
-    let identifier = raw_identifier.as_deref().map(san);
-    let enabled = read_bool_attr(elem, ax::attr::enabled());
-    let selected = read_bool_attr(elem, ax::attr::selected());
-    let placeholder = read_str_attr(elem, ax::attr::placeholder_value())
-        .as_deref()
-        .map(san);
-    let help = read_str_attr(elem, ax::attr::help()).as_deref().map(san);
-    let url = read_url_attr(elem).as_deref().map(san);
-    let focused = read_bool_attr(elem, ax::attr::focused());
-    let bounds = read_bounds(elem);
+    fn populate_node(
+        &self,
+        elem: &arc::R<ax::UiElement>,
+        base: AxNode,
+        role: &str,
+        raw_title: Option<&str>,
+        raw_id: Option<&str>,
+        max_text_bytes: usize,
+    ) -> AxNode {
+        let san = |s: &str| sanitize_text(role, s, max_text_bytes);
+        let title = raw_title.map(san);
+        let (value, typed_value) = read_value_and_typed(elem, role, max_text_bytes);
+        let identifier = raw_id.map(san);
+        let enabled = read_bool_attr(elem, ax::attr::enabled());
+        let selected = read_bool_attr(elem, ax::attr::selected());
+        let placeholder = read_str_attr(elem, ax::attr::placeholder_value())
+            .as_deref()
+            .map(san);
+        let help = read_str_attr(elem, ax::attr::help()).as_deref().map(san);
+        let url = read_url_attr(elem).as_deref().map(san);
+        let focused = read_bool_attr(elem, ax::attr::focused());
+        let bounds = read_bounds(elem);
 
-    Some(
-        AxNode::new(ElementHandle::new(handle), role)
-            .with_title(title)
+        base.with_title(title)
             .with_value(value)
             .with_typed_value(typed_value)
             .with_bounds(bounds)
-            .with_subrole(subrole)
             .with_identifier(identifier)
             .with_enabled(enabled)
             .with_selected(selected)
@@ -255,7 +226,5 @@ fn walk_ax(
             .with_help(help)
             .with_url(url)
             .with_focused(focused)
-            .with_actions(actions)
-            .with_children(children),
-    )
+    }
 }
