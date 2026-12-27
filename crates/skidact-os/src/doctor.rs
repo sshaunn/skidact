@@ -77,7 +77,7 @@ impl DoctorReport {
 }
 
 #[cfg(target_os = "macos")]
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct NativeOsDoctor;
 
 #[cfg(target_os = "macos")]
@@ -118,7 +118,7 @@ impl OsDoctor for NativeOsDoctor {
 /// captures and may ignore synthetic `XTEST` events depending on compositor
 /// policy.
 #[cfg(target_os = "linux")]
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct NativeOsDoctor;
 
 #[cfg(any(target_os = "linux", test))]
@@ -170,27 +170,12 @@ fn probe_atspi_bus() -> bool {
 
 #[cfg(target_os = "linux")]
 fn probe_x11() -> Option<X11Probe> {
-    use crate::platform::linux_x11::{connect_x11_root, query_ext};
-    use x11rb::protocol::randr::ConnectionExt as _;
+    use crate::platform::linux_x11::{connect_x11_root, is_xwayland, query_ext};
 
     let (conn, _, root) = connect_x11_root().ok()?;
-    let xtest_present = query_ext(&conn, b"XTEST");
-    let xwayland_ext = query_ext(&conn, b"XWAYLAND");
-    let xwayland_randr = conn
-        .randr_get_screen_resources_current(root)
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .is_some_and(|res| {
-            res.outputs.into_iter().any(|output| {
-                conn.randr_get_output_info(output, res.config_timestamp)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                    .is_some_and(|info| info.name.starts_with(b"XWAYLAND"))
-            })
-        });
     Some(X11Probe {
-        xtest_present,
-        is_xwayland: xwayland_ext || xwayland_randr,
+        xtest_present: query_ext(&conn, b"XTEST"),
+        is_xwayland: is_xwayland(&conn, root),
     })
 }
 

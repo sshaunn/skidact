@@ -1,12 +1,17 @@
-use crate::WindowId;
-use crate::ax::role::{AxRole, ElementHandle};
+use crate::ax::role::{AxActionKind, AxRole, ElementHandle};
 use crate::ax::types::{AxValue, WindowBounds};
+use crate::{CoordinateSpace, WindowId};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AxNode {
     handle: ElementHandle,
-    role: String,
+    role: AxRole,
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
+    raw_role: Option<String>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     title: Option<String>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
@@ -65,7 +70,7 @@ pub struct AxNode {
         feature = "serde",
         serde(skip_serializing_if = "Vec::is_empty", default)
     )]
-    actions: Vec<String>,
+    actions: Vec<AxActionKind>,
     #[cfg_attr(
         feature = "serde",
         serde(skip_serializing_if = "Vec::is_empty", default)
@@ -75,12 +80,18 @@ pub struct AxNode {
 
 impl AxNode {
     #[must_use]
-    pub fn new(handle: ElementHandle, role: impl Into<String>) -> Self {
+    pub fn new(handle: ElementHandle, role: AxRole) -> Self {
         Self {
             handle,
-            role: role.into(),
+            role,
             ..Self::default()
         }
+    }
+
+    #[must_use]
+    pub fn with_raw_role(mut self, raw_role: Option<String>) -> Self {
+        self.raw_role = raw_role;
+        self
     }
 
     #[must_use]
@@ -156,7 +167,7 @@ impl AxNode {
     }
 
     #[must_use]
-    pub fn with_actions(mut self, actions: Vec<String>) -> Self {
+    pub fn with_actions(mut self, actions: Vec<AxActionKind>) -> Self {
         self.actions = actions;
         self
     }
@@ -173,14 +184,13 @@ impl AxNode {
     }
 
     #[must_use]
-    pub fn role(&self) -> &str {
+    pub const fn role(&self) -> &AxRole {
         &self.role
     }
 
-    /// Derives the canonical cross-platform [`AxRole`] from the raw platform role string.
     #[must_use]
-    pub fn canonical_role(&self) -> AxRole {
-        AxRole::from_platform_role(&self.role)
+    pub fn raw_role(&self) -> Option<&str> {
+        self.raw_role.as_deref()
     }
 
     #[must_use]
@@ -244,7 +254,7 @@ impl AxNode {
     }
 
     #[must_use]
-    pub fn actions(&self) -> &[String] {
+    pub fn actions(&self) -> &[AxActionKind] {
         &self.actions
     }
 
@@ -261,6 +271,8 @@ pub struct AxSnapshot {
     epoch: u64,
     truncated: bool,
     root: AxNode,
+    #[cfg_attr(feature = "serde", serde(default = "CoordinateSpace::virtual_logical"))]
+    coordinate_space: CoordinateSpace,
 }
 
 impl AxSnapshot {
@@ -271,12 +283,19 @@ impl AxSnapshot {
             epoch,
             truncated,
             root,
+            coordinate_space: CoordinateSpace::virtual_logical(),
         }
     }
 
     #[must_use]
-    pub const fn window(&self) -> WindowId {
-        self.window
+    pub fn with_coordinate_space(mut self, coordinate_space: CoordinateSpace) -> Self {
+        self.coordinate_space = coordinate_space;
+        self
+    }
+
+    #[must_use]
+    pub const fn window(&self) -> &WindowId {
+        &self.window
     }
 
     #[must_use]
@@ -292,6 +311,11 @@ impl AxSnapshot {
     #[must_use]
     pub const fn root(&self) -> &AxNode {
         &self.root
+    }
+
+    #[must_use]
+    pub const fn coordinate_space(&self) -> &CoordinateSpace {
+        &self.coordinate_space
     }
 
     #[must_use]

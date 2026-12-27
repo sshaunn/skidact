@@ -6,21 +6,19 @@ use std::thread::JoinHandle;
 use skidact_core::SharedBytes;
 use x11rb::CURRENT_TIME;
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{
-    CLIENT_MESSAGE_EVENT, ClientMessageData, ClientMessageEvent, ConnectionExt as _, EventMask,
-};
+use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 use crate::clipboard::linux_x11::{
     Atoms, OwnerLoopCtx, TransferMap, clear_transfers, create_hidden_window, owner_loop,
-    parse_targets_formats, read_owner_tag, read_x11_selection,
+    parse_targets_formats, read_owner_tag, read_x11_selection, send_stop_message,
 };
 use crate::clipboard::{
     Clipboard, ClipboardEntry, ClipboardFormats, ClipboardRead, ClipboardRevision,
     ClipboardSnapshot, ClipboardText, ClipboardWriteOptions, DEFAULT_MAX_CLIPBOARD_BYTES,
     validate_clipboard_len, validate_entries_size,
 };
-use crate::error::OsError;
+use crate::error::{OsError, OsErrorKind};
 use crate::platform::linux_x11::intern_atom;
 
 struct Inner {
@@ -32,7 +30,7 @@ struct Inner {
     entries: Arc<Mutex<Vec<ClipboardEntry>>>,
     transfers: Arc<Mutex<TransferMap>>,
     revision: Arc<AtomicU64>,
-    last_ext_sig: Mutex<(u32, u64)>,
+    last_ext_sig: Mutex<Option<(u32, u64)>>,
     we_own: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -72,7 +70,6 @@ impl Inner {
             .name("skidact-x11-clipboard".into())
             .spawn(move || owner_loop(loop_ctx))
             .map_err(|e| OsError::action_failed(format!("spawn clipboard thread: {e}")))?;
-
         Ok(Self {
             owner_conn,
             owner_win,
@@ -82,12 +79,18 @@ impl Inner {
             entries,
             transfers,
             revision,
-            last_ext_sig: Mutex::new((0, 0)),
+            last_ext_sig: Mutex::new(None),
             we_own,
             stop,
             thread: Mutex::new(Some(thread)),
             write_lock: Mutex::new(()),
         })
+    }
+
+    fn reset_ext_sig(&self, val: Option<(u32, u64)>) {
+        if let Ok(mut sig) = self.last_ext_sig.lock() {
+            *sig = val;
+        }
     }
 
     fn sync_external_owner(&self) -> Result<ClipboardRevision, OsError> {
@@ -100,9 +103,7 @@ impl Inner {
             .owner;
         if owner == self.owner_win {
             self.we_own.store(true, Ordering::Release);
-            if let Ok(mut sig) = self.last_ext_sig.lock() {
-                *sig = (0, 0);
-            }
+            self.reset_ext_sig(None);
             return Ok(ClipboardRevision::from_raw(
                 self.revision.load(Ordering::Acquire),
             ));
@@ -117,8 +118,8 @@ impl Inner {
                 .unwrap_or(0)
         };
         let mut sig = lock_m(&self.last_ext_sig, "clipboard sig")?;
-        if *sig != (owner, tag) {
-            *sig = (owner, tag);
+        if *sig != Some((owner, tag)) {
+            *sig = Some((owner, tag));
             self.revision.fetch_add(1, Ordering::AcqRel);
         }
         Ok(ClipboardRevision::from_raw(
@@ -128,18 +129,16 @@ impl Inner {
 
     fn publish_owner(&self, owner: u32, we_own: bool) -> Result<ClipboardRevision, OsError> {
         self.we_own.store(we_own, Ordering::Release);
-        if let Ok(mut sig) = self.last_ext_sig.lock() {
-            *sig = (0, 0);
-        }
+        self.reset_ext_sig(if we_own { None } else { Some((0, 0)) });
         self.owner_conn
             .set_selection_owner(owner, self.atoms.clipboard, CURRENT_TIME)
             .map_err(OsError::from_x11_conn)?;
         self.owner_conn.flush().map_err(OsError::from_x11_conn)?;
-        Ok(ClipboardRevision::from_raw(
-            self.revision
-                .fetch_add(1, Ordering::AcqRel)
-                .saturating_add(1),
-        ))
+        let rev = self
+            .revision
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        Ok(ClipboardRevision::from_raw(rev))
     }
 
     fn set_owned_entries(
@@ -167,18 +166,7 @@ impl Inner {
 
     fn signal_stop(&self) {
         self.stop.store(true, Ordering::Release);
-        let msg = ClientMessageEvent {
-            response_type: CLIENT_MESSAGE_EVENT,
-            format: 32,
-            sequence: 0,
-            window: self.owner_win,
-            type_: self.atoms.stop,
-            data: ClientMessageData::from([0u32; 5]),
-        };
-        let _ = self
-            .owner_conn
-            .send_event(false, self.owner_win, EventMask::NO_EVENT, msg);
-        let _ = self.owner_conn.flush();
+        send_stop_message(&self.owner_conn, self.owner_win, self.atoms.stop);
     }
 
     fn shutdown(&self) {
@@ -230,6 +218,21 @@ impl LinuxClipboard {
             inner.shutdown();
         }
     }
+    fn read_owned_or_x11<T>(
+        &self,
+        owned: impl FnOnce(&[ClipboardEntry]) -> T,
+        x11: impl FnOnce(&RustConnection, u32, &Atoms) -> Result<T, OsError>,
+    ) -> Result<(ClipboardRevision, T), OsError> {
+        let inner = self.get_inner()?;
+        let rev = inner.sync_external_owner()?;
+        if inner.we_own.load(Ordering::Acquire) {
+            let guard = lock_m(&inner.entries, "clipboard entries")?;
+            return Ok((rev, owned(&guard)));
+        }
+        let reader = lock_m(&inner.reader_conn, "clipboard reader")?;
+        let val = x11(&reader, inner.reader_win, &inner.atoms)?;
+        Ok((rev, val))
+    }
 }
 
 impl Clipboard for LinuxClipboard {
@@ -238,26 +241,13 @@ impl Clipboard for LinuxClipboard {
     }
 
     fn available_formats(&self) -> Result<ClipboardFormats, OsError> {
-        let inner = self.get_inner()?;
-        let rev = inner.sync_external_owner()?;
-        if inner.we_own.load(Ordering::Acquire) {
-            let guard = lock_m(&inner.entries, "clipboard entries")?;
-            return Ok(ClipboardFormats::new(
-                rev,
-                guard.iter().map(|e| e.mime().to_string()).collect(),
-            ));
-        }
-        let reader = lock_m(&inner.reader_conn, "clipboard reader")?;
-        let formats = read_x11_selection(
-            &reader,
-            inner.reader_win,
-            &inner.atoms,
-            inner.atoms.targets,
-            64 * 1024,
-        )?
-        .map_or_else(Vec::new, |(_, raw)| {
-            parse_targets_formats(&reader, &inner.atoms, &raw)
-        });
+        let (rev, formats) = self.read_owned_or_x11(
+            |entries| entries.iter().map(|e| e.mime().to_string()).collect(),
+            |reader, win, atoms| {
+                let raw = read_x11_selection(reader, win, atoms, atoms.targets, 64 * 1024)?;
+                Ok(raw.map_or_else(Vec::new, |(_, r)| parse_targets_formats(reader, atoms, &r)))
+            },
+        )?;
         Ok(ClipboardFormats::new(rev, formats))
     }
 
@@ -273,34 +263,29 @@ impl Clipboard for LinuxClipboard {
     }
 
     fn read_format_with_revision(&self, mime: &str) -> Result<ClipboardRead, OsError> {
-        let inner = self.get_inner()?;
-        let rev = inner.sync_external_owner()?;
-        if inner.we_own.load(Ordering::Acquire) {
-            let guard = lock_m(&inner.entries, "clipboard entries")?;
-            let data = guard
-                .iter()
-                .find(|e| e.mime() == mime)
-                .map(|e| e.data().clone());
-            return Ok(ClipboardRead::new(rev, data));
-        }
-        let reader = lock_m(&inner.reader_conn, "clipboard reader")?;
-        let target = if mime == "text/plain" || mime == "text/plain;charset=utf-8" {
-            inner.atoms.utf8_string
-        } else {
-            intern_atom(&reader, mime.as_bytes())?
-        };
-        let Some((_, data)) = read_x11_selection(
-            &reader,
-            inner.reader_win,
-            &inner.atoms,
-            target,
-            DEFAULT_MAX_CLIPBOARD_BYTES,
-        )?
-        else {
-            return Ok(ClipboardRead::new(rev, None));
-        };
-        validate_clipboard_len(data.len(), "clipboard payload")?;
-        Ok(ClipboardRead::new(rev, Some(SharedBytes::from(data))))
+        let (rev, data) = self.read_owned_or_x11(
+            |entries| {
+                entries
+                    .iter()
+                    .find(|e| e.mime() == mime)
+                    .map(|e| e.data().clone())
+            },
+            |reader, win, atoms| {
+                let target = if mime == "text/plain" || mime == "text/plain;charset=utf-8" {
+                    atoms.utf8_string
+                } else {
+                    intern_atom(reader, mime.as_bytes())?
+                };
+                let Some((_, data)) =
+                    read_x11_selection(reader, win, atoms, target, DEFAULT_MAX_CLIPBOARD_BYTES)?
+                else {
+                    return Ok(None);
+                };
+                validate_clipboard_len(data.len(), "clipboard payload")?;
+                Ok(Some(SharedBytes::from(data)))
+            },
+        )?;
+        Ok(ClipboardRead::new(rev, data))
     }
 
     fn write_entries_with_options(
@@ -319,22 +304,36 @@ impl Clipboard for LinuxClipboard {
 
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
         let cap = max_total_bytes.min(DEFAULT_MAX_CLIPBOARD_BYTES);
-        let formats = self.available_formats()?;
-        let rev = formats.revision();
-        let mut entries = Vec::new();
-        let mut total = 0usize;
-        let mut complete = true;
-        for mime in formats.formats() {
-            if let Some(data) = self.read_format_with_revision(mime)?.into_data() {
-                if total.saturating_add(data.len()) > cap {
-                    complete = false;
-                    break;
+        for _ in 0..2 {
+            let formats = self.available_formats()?;
+            let rev = formats.revision();
+            let mut entries = Vec::new();
+            let mut total = 0usize;
+            let mut complete = true;
+            for mime in formats.formats() {
+                match self.read_format_with_revision(mime) {
+                    Ok(read) => match read.into_data() {
+                        Some(data) if total.saturating_add(data.len()) > cap => {
+                            complete = false;
+                            break;
+                        }
+                        Some(data) => {
+                            total = total.saturating_add(data.len());
+                            entries.push(ClipboardEntry::new(mime.clone(), data));
+                        }
+                        None => complete = false,
+                    },
+                    Err(e) if e.kind() == OsErrorKind::InvalidInput => complete = false,
+                    Err(e) => return Err(e),
                 }
-                total = total.saturating_add(data.len());
-                entries.push(ClipboardEntry::new(mime.clone(), data));
+            }
+            if self.revision()? == rev {
+                return Ok(ClipboardSnapshot::new(rev, entries, complete));
             }
         }
-        Ok(ClipboardSnapshot::new(rev, entries, complete))
+        Err(OsError::action_failed(
+            "clipboard changed concurrently during snapshot",
+        ))
     }
 
     fn restore_if_revision(

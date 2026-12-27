@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), forbid(clippy::expect_used))]
 
+mod coords;
 pub mod error;
 pub mod platform;
 
@@ -54,7 +55,7 @@ pub mod capture;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 
-#[cfg(feature = "mock")]
+#[cfg(feature = "test-util")]
 pub mod mock;
 
 /// Physical pixel dimensions converted from logical screen points.
@@ -136,27 +137,4 @@ impl Rect {
     }
 }
 
-/// Cross-platform window identifier pairing owning process ID and OS window handle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct WindowId {
-    pid: i32,
-    os_window_id: u64,
-}
-
-impl WindowId {
-    #[must_use]
-    pub const fn new(pid: i32, os_window_id: u64) -> Self {
-        Self { pid, os_window_id }
-    }
-
-    #[must_use]
-    pub const fn pid(&self) -> i32 {
-        self.pid
-    }
-
-    #[must_use]
-    pub const fn os_window_id(&self) -> u64 {
-        self.os_window_id
-    }
-}
+pub use coords::{CoordOrigin, CoordUnit, CoordinateSpace, DisplayId, WindowId};

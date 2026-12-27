@@ -68,7 +68,7 @@ impl McpHost {
                 .await
                 .unwrap_or_else(|message| McpRpcRes::Err { message }),
         };
-        serde_json::to_vec(&res).map_err(|e| e.to_string())
+        serde_json::to_vec(&res).map_err(err_str)
     }
 
     pub async fn handle_approval_rpc(
@@ -80,23 +80,20 @@ impl McpHost {
             let res = ApprovalRpcRes::Err {
                 message: "AuthDenied: origin is not a registered approver_pk".into(),
             };
-            return serde_json::to_vec(&res).map_err(|e| e.to_string());
+            return serde_json::to_vec(&res).map_err(err_str);
         }
         let req: ApprovalRpcReq = decode_strict_rpc(body, "bad approval req")?;
         let res = self
             .dispatch_approval_rpc(req)
             .unwrap_or_else(|message| ApprovalRpcRes::Err { message });
-        serde_json::to_vec(&res).map_err(|e| e.to_string())
+        serde_json::to_vec(&res).map_err(err_str)
     }
 
     fn dispatch_approval_rpc(&self, req: ApprovalRpcReq) -> Result<ApprovalRpcRes, String> {
         let now_s = now_unix_s()?;
         match req {
             ApprovalRpcReq::ListPending => {
-                let items = self
-                    .pending
-                    .list_pending(now_s)
-                    .map_err(|e| e.to_string())?;
+                let items = self.pending.list_pending(now_s).map_err(err_str)?;
                 Ok(ApprovalRpcRes::PendingList {
                     items: items.into_iter().map(to_inspect).collect(),
                 })
@@ -105,7 +102,7 @@ impl McpHost {
                 let p = self
                     .pending
                     .get(&approval_id, now_s)
-                    .map_err(|e| e.to_string())?
+                    .map_err(err_str)?
                     .ok_or_else(|| "ApprovalNotFound".to_string())?;
                 Ok(ApprovalRpcRes::Inspect {
                     item: to_inspect(p),
@@ -130,23 +127,20 @@ impl McpHost {
         let p = self
             .pending
             .get(approval_id, now_s)
-            .map_err(|e| e.to_string())?
+            .map_err(err_str)?
             .ok_or_else(|| "ApprovalNotFound".to_string())?;
         match decision {
-            ApprovalDecision::Deny => self
-                .pending
-                .set_denied(approval_id, now_s)
-                .map_err(|e| e.to_string()),
+            ApprovalDecision::Deny => self.pending.set_denied(approval_id, now_s).map_err(err_str),
             ApprovalDecision::Approve { ticket_hex } => {
                 let raw = decode_hex(&ticket_hex).map_err(|_| "bad ticket_hex".to_string())?;
                 let topic = approval_topic(&p)?;
                 let approved = self
                     .verifier
                     .dry_run_verify(&raw, &p.peer_id(), &topic, now_s)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(err_str)?;
                 self.pending
                     .set_approved(approval_id, raw, approved.approver_id(), now_s)
-                    .map_err(|e| e.to_string())
+                    .map_err(err_str)
             }
         }
     }
@@ -177,8 +171,8 @@ impl McpHost {
         }
 
         let now_s = now_unix_s()?;
-        let approval_id = PendingApprovalStore::<McpApprovalMeta>::new_approval_id()
-            .map_err(|e| e.to_string())?;
+        let approval_id =
+            PendingApprovalStore::<McpApprovalMeta>::new_approval_id().map_err(err_str)?;
         let expires_at = now_s.saturating_add(MAX_APPROVAL_TTL_S);
         let digest =
             compute_action_digest(&origin, &name, &def.schema_hash, &canon_args, &approval_id)?;
@@ -200,9 +194,7 @@ impl McpHost {
                 args_value: arguments,
             },
         );
-        self.pending
-            .insert(item, now_s)
-            .map_err(|e| e.to_string())?;
+        self.pending.insert(item, now_s).map_err(err_str)?;
         if let Some(ref cb) = self.on_pending {
             cb(&approval_id, &name);
         }
@@ -218,7 +210,7 @@ impl McpHost {
         let mut lease = self
             .pending
             .try_begin_execute(approval_id, &origin, now_s)
-            .map_err(|e| e.to_string())?;
+            .map_err(err_str)?;
         let item = lease.approval().clone();
         let handler = self
             .registry
@@ -236,7 +228,7 @@ impl McpHost {
                 &expected_topic,
                 now_s,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(err_str)?;
         handler
             .check_preconditions(&item.meta().args_value)
             .await
@@ -249,12 +241,16 @@ impl McpHost {
                 &expected_topic,
                 burn_now,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(err_str)?;
         lease.mark_burned();
         let result = handler.execute(item.into_meta().args_value).await?;
-        lease.complete().map_err(|e| e.to_string())?;
+        lease.complete().map_err(err_str)?;
         Ok(McpRpcRes::Ok { result })
     }
+}
+
+fn err_str(e: impl core::fmt::Display) -> String {
+    e.to_string()
 }
 
 fn decode_strict_rpc<T: DeserializeOwned>(body: &[u8], label: &str) -> Result<T, String> {

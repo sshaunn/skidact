@@ -20,7 +20,7 @@ macro_rules! stub_unsup {
         stub_unsup! { $($rest)* }
     };
     ($(#[$m:meta] pub struct $name:ident; fn $ctor:ident($($arg:ident : $ty:ty),*);)*) => {
-        $(#[$m] #[derive(Debug, Default, Clone, Copy)] pub struct $name;
+        $(#[$m] #[derive(Debug, Default, Clone)] pub struct $name;
           #[$m] impl $name { #[must_use] pub fn $ctor($($arg: $ty),*) -> Self { Self } })*
     };
 }
@@ -28,7 +28,7 @@ macro_rules! stub_unsup {
 #[cfg(feature = "doctor")]
 use crate::doctor::{DoctorReport, OsDoctor, PermissionStatus};
 #[cfg(feature = "doctor")]
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct StubOsDoctor;
 #[cfg(feature = "doctor")]
 impl OsDoctor for StubOsDoctor {
@@ -44,7 +44,7 @@ use crate::ax::{
     WindowInfo,
 };
 #[cfg(feature = "ax")]
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct StubAx;
 #[cfg(feature = "ax")]
 impl StubAx {
@@ -60,12 +60,12 @@ impl StubAx {
 impl BackgroundAx for StubAx {
     stub_unsup! {
         bool is_trusted = false;
-        fn list_windows(&self, _pid: Option<i32>) -> Result<Vec<WindowInfo>, OsError>;
-        fn snapshot(&self, _w: WindowId, _b: AxBounds) -> Result<AxSnapshot, OsError>;
+        fn list_windows(&self, _pid: Option<u32>) -> Result<Vec<WindowInfo>, OsError>;
+        fn snapshot(&self, _w: &WindowId, _b: AxBounds) -> Result<AxSnapshot, OsError>;
         fn snapshot_subtree(&self, _h: &ElementHandle, _b: AxBounds) -> Result<AxSnapshot, OsError>;
-        fn snapshot_filtered(&self, _w: WindowId, _b: AxBounds, _f: &AxFilter) -> Result<AxSnapshot, OsError>;
+        fn snapshot_filtered(&self, _w: &WindowId, _b: AxBounds, _f: &AxFilter) -> Result<AxSnapshot, OsError>;
         fn perform(&self, _h: &ElementHandle, _a: AxAction) -> Result<(), OsError>;
-        fn focused_app_pid(&self) -> Result<Option<i32>, OsError>;
+        fn focused_app_pid(&self) -> Result<Option<u32>, OsError>;
     }
 }
 
@@ -100,6 +100,10 @@ impl ScreenCapture for StubScreenCapture {
     }
 }
 #[cfg(feature = "clipboard")]
+impl StubClipboard {
+    pub fn shutdown(&self) {}
+}
+#[cfg(feature = "clipboard")]
 impl Clipboard for StubClipboard {
     stub_unsup! {
         fn revision(&self) -> Result<ClipboardRevision, OsError>;
@@ -130,19 +134,20 @@ mod tests {
             #[cfg(feature = "doctor")] assert!(!crate::doctor::OsDoctor::check(&super::StubOsDoctor).can_ax());
             #[cfg(feature = "ax")] {
                 use crate::ax::{AxAction, AxBounds, AxConfig, AxFilter, BackgroundAx, ElementHandle, WindowId};
-                let (a, w, b, h) = (super::StubAx, WindowId::new(1, 1), AxBounds::default(), ElementHandle::new("h"));
+                let (a, w, h) = (super::StubAx, "mock:1".parse::<WindowId>().unwrap(), ElementHandle::new("h"));
                 a.shutdown(); assert!(!a.is_trusted());
-                for r in [super::StubAx::new().is_err(), super::StubAx::with_config(AxConfig::default()).is_err(), a.list_windows(None).is_err(), a.snapshot(w, b).is_err(), a.snapshot_subtree(&h, b).is_err(), a.snapshot_filtered(w, b, &AxFilter::default()).is_err(), a.perform(&h, AxAction::Press).is_err(), a.focused_app_pid().is_err()] { assert!(r); }
+                for r in [super::StubAx::new().is_err(), super::StubAx::with_config(AxConfig::default()).is_err(), a.list_windows(None).is_err(), a.snapshot(&w, AxBounds::default()).is_err(), a.snapshot_subtree(&h, AxBounds::default()).is_err(), a.snapshot_filtered(&w, AxBounds::default(), &AxFilter::default()).is_err(), a.perform(&h, AxAction::Press).is_err(), a.focused_app_pid().is_err()] { assert!(r); }
             }
             #[cfg(feature = "capture")] {
                 use crate::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
                 let c = super::StubScreenCapture::new(); assert!(!c.is_permitted());
-                for r in [c.active_displays().is_err(), c.list_displays().is_err(), c.capture(CaptureTarget::Display(DisplayId::from_raw(1)), CaptureOptions::default()).is_err()] { assert!(r); }
+                for r in [c.active_displays().is_err(), c.list_displays().is_err(), c.capture(CaptureTarget::Display("mock:1".parse::<DisplayId>().unwrap()), CaptureOptions::default()).is_err()] { assert!(r); }
             }
             #[cfg(feature = "clipboard")] {
                 use crate::clipboard::{Clipboard, ClipboardRevision, ClipboardSnapshot, ClipboardWriteOptions};
-                let (c, o, s) = (super::StubClipboard::general(), ClipboardWriteOptions::default(), ClipboardSnapshot::new(ClipboardRevision::from_raw(0), vec![], true));
-                for r in [c.revision().is_err(), c.available_formats().is_err(), c.read_text_with_revision().is_err(), c.read_format_with_revision("x").is_err(), c.write_text("x", o).is_err(), c.write_entries_with_options(&[], o).is_err(), c.clear().is_err(), c.snapshot(1).is_err(), c.restore_if_unchanged(&s).is_err()] { assert!(r); }
+                let (c, s) = (super::StubClipboard::general(), ClipboardSnapshot::new(ClipboardRevision::from_raw(0), vec![], true));
+                c.shutdown();
+                for r in [c.revision().is_err(), c.available_formats().is_err(), c.read_text_with_revision().is_err(), c.read_format_with_revision("x").is_err(), c.write_text("x", ClipboardWriteOptions::default()).is_err(), c.write_entries_with_options(&[], ClipboardWriteOptions::default()).is_err(), c.clear().is_err(), c.snapshot(1).is_err(), c.restore_if_unchanged(&s).is_err()] { assert!(r); }
             }
             #[cfg(feature = "foreground-input")] {
                 use crate::input::{ForegroundFocusConsent, ForegroundInputBackend, InputEvent, KeyCode};

@@ -254,7 +254,7 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         let now = self.clock.now_ms();
         let timeout = self.stuck_timeout_ms;
         let backend = &self.backend;
-        let pos = self.last_pos;
+        let pos = self.last_pos.clone();
         let released_keys = Self::release_expired(&mut self.held_keys, now, timeout, |k| {
             backend.send_event(InputEvent::KeyUp(k))
         });
@@ -273,7 +273,7 @@ impl<B: ForegroundInputBackend, C: MonoClock> InputSession<B, C> {
         for k in self.held_keys.drain().map(|(k, _)| k) {
             let _ = self.backend.send_event(InputEvent::KeyUp(k));
         }
-        let pos = self.last_pos;
+        let pos = self.last_pos.clone();
         for button in self.held_buttons.drain().map(|(b, _)| b) {
             let _ = self.backend.send_event(InputEvent::MouseUp {
                 button,

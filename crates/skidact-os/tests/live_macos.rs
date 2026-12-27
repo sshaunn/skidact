@@ -48,7 +48,7 @@ mod ax_e2e {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
+    use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx};
     use skidact_os::error::OsErrorKind;
 
     use super::{LIVE_LOCK, require_live_tcc};
@@ -249,8 +249,8 @@ app.run()
             .expect("PassiveWindow READY line");
         let parts: Vec<&str> = ready_line.split_whitespace().collect();
         assert_eq!(parts.first().copied(), Some("READY"));
-        let fpid: i32 = parts[1].parse().expect("parse pid");
-        let win_num: u64 = parts[2].parse().expect("parse windowNumber");
+        let fpid: u32 = parts[1].parse().expect("parse pid");
+        let win_num: u32 = parts[2].parse().expect("parse windowNumber");
 
         let pid_before = ax.focused_app_pid().expect("focused_app_pid before");
         let windows = ax
@@ -258,7 +258,9 @@ app.run()
             .expect("list_windows(Some(fpid))");
         let target_win = windows
             .iter()
-            .find(|w| w.id().os_window_id() == win_num)
+            .find(|w| {
+                skidact_os::platform::macos::cg_window_id(w.id()).map(|(_, id)| id) == Some(win_num)
+            })
             .expect("PassiveWindow in list_windows");
 
         let snap = {
@@ -276,12 +278,12 @@ app.run()
             }
         };
 
-        let secure_node = find_node(snap.root(), &|n| n.role() == "AXSecureTextField")
+        let secure_node = find_node(snap.root(), &|n| n.raw_role() == Some("AXSecureTextField"))
             .expect("AXSecureTextField node");
         assert_eq!(secure_node.value(), Some("[REDACTED]"));
 
         let label_node = find_node(snap.root(), &|n| {
-            n.role() == "AXStaticText"
+            *n.role() == skidact_os::ax::AxRole::StaticText
                 && n.value()
                     .is_some_and(|v| v.contains("token=[REDACTED] done"))
         })
@@ -289,7 +291,7 @@ app.run()
         assert_eq!(label_node.value(), Some("token=[REDACTED] done"));
 
         let btn_node = find_node(snap.root(), &|n| {
-            n.role() == "AXButton" && n.title() == Some("Trigger")
+            *n.role() == skidact_os::ax::AxRole::Button && n.title() == Some("Trigger")
         })
         .expect("Trigger button node");
         ax.perform(btn_node.handle(), AxAction::Press)
@@ -300,7 +302,7 @@ app.run()
         assert_eq!(pressed_line, "PRESSED");
 
         let field_node = find_node(snap.root(), &|n| {
-            n.role() == "AXTextField" && n.value() == Some("initial")
+            *n.role() == skidact_os::ax::AxRole::TextField && n.value() == Some("initial")
         })
         .expect("editable text field node");
         ax.perform(
@@ -313,7 +315,7 @@ app.run()
             .snapshot(target_win.id(), AxBounds::default())
             .expect("re-snapshot PassiveWindow");
         let updated_node = find_node(snap2.root(), &|n| {
-            n.role() == "AXTextField" && n.value() == Some("skidact-updated")
+            *n.role() == skidact_os::ax::AxRole::TextField && n.value() == Some("skidact-updated")
         })
         .expect("updated text field value");
         assert_eq!(updated_node.value(), Some("skidact-updated"));
@@ -325,9 +327,12 @@ app.run()
             OsErrorKind::StaleHandle
         );
         assert_eq!(
-            ax.snapshot(WindowId::new(fpid, u64::MAX), AxBounds::default())
-                .unwrap_err()
-                .kind(),
+            ax.snapshot(
+                &skidact_os::platform::macos::window_id(fpid as i32, u32::MAX),
+                AxBounds::default()
+            )
+            .unwrap_err()
+            .kind(),
             OsErrorKind::WindowNotFound
         );
 
@@ -658,9 +663,7 @@ mod capture_e2e {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use skidact_os::capture::{
-        CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture, WindowId,
-    };
+    use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
     use skidact_os::error::{OsErrorKind, PermissionKind};
 
     use super::{LIVE_LOCK, require_live_tcc};
@@ -767,13 +770,13 @@ app.run()
             .iter()
             .find(|d| d.is_primary())
             .unwrap_or(&displays[0]);
-        assert!(primary.width_px() >= primary.bounds_points().width());
-        assert!(primary.height_px() >= primary.bounds_points().height());
+        assert!(primary.width_px() >= primary.bounds().width());
+        assert!(primary.height_px() >= primary.bounds().height());
         assert!(primary.scale_factor_milli() >= 1000);
 
         let frame = cap
             .capture(
-                CaptureTarget::Display(primary.id()),
+                CaptureTarget::Display(primary.id().clone()),
                 CaptureOptions::default()
                     .with_max_width(640)
                     .with_max_height(640),
@@ -825,18 +828,18 @@ app.run()
             .expect("READY line");
         let parts: Vec<&str> = ready.split_whitespace().collect();
         let pid: i32 = parts[1].parse().expect("pid");
-        let win_num: u64 = parts[2].parse().expect("win_num");
+        let win_num: u32 = parts[2].parse().expect("win_num");
 
         let wframe = cap
             .capture(
-                CaptureTarget::Window(WindowId::new(pid, win_num)),
+                CaptureTarget::Window(skidact_os::platform::macos::window_id(pid, win_num)),
                 CaptureOptions::default(),
             )
             .expect("capture PassiveCapWindow");
         assert!(wframe.width() > 0 && wframe.height() > 0);
         assert_eq!(
             cap.capture(
-                CaptureTarget::Window(WindowId::new(pid, u64::MAX)),
+                CaptureTarget::Window(skidact_os::platform::macos::window_id(pid, u32::MAX)),
                 CaptureOptions::default()
             )
             .unwrap_err()
@@ -1016,7 +1019,7 @@ mod m5_live_capture_display_tests {
         assert!(
             displays
                 .iter()
-                .all(|d| d.bounds_points().width() > 0 && d.width_px() > 0)
+                .all(|d| d.bounds().width() > 0 && d.width_px() > 0)
         );
     }
 }

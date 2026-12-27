@@ -12,7 +12,9 @@ use skidact_core::auth::{
 use skidact_core::canonical::{action_digest, action_topic, schema_hash};
 use skidact_core::gate::{ApprovalVerifier, PendingApproval, PendingApprovalStore};
 use skidact_net::{Invite, NetConfig, NetNode, UniBackpressure};
-use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
+use skidact_os::ax::{
+    AxAction, AxActionKind, AxBounds, AxNode, AxRole, BackgroundAx, NativeAx, WindowId,
+};
 use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
 use skidact_os::clipboard::{
     Clipboard, ClipboardSensitivity, ClipboardWriteOptions, NativeClipboard,
@@ -24,7 +26,7 @@ fn now_s() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn is_safe_press_title(role: &str, title: Option<&str>) -> bool {
+fn is_safe_press_title(role: &AxRole, title: Option<&str>) -> bool {
     let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
@@ -35,12 +37,12 @@ fn is_safe_press_title(role: &str, title: Option<&str>) -> bool {
     ) {
         return false;
     }
-    role == "AXRadioButton" || role == "AXButton"
+    matches!(role, AxRole::RadioButton | AxRole::Button)
 }
 
 fn find_pressable_nodes<'a>(node: &'a AxNode, out: &mut Vec<&'a AxNode>) {
     if is_safe_press_title(node.role(), node.title())
-        && node.actions().iter().any(|a| a == "AXPress")
+        && node.actions().contains(&AxActionKind::Press)
         && !node.handle().as_str().is_empty()
     {
         out.push(node);
@@ -51,7 +53,7 @@ fn find_pressable_nodes<'a>(node: &'a AxNode, out: &mut Vec<&'a AxNode>) {
 }
 
 struct AppGuard {
-    pid: i32,
+    pid: u32,
     launched_by_us: bool,
 }
 
@@ -66,13 +68,13 @@ impl Drop for AppGuard {
     }
 }
 
-fn find_app_pid(name: &str) -> Option<i32> {
+fn find_app_pid(name: &str) -> Option<u32> {
     let out = Command::new("pgrep").arg("-x").arg(name).output().ok()?;
     if !out.status.success() {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    text.lines().next()?.trim().parse::<i32>().ok()
+    text.lines().next()?.trim().parse::<u32>().ok()
 }
 
 async fn ensure_background_app(ax: &NativeAx, app_name: &str) -> Option<(AppGuard, WindowId)> {
@@ -103,7 +105,7 @@ async fn ensure_background_app(ax: &NativeAx, app_name: &str) -> Option<(AppGuar
                     pid,
                     launched_by_us,
                 },
-                w.id(),
+                w.id().clone(),
             ));
         }
         tokio::task::yield_now().await;
@@ -133,9 +135,9 @@ async fn dogfood_20_rounds_real_macos_app() {
     let pid_before = ax.focused_app_pid().expect("focused_app_pid before");
 
     // Prefer Clock.app; fallback to Calculator.app if Clock has no pressable background button.
-    let (mut _app_guard, mut target_win, app_label) =
+    let (app_guard, mut target_win, app_label) =
         if let Some((guard, win)) = ensure_background_app(&ax, "Clock").await {
-            let snap = ax.snapshot(win, AxBounds::default()).ok();
+            let snap = ax.snapshot(&win, AxBounds::default()).ok();
             let has_btn = snap.as_ref().is_some_and(|s| {
                 let mut btns = Vec::new();
                 find_pressable_nodes(s.root(), &mut btns);
@@ -230,18 +232,16 @@ async fn dogfood_20_rounds_real_macos_app() {
         let t_round = Instant::now();
 
         // 1. Background ax.list_windows + ax.snapshot
-        let wins = ax
-            .list_windows(Some(target_win.pid()))
-            .expect("list_windows");
+        let wins = ax.list_windows(Some(app_guard.pid)).expect("list_windows");
         if let Some(w) = wins
             .iter()
-            .find(|w| w.id() == target_win)
+            .find(|w| *w.id() == target_win)
             .or_else(|| wins.first())
         {
-            target_win = w.id();
+            target_win = w.id().clone();
         }
         let snap = ax
-            .snapshot(target_win, AxBounds::default())
+            .snapshot(&target_win, AxBounds::default())
             .expect("ax.snapshot");
         let mut btns = Vec::new();
         find_pressable_nodes(snap.root(), &mut btns);
@@ -253,7 +253,7 @@ async fn dogfood_20_rounds_real_macos_app() {
         // 2. NativeScreenCapture.capture -> send_uni -> UniReceiver::recv
         let frame = cap
             .capture(
-                CaptureTarget::Window(target_win),
+                CaptureTarget::Window(target_win.clone()),
                 CaptureOptions::default()
                     .with_max_width(640)
                     .with_max_height(640),

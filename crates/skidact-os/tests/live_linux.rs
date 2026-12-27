@@ -151,7 +151,7 @@ mod ax_e2e {
     use super::{LIVE_LOCK, linux_fixture::spawn_passive_window, require_live_env};
 
     fn find_node(node: &AxNode, role: AxRole) -> Option<&AxNode> {
-        if node.canonical_role() == role {
+        if *node.role() == role {
             return Some(node);
         }
         for child in node.children() {
@@ -194,9 +194,10 @@ mod ax_e2e {
 
         let before_focus = ax.focused_app_pid().ok().flatten();
         let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let pid_u32 = u32::try_from(pid).expect("pid u32");
         let mut windows = Vec::new();
         for _ in 0..30 {
-            windows = ax.list_windows(Some(pid)).expect("list_windows");
+            windows = ax.list_windows(Some(pid_u32)).expect("list_windows");
             if !windows.is_empty() {
                 break;
             }
@@ -206,11 +207,11 @@ mod ax_e2e {
             !windows.is_empty(),
             "expected fixture window in list_windows"
         );
-        let wid = windows[0].id();
+        let wid = windows[0].id().clone();
 
         let mut snap = None;
         for attempt in 0..20 {
-            let s = ax.snapshot(wid, AxBounds::default()).expect("snapshot");
+            let s = ax.snapshot(&wid, AxBounds::default()).expect("snapshot");
             let ready = find_node(s.root(), AxRole::Button).is_some();
             snap = Some(s);
             if ready {
@@ -233,9 +234,9 @@ mod ax_e2e {
             "unmatched AxAction::Custom must return Err"
         );
 
-        let bad_wid = skidact_os::WindowId::new(pid, 0xffff_ffff);
+        let bad_wid = skidact_os::platform::linux::window_id(pid, 0xffff_ffff);
         let bad_err = ax
-            .snapshot(bad_wid, AxBounds::default())
+            .snapshot(&bad_wid, AxBounds::default())
             .expect_err("invalid WindowId must fail");
         assert_eq!(
             bad_err.kind(),
@@ -244,7 +245,7 @@ mod ax_e2e {
 
         let filtered = ax
             .snapshot_filtered(
-                wid,
+                &wid,
                 AxBounds::default(),
                 &AxFilter::new().with_role(AxRole::Button),
             )
@@ -255,7 +256,8 @@ mod ax_e2e {
         );
 
         let after_focus = ax.focused_app_pid().ok().flatten();
-        let focus_steals = usize::from(after_focus == Some(pid) && before_focus != Some(pid));
+        let focus_steals =
+            usize::from(after_focus == Some(pid_u32) && before_focus != Some(pid_u32));
         assert_eq!(focus_steals, 0, "background AX must not steal focus");
 
         let mut joiners = Vec::new();
@@ -286,7 +288,7 @@ fn live_linux_screen_capture() {
     assert!(!displays.is_empty(), "expected at least one display");
     let frame = cap
         .capture(
-            CaptureTarget::Display(displays[0].id()),
+            CaptureTarget::Display(displays[0].id().clone()),
             CaptureOptions::default(),
         )
         .expect("capture display");

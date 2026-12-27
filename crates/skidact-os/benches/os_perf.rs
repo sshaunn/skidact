@@ -6,14 +6,14 @@ use std::time::Instant;
 
 use skidact_core::clock::FakeClock;
 use skidact_os::ax::{
-    AxAction, AxBounds, AxNode, BackgroundAx, ElementHandle, WindowBounds, WindowId, WindowInfo,
-    sanitize_text,
+    AxAction, AxActionKind, AxBounds, AxNode, AxRole, BackgroundAx, ElementHandle, WindowBounds,
+    WindowInfo, sanitize_text,
 };
-use skidact_os::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
+use skidact_os::capture::{CaptureOptions, CaptureTarget, ScreenCapture};
 use skidact_os::input::{
     DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, InputSession, KeyCode,
 };
-use skidact_os::mock::{MockCapture, MockInputBackend, MockOs};
+use skidact_os::mock::{self, MockCapture, MockInputBackend, MockOs};
 
 fn percentile_ns(sorted: &[u64], pct: f64) -> u64 {
     let n = sorted.len();
@@ -99,25 +99,26 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
     })?;
 
     let mock = MockOs::new();
-    let wid = WindowId::new(42, 100);
+    let wid = mock::window_id(100);
     mock.add_window(
         WindowInfo::new(
-            wid,
+            wid.clone(),
             "BenchWin",
             "BenchApp",
             WindowBounds::new(0, 0, 800, 600),
-        ),
-        AxNode::new(ElementHandle::default(), "AXWindow")
+        )
+        .with_pid(Some(42)),
+        AxNode::new(ElementHandle::default(), AxRole::Window)
             .with_title(Some("BenchWin".to_string()))
             .with_children(vec![
-                AxNode::new(ElementHandle::default(), "AXButton")
+                AxNode::new(ElementHandle::default(), AxRole::Button)
                     .with_title(Some("OK".to_string()))
-                    .with_actions(vec!["AXPress".to_string()]),
+                    .with_actions(vec![AxActionKind::Press]),
             ]),
     );
     bench_loop(out, "mock_ax_snapshot_perform", 500, 20_000, |_| {
         let snap = mock
-            .snapshot(wid, AxBounds::default())
+            .snapshot(&wid, AxBounds::default())
             .map_err(|e| format!("mock snapshot: {e}"))?;
         let btn = snap
             .root()
@@ -150,7 +151,7 @@ fn run_tier1(out: &mut impl Write) -> Result<(), String> {
     bench_loop(out, "mock_capture_1080p", 50, 500, |_| {
         let frame = cap
             .capture(
-                CaptureTarget::Display(DisplayId::from_raw(1)),
+                CaptureTarget::Display(mock::display_id(1)),
                 CaptureOptions::default(),
             )
             .map_err(|e| format!("mock capture: {e}"))?;
@@ -173,7 +174,7 @@ mod macos_live {
 
     use cidre::{cf, cg};
     use skidact_core::clock::FakeClock;
-    use skidact_os::ax::{AxAction, AxBounds, AxNode, BackgroundAx, NativeAx, WindowId};
+    use skidact_os::ax::{AxAction, AxBounds, AxNode, AxRole, BackgroundAx, NativeAx};
     use skidact_os::capture::{CaptureOptions, CaptureTarget, NativeScreenCapture, ScreenCapture};
     use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions};
     use skidact_os::doctor::{NativeOsDoctor, OsDoctor, PermissionStatus};
@@ -275,7 +276,7 @@ app.delegate = delegate
 app.run()
 "#;
 
-    fn find_handle(node: &AxNode, role: &str) -> Option<skidact_os::ax::ElementHandle> {
+    fn find_handle(node: &AxNode, role: &AxRole) -> Option<skidact_os::ax::ElementHandle> {
         if node.role() == role {
             return Some(node.handle().clone());
         }
@@ -460,17 +461,17 @@ app.run()
                 .map_err(|e| format!("READY timeout: {e}"))?;
             let mut parts = ready.split_whitespace();
             let _ = parts.next();
-            let pid: i32 = parts
+            let pid: u32 = parts
                 .next()
                 .ok_or_else(|| "missing pid".to_string())?
                 .parse()
                 .map_err(|e| format!("bad pid: {e}"))?;
-            let win_num: u64 = parts
+            let win_num: u32 = parts
                 .next()
                 .ok_or_else(|| "missing win".to_string())?
                 .parse()
                 .map_err(|e| format!("bad win: {e}"))?;
-            let wid = WindowId::new(pid, win_num);
+            let wid = skidact_os::platform::macos::window_id(pid as i32, win_num);
 
             let ax = NativeAx::new().map_err(|e| format!("NativeAx::new: {e}"))?;
             let pid_before = ax
@@ -487,7 +488,7 @@ app.run()
             })?;
             bench_loop(out, "macos_ax_snapshot", 10, 200, |_| {
                 let snap = ax
-                    .snapshot(wid, AxBounds::default())
+                    .snapshot(&wid, AxBounds::default())
                     .map_err(|e| format!("snapshot: {e}"))?;
                 if snap.root().children().is_empty() {
                     return Err("empty snapshot".into());
@@ -495,11 +496,11 @@ app.run()
                 Ok(())
             })?;
             let snap = ax
-                .snapshot(wid, AxBounds::default())
+                .snapshot(&wid, AxBounds::default())
                 .map_err(|e| format!("setup snapshot: {e}"))?;
-            let btn_h = find_handle(snap.root(), "AXButton")
+            let btn_h = find_handle(snap.root(), &AxRole::Button)
                 .ok_or_else(|| "missing AXButton".to_string())?;
-            let field_h = find_handle(snap.root(), "AXTextField")
+            let field_h = find_handle(snap.root(), &AxRole::TextField)
                 .ok_or_else(|| "missing AXTextField".to_string())?;
             bench_loop(out, "macos_ax_perform_press", 10, 200, |_| {
                 ax.perform(&btn_h, AxAction::Press)
@@ -580,7 +581,7 @@ app.run()
                 .with_max_height(1280);
             bench_loop(out, "macos_capture_display", 3, 20, |_| {
                 let frame = cap
-                    .capture(CaptureTarget::Display(primary.id()), opts)
+                    .capture(CaptureTarget::Display(primary.id().clone()), opts.clone())
                     .map_err(|e| format!("capture display: {e}"))?;
                 std::hint::black_box(frame);
                 Ok(())

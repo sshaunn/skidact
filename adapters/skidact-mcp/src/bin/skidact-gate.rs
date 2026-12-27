@@ -38,12 +38,6 @@ async fn dial_from_args(
     Ok((kp, link))
 }
 
-async fn shutdown_link(link: Arc<PeerLink>) {
-    if let Ok(l) = Arc::try_unwrap(link) {
-        l.shutdown().await;
-    }
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -172,7 +166,7 @@ async fn cmd_approve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     client.submit_decision(&aid, decision).await?;
     writeln!(std::io::stdout().lock(), "DECISION_SUBMITTED {aid}")?;
     drop(client);
-    shutdown_link(link).await;
+    link.shutdown().await;
     Ok(())
 }
 
@@ -189,6 +183,6 @@ async fn cmd_client(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         call_fn,
     )
     .await?;
-    shutdown_link(link).await;
+    link.shutdown().await;
     Ok(())
 }

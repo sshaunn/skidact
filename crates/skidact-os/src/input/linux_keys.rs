@@ -1,3 +1,4 @@
+use crate::error::OsError;
 use crate::input::{KeyCode, MouseButton};
 
 macro_rules! keysym_table {
@@ -54,4 +55,41 @@ pub(crate) fn mouse_button_number(button: MouseButton) -> Option<u8> {
         MouseButton::Forward => Some(9),
         MouseButton::Other(n) => u8::try_from(n).ok().filter(|&v| v > 0),
     }
+}
+
+pub(crate) fn lookup_keycode_in_map(
+    min_kc: u8,
+    per_kc: usize,
+    syms: &[u32],
+    keysym: u32,
+) -> Result<(u8, bool), OsError> {
+    let num_kcs = syms.len() / per_kc;
+    for col in 0..per_kc.min(2) {
+        for idx in 0..num_kcs {
+            if syms.get(idx * per_kc + col) == Some(&keysym) {
+                return Ok((
+                    min_kc.saturating_add(u8::try_from(idx).unwrap_or(0)),
+                    col == 1,
+                ));
+            }
+        }
+    }
+    // X11 implicit uppercase: when col-1 is NoSymbol (0) and col-0 is lowercase ASCII, Shift+kc yields uppercase.
+    if (0x0041..=0x005a).contains(&keysym) {
+        let lower = keysym + 0x20;
+        for idx in 0..num_kcs {
+            let base = idx * per_kc;
+            let col1 = if per_kc >= 2 {
+                syms.get(base + 1).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            if syms.get(base) == Some(&lower) && col1 == 0 {
+                return Ok((min_kc.saturating_add(u8::try_from(idx).unwrap_or(0)), true));
+            }
+        }
+    }
+    Err(OsError::invalid_input(format!(
+        "unmapped X11 keysym 0x{keysym:x}"
+    )))
 }

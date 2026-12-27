@@ -10,7 +10,7 @@ use crate::capture::{
 use crate::error::{OsError, PermissionKind};
 
 /// Native macOS screen capture implementation backed by ScreenCaptureKit.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct NativeScreenCapture;
 
 impl NativeScreenCapture {
@@ -70,12 +70,12 @@ fn fetch_shareable_content(timeout_ms: u64) -> Result<arc::R<sc::ShareableConten
 
 fn build_filter(
     content: &sc::ShareableContent,
-    target: CaptureTarget,
+    target: &CaptureTarget,
 ) -> Result<(arc::R<sc::ContentFilter>, i32, i32), OsError> {
     let (filter, frame) = match target {
         CaptureTarget::Display(did) => {
-            let raw_did = u32::try_from(did.as_raw())
-                .map_err(|_| OsError::invalid_input(format!("display {did} not found")))?;
+            let raw_did = crate::platform::macos::cg_display_id(did)
+                .ok_or_else(|| OsError::invalid_input(format!("display {did} not found")))?;
             let displays = content.displays();
             let display = displays
                 .iter()
@@ -87,13 +87,13 @@ fn build_filter(
             )
         }
         CaptureTarget::Window(wid) => {
+            let (pid, raw_wid) =
+                crate::platform::macos::cg_window_id(wid).ok_or_else(OsError::window_not_found)?;
             let windows = content.windows();
             let win = windows
                 .iter()
                 .find(|w| {
-                    u64::from(w.id()) == wid.os_window_id()
-                        && w.owning_app()
-                            .is_some_and(|app| app.process_id() == wid.pid())
+                    w.id() == raw_wid && w.owning_app().is_some_and(|app| app.process_id() == pid)
                 })
                 .ok_or_else(OsError::window_not_found)?;
             (
@@ -231,7 +231,7 @@ impl ScreenCapture for NativeScreenCapture {
         let opts = options.clamp();
         let deadline = std::time::Instant::now() + Duration::from_millis(opts.timeout_ms());
         let content = fetch_shareable_content(opts.timeout_ms())?;
-        let (filter, origin_x, origin_y) = build_filter(&content, target)?;
+        let (filter, origin_x, origin_y) = build_filter(&content, &target)?;
         let plan = compute_capture_plan(&filter, origin_x, origin_y, &opts)?;
 
         let mut cfg = sc::StreamCfg::new();

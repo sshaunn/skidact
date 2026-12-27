@@ -1,4 +1,4 @@
-#![cfg(all(feature = "foreground-input", feature = "mock"))]
+#![cfg(all(feature = "foreground-input", feature = "test-util"))]
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

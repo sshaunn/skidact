@@ -21,6 +21,26 @@ pub mod macos {
     pub mod mime {
         pub use crate::clipboard::mime::{mime_to_uti, uti_to_mime};
     }
+
+    #[must_use]
+    pub fn window_id(pid: i32, wid: u32) -> crate::WindowId {
+        crate::WindowId::from_token(format!("cg:{pid}:{wid}"))
+    }
+
+    #[must_use]
+    pub fn cg_window_id(id: &crate::WindowId) -> Option<(i32, u32)> {
+        id.parse_cg()
+    }
+
+    #[must_use]
+    pub fn display_id(id: u32) -> crate::DisplayId {
+        crate::DisplayId::from_token(format!("cg:{id}"))
+    }
+
+    #[must_use]
+    pub fn cg_display_id(id: &crate::DisplayId) -> Option<u32> {
+        id.parse_cg()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -39,6 +59,31 @@ pub mod linux {
 
     #[cfg(feature = "clipboard")]
     pub use crate::clipboard::linux::LinuxClipboard;
+
+    #[must_use]
+    pub fn window_id(pid: i32, xid: u32) -> crate::WindowId {
+        crate::WindowId::from_token(format!("x11:{pid}:{xid}"))
+    }
+
+    #[must_use]
+    pub fn x11_window_id(id: &crate::WindowId) -> Option<u32> {
+        id.parse_x11().map(|(_, xid)| xid)
+    }
+
+    #[must_use]
+    pub fn atspi_window_id(bus: &str, path: &str) -> crate::WindowId {
+        crate::WindowId::from_token(format!("atspi:{bus}:{path}"))
+    }
+
+    #[must_use]
+    pub fn display_id(id: u32) -> crate::DisplayId {
+        crate::DisplayId::from_token(format!("x11:{id}"))
+    }
+
+    #[must_use]
+    pub fn x11_display_id(id: &crate::DisplayId) -> Option<u32> {
+        id.parse_x11()
+    }
 }
 
 #[cfg(all(target_os = "linux", any(feature = "doctor", feature = "ax")))]
@@ -112,23 +157,72 @@ pub(crate) mod linux_x11 {
             .is_some_and(|r| r.present)
     }
 
-    #[cfg(any(feature = "ax", feature = "capture"))]
+    #[cfg(any(feature = "capture", feature = "doctor"))]
+    pub(crate) fn is_xwayland(conn: &RustConnection, root: u32) -> bool {
+        use x11rb::protocol::randr::ConnectionExt as _;
+        if query_ext(conn, b"XWAYLAND") {
+            return true;
+        }
+        conn.randr_get_screen_resources_current(root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|res| {
+                res.outputs.into_iter().any(|output| {
+                    conn.randr_get_output_info(output, res.config_timestamp)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .is_some_and(|info| info.name.starts_with(b"XWAYLAND"))
+                })
+            })
+    }
+
+    #[cfg(feature = "ax")]
     pub(crate) fn window_bounds(
         conn: &RustConnection,
         root: u32,
         win: u32,
     ) -> Result<crate::Rect, OsError> {
+        use x11rb::errors::ReplyError;
         use x11rb::protocol::xproto::ConnectionExt as _;
+        let map_reply = |e: ReplyError| match e {
+            ReplyError::ConnectionError(c) => OsError::from_x11_conn(c),
+            ReplyError::X11Error(_) => OsError::window_not_found(),
+        };
         let geom = conn
             .get_geometry(win)
-            .map_err(|_| OsError::window_not_found())?
+            .map_err(OsError::from_x11_conn)?
             .reply()
-            .map_err(|_| OsError::window_not_found())?;
+            .map_err(map_reply)?;
         let tr = conn
             .translate_coordinates(win, root, 0, 0)
-            .map_err(|_| OsError::window_not_found())?
+            .map_err(OsError::from_x11_conn)?
             .reply()
-            .map_err(|_| OsError::window_not_found())?;
+            .map_err(map_reply)?;
+        Ok(crate::Rect::new(
+            i32::from(tr.dst_x),
+            i32::from(tr.dst_y),
+            u32::from(geom.width),
+            u32::from(geom.height),
+        ))
+    }
+
+    #[cfg(feature = "capture")]
+    pub(crate) fn window_bounds_x11(
+        conn: &RustConnection,
+        root: u32,
+        win: u32,
+    ) -> Result<crate::Rect, X11CallError> {
+        use x11rb::errors::ReplyError;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        let map_reply = |e: ReplyError| match e {
+            ReplyError::ConnectionError(c) => X11CallError::Conn(c),
+            ReplyError::X11Error(_) => X11CallError::Os(OsError::window_not_found()),
+        };
+        let geom = conn.get_geometry(win)?.reply().map_err(map_reply)?;
+        let tr = conn
+            .translate_coordinates(win, root, 0, 0)?
+            .reply()
+            .map_err(map_reply)?;
         Ok(crate::Rect::new(
             i32::from(tr.dst_x),
             i32::from(tr.dst_y),
@@ -202,11 +296,9 @@ pub(crate) mod linux_x11 {
                 .map_err(|_| OsError::action_failed(format!("{} lock poisoned", self.lock_label)))
         }
 
-        /// Runs `f` on a pooled X11 connection, retrying once ONLY if `f` fails with `ConnectionError`.
-        /// Never retries on `ReplyError` or `OsError`.
-        #[cfg(feature = "capture")]
-        pub(crate) fn with_conn_retry_disconnect<R>(
+        fn with_conn_inner<R>(
             &self,
+            retry_on_disconnect: bool,
             mut f: impl FnMut(&T) -> Result<R, X11CallError>,
         ) -> Result<R, OsError> {
             let mut guard = self.lock_pool()?;
@@ -216,8 +308,11 @@ pub(crate) mod linux_x11 {
             if let Some(ref pooled) = *guard {
                 match f(pooled) {
                     Ok(v) => return Ok(v),
-                    Err(X11CallError::Conn(_)) => {
+                    Err(X11CallError::Conn(e)) => {
                         *guard = None;
+                        if !retry_on_disconnect {
+                            return Err(OsError::from_x11_conn(e));
+                        }
                     }
                     Err(e) => return Err(e.into_os_error()),
                 }
@@ -228,28 +323,24 @@ pub(crate) mod linux_x11 {
             res
         }
 
+        /// Runs `f` on a pooled X11 connection, retrying once ONLY if `f` fails with `ConnectionError`.
+        /// Never retries on `ReplyError` or `OsError`.
+        #[cfg(feature = "capture")]
+        pub(crate) fn with_conn_retry_disconnect<R>(
+            &self,
+            f: impl FnMut(&T) -> Result<R, X11CallError>,
+        ) -> Result<R, OsError> {
+            self.with_conn_inner(true, f)
+        }
+
         /// Runs `f` once on a pooled X11 connection; clears the pooled connection on `ConnectionError`
         /// without ever replaying `f`.
         #[cfg(feature = "foreground-input")]
         pub(crate) fn with_conn_once<R>(
             &self,
-            f: impl FnOnce(&T) -> Result<R, X11CallError>,
+            mut f: impl FnMut(&T) -> Result<R, X11CallError>,
         ) -> Result<R, OsError> {
-            let mut guard = self.lock_pool()?;
-            if guard.is_none() {
-                *guard = Some((self.connect)()?);
-            }
-            let Some(ref pooled) = *guard else {
-                return Err(OsError::action_failed("missing pooled x11 connection"));
-            };
-            match f(pooled) {
-                Ok(v) => Ok(v),
-                Err(X11CallError::Conn(e)) => {
-                    *guard = None;
-                    Err(OsError::from_x11_conn(e))
-                }
-                Err(e) => Err(e.into_os_error()),
-            }
+            self.with_conn_inner(false, |c| f(c))
         }
     }
 }

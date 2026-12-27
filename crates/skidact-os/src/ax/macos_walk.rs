@@ -4,17 +4,102 @@ use std::time::{Duration, Instant};
 
 use cidre::{arc, ax, cf};
 
+use crate::ax::macos_actions::{handle_perform, validate_handle};
 use crate::ax::macos_win::{
-    read_bounds, read_label, read_role, read_role_and_subrole, read_str_attr, resolve_ax_window,
+    cg_list_windows, read_bounds, read_label, read_role_and_subrole, read_str_attr,
+    resolve_ax_window,
 };
 use crate::ax::sanitize::sanitize_text;
+use crate::ax::worker::AxBackend;
 use crate::ax::{
-    AxBounds, AxFilter, AxNode, AxSnapshot, AxValue, AxWalkBackend, AxWorkerState, WalkBudget,
-    WindowId, walk_and_snapshot,
+    AxAction, AxActionKind, AxBounds, AxConfig, AxFilter, AxNode, AxRole, AxSnapshot, AxValue,
+    AxWalkBackend, AxWorkerState, WalkBudget, WindowId, WindowInfo, walk_and_snapshot,
 };
 use crate::error::OsError;
 
 const WALK_DEADLINE: Duration = Duration::from_secs(2);
+
+pub(crate) struct MacOsAxBackend {
+    state: AxWorkerState<HandleEntry>,
+}
+
+impl AxBackend for MacOsAxBackend {
+    fn is_trusted() -> bool {
+        ax::is_process_trusted()
+    }
+
+    fn init(config: AxConfig, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            state: AxWorkerState::new(config, cancel),
+        }
+    }
+
+    fn list_windows(&mut self, pid_filter: Option<u32>) -> Result<Vec<WindowInfo>, OsError> {
+        cg_list_windows(pid_filter)
+    }
+
+    fn snapshot(
+        &mut self,
+        window: &WindowId,
+        bounds: AxBounds,
+        filter: Option<&AxFilter>,
+        call_cancel: &AtomicBool,
+    ) -> Result<AxSnapshot, OsError> {
+        let win_elem = resolve_ax_window(window)?;
+        snapshot_from_elem(
+            &mut self.state,
+            window.clone(),
+            &win_elem,
+            bounds,
+            filter,
+            false,
+            call_cancel,
+        )
+    }
+
+    fn snapshot_subtree(
+        &mut self,
+        handle: &str,
+        bounds: AxBounds,
+        call_cancel: &AtomicBool,
+    ) -> Result<AxSnapshot, OsError> {
+        let (window, elem) = validate_handle(&self.state, handle)?;
+        snapshot_from_elem(
+            &mut self.state,
+            window,
+            &elem,
+            bounds,
+            None,
+            true,
+            call_cancel,
+        )
+    }
+
+    fn perform(&mut self, handle: &str, action: AxAction) -> Result<(), OsError> {
+        handle_perform(&self.state, handle, action)
+    }
+
+    fn focused_app_pid(&mut self) -> Result<Option<u32>, OsError> {
+        let sys = ax::UiElement::sys_wide();
+        let _ = sys.set_messaging_timeout_secs(0.5);
+        let app_res = match sys.focused_app() {
+            Err(err) if err == ax::err::CANNOT_COMPLETE => {
+                // Ensure WindowServer connection is initialized on cold CLI processes before retrying.
+                let _ = cidre::cg::WindowList::info(cidre::cg::WindowListOpt::ON_SCREEN_ONLY, 0);
+                sys.focused_app()
+            }
+            other => other,
+        };
+        match app_res {
+            Ok(app) => app
+                .pid()
+                .map(|p| u32::try_from(p).ok())
+                .map_err(|e| OsError::action_failed(format!("focused_app pid: {e:?}"))),
+            Err(err) if err == ax::err::NO_VALUE => Ok(None),
+            Err(err) => Err(OsError::action_failed(format!("focused_app: {err:?}"))),
+        }
+    }
+}
 
 pub(crate) struct HandleEntry {
     pub(crate) elem: arc::R<ax::UiElement>,
@@ -80,38 +165,6 @@ fn read_value_and_typed(
     (None, None)
 }
 
-pub(crate) fn handle_snapshot(
-    state: &mut AxWorkerState<HandleEntry>,
-    window: WindowId,
-    bounds: AxBounds,
-    filter: Option<&AxFilter>,
-    call_cancel: &AtomicBool,
-) -> Result<AxSnapshot, OsError> {
-    let win_elem = resolve_ax_window(window)?;
-    snapshot_from_elem(state, window, &win_elem, bounds, filter, false, call_cancel)
-}
-
-pub(crate) fn handle_snapshot_subtree(
-    state: &mut AxWorkerState<HandleEntry>,
-    handle: &str,
-    bounds: AxBounds,
-    call_cancel: &AtomicBool,
-) -> Result<AxSnapshot, OsError> {
-    let (window, elem) = {
-        let ent = state
-            .handles
-            .get(handle)
-            .ok_or_else(OsError::stale_handle)?;
-        let el = ent.elem.retained();
-        let _ = el.set_messaging_timeout_secs(0.5);
-        if read_role(&el) != ent.expected_role {
-            return Err(OsError::stale_handle());
-        }
-        (ent.window, el)
-    };
-    snapshot_from_elem(state, window, &elem, bounds, None, true, call_cancel)
-}
-
 fn snapshot_from_elem(
     state: &mut AxWorkerState<HandleEntry>,
     window: WindowId,
@@ -122,14 +175,13 @@ fn snapshot_from_elem(
     call_cancel: &AtomicBool,
 ) -> Result<AxSnapshot, OsError> {
     let cancel = Arc::clone(&state.cancel);
-    let budget = WalkBudget::new(window, bounds, filter, &mut state.epoch, state.config)
+    let budget = WalkBudget::new(window, bounds, filter, &mut state.epoch, &state.config)
         .with_abort(Instant::now() + WALK_DEADLINE, &cancel, call_cancel);
     Ok(walk_and_snapshot(
         &MacOsWalkBackend,
         &root_elem.retained(),
         budget,
         &mut state.handles,
-        state.config,
         merge_handles,
     ))
 }
@@ -140,8 +192,8 @@ impl AxWalkBackend for MacOsWalkBackend {
     type Node<'a> = arc::R<ax::UiElement>;
     type Handle = HandleEntry;
 
-    fn default_role(&self) -> &'static str {
-        "AXWindow"
+    fn default_role(&self) -> AxRole {
+        AxRole::Window
     }
 
     fn role_and_subrole(&self, elem: &arc::R<ax::UiElement>) -> (String, Option<String>) {
@@ -149,9 +201,13 @@ impl AxWalkBackend for MacOsWalkBackend {
         read_role_and_subrole(elem)
     }
 
-    fn actions(&self, elem: &arc::R<ax::UiElement>) -> Vec<String> {
+    fn actions(&self, elem: &arc::R<ax::UiElement>) -> Vec<AxActionKind> {
         elem.actions()
-            .map(|arr| arr.iter().map(|a| a.to_string()).collect())
+            .map(|arr| {
+                arr.iter()
+                    .map(|a| AxActionKind::from_platform_action(&a.to_string()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -167,7 +223,7 @@ impl AxWalkBackend for MacOsWalkBackend {
     fn make_handle(
         &self,
         elem: &arc::R<ax::UiElement>,
-        window: WindowId,
+        window: &WindowId,
         role: &str,
         raw_title: &Option<String>,
         raw_id: &Option<String>,
@@ -175,7 +231,7 @@ impl AxWalkBackend for MacOsWalkBackend {
     ) -> HandleEntry {
         HandleEntry {
             elem: elem.retained(),
-            window,
+            window: window.clone(),
             expected_role: role.to_string(),
             expected_raw_title: raw_title.clone(),
             expected_identifier: raw_id.clone(),

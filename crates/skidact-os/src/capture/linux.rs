@@ -6,13 +6,14 @@ use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, ImageFormat, MapState, Screen};
 use x11rb::rust_connection::RustConnection;
 
+use crate::CoordinateSpace;
 use crate::capture::linux_pixel::{PixelLayout, convert_zpixmap};
 use crate::capture::{
-    CaptureOptions, CaptureTarget, ColorSpace, DisplayBounds, DisplayId, DisplayInfo, RawFrame,
-    ScreenCapture, plan_capture_frame,
+    CaptureOptions, CaptureTarget, ColorSpace, DisplayBounds, DisplayInfo, RawFrame, ScreenCapture,
+    plan_capture_frame,
 };
 use crate::error::OsError;
-use crate::platform::linux_x11::{X11Pool, window_bounds};
+use crate::platform::linux_x11::{X11CallError, X11Pool, is_xwayland, window_bounds_x11};
 
 struct PooledX11 {
     conn: RustConnection,
@@ -46,9 +47,9 @@ impl NativeScreenCapture {
     }
 
     fn connect() -> Result<PooledX11, OsError> {
-        let (conn, screen_num, _) = crate::platform::linux_x11::connect_x11_root()
+        let (conn, screen_num, root) = crate::platform::linux_x11::connect_x11_root()
             .map_err(|_| OsError::unsupported_platform())?;
-        if crate::platform::linux_x11::query_ext(&conn, b"XWAYLAND") {
+        if is_xwayland(&conn, root) {
             return Err(OsError::unsupported_platform());
         }
         Ok(PooledX11 { conn, screen_num })
@@ -77,28 +78,32 @@ impl ScreenCapture for NativeScreenCapture {
                 && let Some(first) = entries.first_mut()
             {
                 *first = DisplayInfo::new(
-                    first.id(),
-                    first.bounds_points(),
+                    first.id().clone(),
+                    first.bounds(),
                     first.width_px(),
                     first.height_px(),
                     first.scale_factor_milli(),
                     first.refresh_hz(),
                     true,
-                );
+                )
+                .with_coordinate_space(CoordinateSpace::virtual_physical());
             }
 
             if entries.is_empty() {
                 let w = u32::from(screen.width_in_pixels);
                 let h = u32::from(screen.height_in_pixels);
-                entries.push(DisplayInfo::new(
-                    DisplayId::from_raw(u64::from(root)),
-                    DisplayBounds::new(0, 0, w, h),
-                    w,
-                    h,
-                    scale_milli,
-                    None,
-                    true,
-                ));
+                entries.push(
+                    DisplayInfo::new(
+                        crate::platform::linux::display_id(root),
+                        DisplayBounds::new(0, 0, w, h),
+                        w,
+                        h,
+                        scale_milli,
+                        None,
+                        true,
+                    )
+                    .with_coordinate_space(CoordinateSpace::virtual_physical()),
+                );
             }
             Ok(entries)
         })
@@ -115,13 +120,13 @@ impl ScreenCapture for NativeScreenCapture {
             let screen = x11_screen(conn, pooled.screen_num)?;
             let root = screen.root;
 
-            let (drawable, local_x, local_y, plan, scale_milli) = match target {
+            let (drawable, local_x, local_y, plan, scale_milli) = match &target {
                 CaptureTarget::Display(did) => {
                     let disp = displays
                         .as_ref()
                         .and_then(|ds| ds.iter().find(|d| d.id() == did))
                         .ok_or_else(|| OsError::invalid_input("unknown display id"))?;
-                    let b = disp.bounds_points();
+                    let b = disp.bounds();
                     let plan = plan_capture_frame(b.x(), b.y(), b.width(), b.height(), 1.0, &opts)?;
                     (
                         root,
@@ -171,7 +176,8 @@ impl ScreenCapture for NativeScreenCapture {
                 SharedBytes::from(buf),
             )
             .with_content_rect_points(Some(plan.content_rect))
-            .with_scale_factor_milli(scale_milli))
+            .with_scale_factor_milli(scale_milli)
+            .with_coordinate_space(CoordinateSpace::virtual_physical()))
         })
     }
 }
@@ -226,38 +232,43 @@ fn collect_randr_displays(
         });
         let w = u32::from(crtc.width);
         let h = u32::from(crtc.height);
-        displays.push(DisplayInfo::new(
-            DisplayId::from_raw(u64::from(output)),
-            DisplayBounds::new(i32::from(crtc.x), i32::from(crtc.y), w, h),
-            w,
-            h,
-            scale_milli,
-            refresh_hz,
-            primary_out == Some(output),
-        ));
+        displays.push(
+            DisplayInfo::new(
+                crate::platform::linux::display_id(output),
+                DisplayBounds::new(i32::from(crtc.x), i32::from(crtc.y), w, h),
+                w,
+                h,
+                scale_milli,
+                refresh_hz,
+                primary_out == Some(output),
+            )
+            .with_coordinate_space(CoordinateSpace::virtual_physical()),
+        );
     }
     displays
 }
 
-fn win_not_found<T, E>(res: Result<T, E>) -> Result<T, OsError> {
-    res.map_err(|_| OsError::window_not_found())
+fn map_win_reply<T>(res: Result<T, x11rb::errors::ReplyError>) -> Result<T, X11CallError> {
+    res.map_err(|e| match e {
+        x11rb::errors::ReplyError::ConnectionError(c) => X11CallError::Conn(c),
+        x11rb::errors::ReplyError::X11Error(_) => X11CallError::Os(OsError::window_not_found()),
+    })
 }
 
 fn plan_window_capture(
     conn: &RustConnection,
     screen: &Screen,
-    wid: crate::WindowId,
+    wid: &crate::WindowId,
     options: &CaptureOptions,
-) -> Result<(u32, i32, i32, crate::capture::CapturePlan), OsError> {
-    let win = u32::try_from(wid.os_window_id())
-        .ok()
+) -> Result<(u32, i32, i32, crate::capture::CapturePlan), X11CallError> {
+    let win = crate::platform::linux::x11_window_id(wid)
         .filter(|&w| w != 0)
         .ok_or_else(OsError::window_not_found)?;
-    let attrs = win_not_found(win_not_found(conn.get_window_attributes(win))?.reply())?;
+    let attrs = map_win_reply(conn.get_window_attributes(win)?.reply())?;
     if attrs.map_state != MapState::VIEWABLE {
-        return Err(OsError::window_not_found());
+        return Err(OsError::window_not_found().into());
     }
-    let b = window_bounds(conn, screen.root, win)?;
+    let b = window_bounds_x11(conn, screen.root, win)?;
 
     let wx0 = b.x();
     let wy0 = b.y();

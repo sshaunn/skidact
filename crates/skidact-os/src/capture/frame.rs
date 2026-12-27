@@ -1,5 +1,6 @@
 use skidact_core::SharedBytes;
 
+use crate::CoordinateSpace;
 use crate::capture::types::{ColorSpace, DisplayBounds, PixelFormat};
 
 /// Compact raw pixel buffer produced by a screen capture.
@@ -13,6 +14,8 @@ pub struct RawFrame {
     color_space: ColorSpace,
     content_rect_points: Option<DisplayBounds>,
     scale_factor_milli: u32,
+    #[cfg_attr(feature = "serde", serde(default = "CoordinateSpace::virtual_logical"))]
+    coordinate_space: CoordinateSpace,
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_bytes"))]
     data: SharedBytes,
 }
@@ -35,8 +38,20 @@ impl RawFrame {
             color_space,
             content_rect_points: None,
             scale_factor_milli: 1000,
+            coordinate_space: CoordinateSpace::virtual_logical(),
             data,
         }
+    }
+
+    #[must_use]
+    pub fn with_coordinate_space(mut self, coordinate_space: CoordinateSpace) -> Self {
+        self.coordinate_space = coordinate_space;
+        self
+    }
+
+    #[must_use]
+    pub const fn coordinate_space(&self) -> &CoordinateSpace {
+        &self.coordinate_space
     }
 
     #[must_use]

@@ -1,6 +1,6 @@
 use core_graphics::display::CGDisplay;
 
-use crate::capture::{DisplayBounds, DisplayId, DisplayInfo};
+use crate::capture::{DisplayBounds, DisplayInfo};
 use crate::error::OsError;
 
 /// Queries active displays and their geometry via CoreGraphics without requiring ScreenCapture TCC.
@@ -44,7 +44,7 @@ pub(crate) fn fast_active_displays() -> Result<Vec<DisplayInfo>, OsError> {
         };
         let scale_factor_milli = (scale * 1000.0).round().max(1000.0) as u32;
         out.push(DisplayInfo::new(
-            DisplayId::from_raw(u64::from(raw_id)),
+            crate::platform::macos::display_id(raw_id),
             DisplayBounds::new(
                 bounds.origin.x.round() as i32,
                 bounds.origin.y.round() as i32,

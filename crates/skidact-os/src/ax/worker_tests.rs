@@ -13,12 +13,12 @@ impl AxBackend for CountingBackend {
     fn init(_: AxConfig, _: Arc<AtomicBool>) -> Self {
         Self
     }
-    fn list_windows(&mut self, _: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
+    fn list_windows(&mut self, _: Option<u32>) -> Result<Vec<WindowInfo>, OsError> {
         Ok(Vec::new())
     }
     fn snapshot(
         &mut self,
-        _: WindowId,
+        _: &WindowId,
         _: AxBounds,
         _: Option<&AxFilter>,
         _: &AtomicBool,
@@ -37,22 +37,20 @@ impl AxBackend for CountingBackend {
         PERFORM_COUNT.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
-    fn focused_app_pid(&mut self) -> Result<Option<i32>, OsError> {
+    fn focused_app_pid(&mut self) -> Result<Option<u32>, OsError> {
         Ok(None)
     }
 }
 
 fn send_perform(
-    tx: &mpsc::SyncSender<QueuedCmd>,
+    tx: &mpsc::SyncSender<QueuedCmd<CountingBackend>>,
     call_cancel: Arc<AtomicBool>,
 ) -> mpsc::Receiver<Result<(), OsError>> {
     let (reply, rx) = mpsc::sync_channel(1);
     tx.send(QueuedCmd {
-        cmd: AxCmd::Perform {
-            handle: "h".into(),
-            action: AxAction::Press,
-            reply,
-        },
+        task: Box::new(move |b, _| {
+            let _ = reply.send(b.perform("h", AxAction::Press));
+        }),
         call_cancel,
     })
     .expect("send");
@@ -62,7 +60,7 @@ fn send_perform(
 #[test]
 fn worker_skips_timed_out_and_shutdown_queued_performs() {
     PERFORM_COUNT.store(0, Ordering::Release);
-    let (tx, rx) = mpsc::sync_channel::<QueuedCmd>(8);
+    let (tx, rx) = mpsc::sync_channel::<QueuedCmd<CountingBackend>>(8);
     let _r1 = send_perform(&tx, Arc::new(AtomicBool::new(true)));
     let r2 = send_perform(&tx, Arc::new(AtomicBool::new(false)));
     drop(tx);
@@ -71,7 +69,7 @@ fn worker_skips_timed_out_and_shutdown_queued_performs() {
     assert!(r2.try_recv().is_ok());
 
     PERFORM_COUNT.store(0, Ordering::Release);
-    let (tx2, rx2) = mpsc::sync_channel::<QueuedCmd>(8);
+    let (tx2, rx2) = mpsc::sync_channel::<QueuedCmd<CountingBackend>>(8);
     let _r3 = send_perform(&tx2, Arc::new(AtomicBool::new(false)));
     drop(tx2);
     worker_loop::<CountingBackend>(rx2, AxConfig::default(), Arc::new(AtomicBool::new(true)));

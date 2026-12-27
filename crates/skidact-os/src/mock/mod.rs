@@ -38,6 +38,16 @@ pub use clipboard::MockClipboard;
 #[cfg(feature = "foreground-input")]
 pub use input::{MockInputBackend, RecordedInputEvent};
 
+#[must_use]
+pub fn window_id(id: impl std::fmt::Display) -> crate::WindowId {
+    crate::WindowId::from_token(format!("mock:{id}"))
+}
+
+#[must_use]
+pub fn display_id(id: impl std::fmt::Display) -> crate::DisplayId {
+    crate::DisplayId::from_token(format!("mock:{id}"))
+}
+
 #[cfg(feature = "ax")]
 use std::collections::HashMap;
 #[cfg(any(feature = "ax", feature = "doctor"))]
@@ -76,7 +86,7 @@ pub(crate) struct MockHandle {
 #[derive(Debug)]
 pub(crate) struct MockAxState {
     pub trusted: bool,
-    pub focused_pid: Option<i32>,
+    pub focused_pid: Option<u32>,
     pub windows: Vec<WindowInfo>,
     pub trees: HashMap<WindowId, AxNode>,
     pub epoch: u64,
@@ -172,7 +182,7 @@ impl MockOs {
     }
 
     #[cfg(feature = "ax")]
-    pub fn set_focused_pid(&self, pid: Option<i32>) {
+    pub fn set_focused_pid(&self, pid: Option<u32>) {
         self.set_state(|g| g.ax.focused_pid = pid);
     }
 
@@ -187,7 +197,7 @@ impl MockOs {
     #[cfg(feature = "ax")]
     pub fn add_window(&self, info: WindowInfo, root: AxNode) {
         self.set_state(|g| {
-            let id = info.id();
+            let id = info.id().clone();
             g.ax.windows.push(info);
             g.ax.trees.insert(id, root);
         });

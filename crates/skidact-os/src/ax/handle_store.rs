@@ -81,7 +81,7 @@ impl<T> HandleStore<T> {
             .map(|(_, _, v)| v)
     }
 
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     pub(crate) fn get_mut(&mut self, handle: &str) -> Option<&mut T> {
         self.windows
             .iter_mut()

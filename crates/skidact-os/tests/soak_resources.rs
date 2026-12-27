@@ -4,7 +4,7 @@
         feature = "capture",
         feature = "clipboard",
         feature = "foreground-input",
-        feature = "mock"
+        feature = "test-util"
     ),
     all(target_os = "macos", feature = "ax")
 ))]
@@ -54,7 +54,7 @@ fn current_rss_kib() -> Result<u64, String> {
     feature = "capture",
     feature = "clipboard",
     feature = "foreground-input",
-    feature = "mock"
+    feature = "test-util"
 ))]
 #[test]
 fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
@@ -63,14 +63,14 @@ fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
     use skidact_core::clock::FakeClock;
     use skidact_os::Rect;
     use skidact_os::ax::{
-        AxAction, AxBounds, AxNode, BackgroundAx, ElementHandle, WindowId, WindowInfo,
+        AxAction, AxActionKind, AxBounds, AxNode, AxRole, BackgroundAx, ElementHandle, WindowInfo,
     };
-    use skidact_os::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
+    use skidact_os::capture::{CaptureOptions, CaptureTarget, ScreenCapture};
     use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions};
     use skidact_os::input::{
         DEFAULT_STUCK_KEY_TIMEOUT_MS, ForegroundFocusConsent, InputSession, KeyCode,
     };
-    use skidact_os::mock::{MockCapture, MockClipboard, MockInputBackend, MockOs};
+    use skidact_os::mock::{self, MockCapture, MockClipboard, MockInputBackend, MockOs};
 
     const WARMUP_CYCLES: usize = 64;
     const SOAK_CYCLES: usize = 2_500;
@@ -79,21 +79,22 @@ fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
 
     let run_one_cycle = |i: usize| -> Result<(), String> {
         let mock_os = MockOs::new();
-        let wid = WindowId::new(100, (i as u64) + 1);
-        let root = AxNode::new(ElementHandle::default(), "AXWindow")
+        let wid = mock::window_id(i + 1);
+        let root = AxNode::new(ElementHandle::default(), AxRole::Window)
             .with_title(Some("SoakWin".to_string()))
             .with_children(vec![
-                AxNode::new(ElementHandle::default(), "AXButton")
+                AxNode::new(ElementHandle::default(), AxRole::Button)
                     .with_title(Some("OK".to_string()))
-                    .with_actions(vec!["AXPress".to_string()]),
+                    .with_actions(vec![AxActionKind::Press]),
             ]);
         mock_os.add_window(
-            WindowInfo::new(wid, "SoakWin", "SoakApp", Rect::new(0, 0, 800, 600)),
+            WindowInfo::new(wid.clone(), "SoakWin", "SoakApp", Rect::new(0, 0, 800, 600))
+                .with_pid(Some(100)),
             root,
         );
 
         let snap = mock_os
-            .snapshot(wid, AxBounds::default())
+            .snapshot(&wid, AxBounds::default())
             .map_err(|e| format!("snapshot: {e}"))?;
         let btn = snap
             .root()
@@ -109,7 +110,7 @@ fn soak_mock_os_2000_cycles_bounded_fds_and_rss() {
             .with_max_width(64)
             .with_max_height(64);
         let frame = cap
-            .capture(CaptureTarget::Display(DisplayId::from_raw(1)), cap_opts)
+            .capture(CaptureTarget::Display(mock::display_id(1)), cap_opts)
             .map_err(|e| format!("capture: {e}"))?;
         if frame.width() == 0 || frame.height() == 0 {
             return Err("empty captured frame".to_string());

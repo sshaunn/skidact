@@ -1,9 +1,8 @@
 use cidre::{ax, cf, cg};
 
-use crate::ax::AxWorkerState;
 use crate::ax::macos_walk::HandleEntry;
 use crate::ax::macos_win::{read_label, read_role, read_str_attr};
-use crate::ax::{AxAction, handle_identity_matches};
+use crate::ax::{AxAction, AxWorkerState, WindowId, handle_identity_matches};
 use crate::error::OsError;
 
 pub(crate) fn handle_perform(
@@ -11,15 +10,15 @@ pub(crate) fn handle_perform(
     handle: &str,
     action: AxAction,
 ) -> Result<(), OsError> {
-    let mut elem = validate_handle(state, handle)?;
+    let (_, mut elem) = validate_handle(state, handle)?;
     action.validate()?;
     dispatch_action(&mut elem, action)
 }
 
-fn validate_handle(
+pub(crate) fn validate_handle(
     state: &AxWorkerState<HandleEntry>,
     handle: &str,
-) -> Result<cidre::arc::R<ax::UiElement>, OsError> {
+) -> Result<(WindowId, cidre::arc::R<ax::UiElement>), OsError> {
     let ent = state
         .handles
         .get(handle)
@@ -42,7 +41,7 @@ fn validate_handle(
             return Err(OsError::stale_handle());
         }
     }
-    Ok(elem)
+    Ok((ent.window.clone(), elem))
 }
 
 fn dispatch_action(elem: &mut ax::UiElement, action: AxAction) -> Result<(), OsError> {

@@ -16,16 +16,16 @@ dev:
 	$(CARGO) clippy -p skidact-os --no-default-features --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features doctor --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features ax --all-targets -- -D warnings
-	$(CARGO) clippy -p skidact-os --no-default-features --features mock --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features test-util --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features foreground-input --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features capture --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features clipboard --all-targets -- -D warnings
-	$(CARGO) clippy -p skidact-os --no-default-features --features "capture,mock" --all-targets -- -D warnings
-	$(CARGO) clippy -p skidact-os --no-default-features --features "clipboard,mock" --all-targets -- -D warnings
-	$(CARGO) clippy -p skidact-os --no-default-features --features "doctor,mock" --all-targets -- -D warnings
-	$(CARGO) clippy -p skidact-os --no-default-features --features "ax,mock" --all-targets -- -D warnings
-	$(CARGO) clippy -p skidact-os --no-default-features --features "foreground-input,mock" --all-targets -- -D warnings
-	$(CARGO) clippy -p skidact-os --no-default-features --features "default,mock" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "capture,test-util" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "clipboard,test-util" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "doctor,test-util" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "ax,test-util" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "foreground-input,test-util" --all-targets -- -D warnings
+	$(CARGO) clippy -p skidact-os --no-default-features --features "default,test-util" --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features "default,serde,test-util" --all-targets -- -D warnings
 	$(CARGO) clippy -p skidact-os --no-default-features --features serde --all-targets -- -D warnings
 	$(CARGO) clippy --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets -- -D warnings

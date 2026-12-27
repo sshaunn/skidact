@@ -49,20 +49,20 @@ impl MockClipboard {
         self.set_state(|g| g.has_promise = has_promise);
     }
 
+    fn collect_strings(&self, f: impl Fn(&ClipboardEntry) -> String) -> Vec<String> {
+        self.state
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.entries.iter().map(f).collect())
+    }
+
     #[must_use]
     pub fn current_utis(&self) -> Vec<String> {
-        self.state.lock().map_or_else(
-            |_| Vec::new(),
-            |g| g.entries.iter().map(|e| mime_to_uti(e.mime())).collect(),
-        )
+        self.collect_strings(|e| mime_to_uti(e.mime()))
     }
 
     #[must_use]
     pub fn current_formats(&self) -> Vec<String> {
-        self.state.lock().map_or_else(
-            |_| Vec::new(),
-            |g| g.entries.iter().map(|e| e.mime().to_string()).collect(),
-        )
+        self.collect_strings(|e| e.mime().to_string())
     }
 }
 
@@ -97,23 +97,14 @@ impl Clipboard for MockClipboard {
     }
 
     fn read_text_with_revision(&self) -> Result<ClipboardText, OsError> {
-        let g = self.lock()?;
-        let text = g
-            .entries
-            .iter()
-            .find(|e| e.mime() == TEXT_PLAIN_MIME)
-            .and_then(|e| {
-                std::str::from_utf8(e.data().as_slice())
-                    .ok()
-                    .map(ToOwned::to_owned)
-            });
-        if let Some(t) = &text {
-            validate_clipboard_len(t.len(), "mock clipboard text")?;
-        }
-        Ok(ClipboardText::new(
-            ClipboardRevision::from_raw(g.revision),
-            text,
-        ))
+        let read = self.read_format_with_revision(TEXT_PLAIN_MIME)?;
+        let rev = read.revision();
+        let text = read.into_data().and_then(|b| {
+            std::str::from_utf8(b.as_slice())
+                .ok()
+                .map(ToOwned::to_owned)
+        });
+        Ok(ClipboardText::new(rev, text))
     }
 
     fn read_format_with_revision(&self, mime: &str) -> Result<ClipboardRead, OsError> {

@@ -1,50 +1,27 @@
-use core::fmt;
-
-use crate::WindowId;
+use crate::{CoordinateSpace, DisplayId, WindowId};
 
 pub type DisplayBounds = crate::Rect;
-
-/// Opaque platform-agnostic display identifier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct DisplayId(u64);
-
-impl DisplayId {
-    #[must_use]
-    pub const fn from_raw(id: u64) -> Self {
-        Self(id)
-    }
-
-    #[must_use]
-    pub const fn as_raw(&self) -> u64 {
-        self.0
-    }
-}
-
-impl fmt::Display for DisplayId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
 
 /// Metadata describing a physical or virtual display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DisplayInfo {
     id: DisplayId,
-    bounds_points: DisplayBounds,
+    bounds: DisplayBounds,
     width_px: u32,
     height_px: u32,
     scale_factor_milli: u32,
     refresh_hz: Option<u32>,
     is_primary: bool,
+    #[cfg_attr(feature = "serde", serde(default = "CoordinateSpace::virtual_logical"))]
+    coordinate_space: CoordinateSpace,
 }
 
 impl DisplayInfo {
     #[must_use]
     pub const fn new(
         id: DisplayId,
-        bounds_points: DisplayBounds,
+        bounds: DisplayBounds,
         width_px: u32,
         height_px: u32,
         scale_factor_milli: u32,
@@ -53,23 +30,35 @@ impl DisplayInfo {
     ) -> Self {
         Self {
             id,
-            bounds_points,
+            bounds,
             width_px,
             height_px,
             scale_factor_milli,
             refresh_hz,
             is_primary,
+            coordinate_space: CoordinateSpace::virtual_logical(),
         }
     }
 
     #[must_use]
-    pub const fn id(&self) -> DisplayId {
-        self.id
+    pub fn with_coordinate_space(mut self, coordinate_space: CoordinateSpace) -> Self {
+        self.coordinate_space = coordinate_space;
+        self
     }
 
     #[must_use]
-    pub const fn bounds_points(&self) -> DisplayBounds {
-        self.bounds_points
+    pub const fn id(&self) -> &DisplayId {
+        &self.id
+    }
+
+    #[must_use]
+    pub const fn bounds(&self) -> DisplayBounds {
+        self.bounds
+    }
+
+    #[must_use]
+    pub const fn coordinate_space(&self) -> &CoordinateSpace {
+        &self.coordinate_space
     }
 
     #[must_use]
@@ -105,7 +94,7 @@ impl DisplayInfo {
 
 /// Target surface for a screen capture operation.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CaptureTarget {
     Display(DisplayId),
@@ -115,6 +104,12 @@ pub enum CaptureTarget {
 impl From<WindowId> for CaptureTarget {
     fn from(w: WindowId) -> Self {
         Self::Window(w)
+    }
+}
+
+impl From<DisplayId> for CaptureTarget {
+    fn from(d: DisplayId) -> Self {
+        Self::Display(d)
     }
 }
 
@@ -147,7 +142,7 @@ pub const DEFAULT_MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_CAPTURE_TIMEOUT_MS: u64 = 5_000;
 
 /// Bounded options controlling screen capture output and timeouts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CaptureOptions {
     pixel_format: PixelFormat,

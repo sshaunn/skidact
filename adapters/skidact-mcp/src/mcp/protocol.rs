@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ struct JsonRpcReq {
 
 struct McpServer {
     call_fn: RpcCallFn,
-    initialized: Arc<Mutex<bool>>,
+    initialized: bool,
     sem: Arc<Semaphore>,
 }
 
@@ -34,12 +34,12 @@ impl McpServer {
     fn new(call_fn: RpcCallFn) -> Self {
         Self {
             call_fn,
-            initialized: Arc::new(Mutex::new(false)),
+            initialized: false,
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
         }
     }
 
-    async fn handle_line(&self, line: &str, out_tx: &mpsc::Sender<String>) {
+    async fn handle_line(&mut self, line: &str, out_tx: &mpsc::Sender<String>) {
         let req = match parse_rpc_line(line) {
             Ok(r) => r,
             Err((id, code, msg)) => return send_err(out_tx, id, code, msg).await,
@@ -49,9 +49,7 @@ impl McpServer {
         };
 
         if req.method == "initialize" {
-            if let Ok(mut g) = self.initialized.lock() {
-                *g = true;
-            }
+            self.initialized = true;
             let resp = json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -65,7 +63,7 @@ impl McpServer {
             return;
         }
 
-        if !self.initialized.lock().is_ok_and(|g| *g) {
+        if !self.initialized {
             return send_err(out_tx, id, -32600, "server not initialized").await;
         }
 
@@ -208,7 +206,7 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let server = McpServer::new(call_fn);
+    let mut server = McpServer::new(call_fn);
     let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
     let writer_task = tokio::spawn(async move {
         while let Some(line) = out_rx.recv().await {

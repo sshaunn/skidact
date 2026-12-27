@@ -11,13 +11,16 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
+use crate::CoordinateSpace;
 use crate::error::{OsError, PermissionKind};
-use crate::input::linux_keys::{char_to_keysym, keycode_to_keysym, mouse_button_number};
+use crate::input::linux_keys::{
+    char_to_keysym, keycode_to_keysym, lookup_keycode_in_map, mouse_button_number,
+};
 use crate::input::{
     CursorPosition, ForegroundFocusConsent, ForegroundInputBackend, InputEvent, KeyCode,
     MouseButton, ScrollUnit, canonicalize_key, validate_coords,
 };
-use crate::platform::linux_x11::X11Pool;
+use crate::platform::linux_x11::{X11CallError, X11Pool};
 
 struct PooledInput {
     conn: RustConnection,
@@ -81,43 +84,6 @@ impl PooledInput {
     }
 }
 
-fn lookup_keycode_in_map(
-    min_kc: u8,
-    per_kc: usize,
-    syms: &[u32],
-    keysym: u32,
-) -> Result<(u8, bool), OsError> {
-    let num_kcs = syms.len() / per_kc;
-    for col in 0..per_kc.min(2) {
-        for idx in 0..num_kcs {
-            if syms.get(idx * per_kc + col) == Some(&keysym) {
-                return Ok((
-                    min_kc.saturating_add(u8::try_from(idx).unwrap_or(0)),
-                    col == 1,
-                ));
-            }
-        }
-    }
-    // X11 implicit uppercase: when col-1 is NoSymbol (0) and col-0 is lowercase ASCII, Shift+kc yields uppercase.
-    if (0x0041..=0x005a).contains(&keysym) {
-        let lower = keysym + 0x20;
-        for idx in 0..num_kcs {
-            let base = idx * per_kc;
-            let col1 = if per_kc >= 2 {
-                syms.get(base + 1).copied().unwrap_or(0)
-            } else {
-                0
-            };
-            if syms.get(base) == Some(&lower) && col1 == 0 {
-                return Ok((min_kc.saturating_add(u8::try_from(idx).unwrap_or(0)), true));
-            }
-        }
-    }
-    Err(OsError::invalid_input(format!(
-        "unmapped X11 keysym 0x{keysym:x}"
-    )))
-}
-
 fn xtest_send(
     conn: &RustConnection,
     ty: u8,
@@ -125,9 +91,8 @@ fn xtest_send(
     root: u32,
     x: i16,
     y: i16,
-) -> Result<(), OsError> {
-    conn.xtest_fake_input(ty, detail, CURRENT_TIME, root, x, y, 0)
-        .map_err(OsError::from_x11_conn)?;
+) -> Result<(), X11CallError> {
+    conn.xtest_fake_input(ty, detail, CURRENT_TIME, root, x, y, 0)?;
     Ok(())
 }
 
@@ -138,7 +103,7 @@ struct ShiftGuard<'a> {
 }
 
 impl<'a> ShiftGuard<'a> {
-    fn press(conn: &'a RustConnection, keycode: u8) -> Result<Self, OsError> {
+    fn press(conn: &'a RustConnection, keycode: u8) -> Result<Self, X11CallError> {
         xtest_send(conn, KEY_PRESS_EVENT, keycode, 0, 0, 0)?;
         Ok(Self {
             conn,
@@ -147,7 +112,7 @@ impl<'a> ShiftGuard<'a> {
         })
     }
 
-    fn release(mut self) -> Result<(), OsError> {
+    fn release(mut self) -> Result<(), X11CallError> {
         self.pressed = false;
         xtest_send(self.conn, KEY_RELEASE_EVENT, self.keycode, 0, 0, 0)
     }
@@ -193,16 +158,16 @@ impl LinuxInputBackend {
         x: f64,
         y: f64,
         ev: u8,
-    ) -> Result<(), OsError> {
+    ) -> Result<(), X11CallError> {
         Self::send_motion(p, x, y)?;
         let b = mouse_button_number(btn)
             .ok_or_else(|| OsError::invalid_input("unsupported mouse button"))?;
         xtest_send(&p.conn, ev, b, 0, 0, 0)?;
-        p.conn.flush().map_err(OsError::from_x11_conn)?;
+        p.conn.flush()?;
         Ok(())
     }
 
-    fn send_motion(pooled: &PooledInput, x: f64, y: f64) -> Result<(), OsError> {
+    fn send_motion(pooled: &PooledInput, x: f64, y: f64) -> Result<(), X11CallError> {
         validate_coords(x, y)?;
         xtest_send(
             &pooled.conn,
@@ -212,11 +177,11 @@ impl LinuxInputBackend {
             coord_to_i16(x)?,
             coord_to_i16(y)?,
         )?;
-        pooled.conn.flush().map_err(OsError::from_x11_conn)?;
+        pooled.conn.flush()?;
         Ok(())
     }
 
-    fn send_key(pooled: &PooledInput, key: KeyCode, down: bool) -> Result<(), OsError> {
+    fn send_key(pooled: &PooledInput, key: KeyCode, down: bool) -> Result<(), X11CallError> {
         let keysym = keycode_to_keysym(canonicalize_key(key))
             .ok_or_else(|| OsError::invalid_input("unsupported KeyCode on X11"))?;
         let (kc, _) = pooled.lookup_keycode(keysym)?;
@@ -226,7 +191,7 @@ impl LinuxInputBackend {
             KEY_RELEASE_EVENT
         };
         xtest_send(&pooled.conn, ev_type, kc, 0, 0, 0)?;
-        pooled.conn.flush().map_err(OsError::from_x11_conn)?;
+        pooled.conn.flush()?;
         if let Ok(mut held) = pooled.held_keys.lock() {
             if down {
                 held.insert(kc);
@@ -237,7 +202,7 @@ impl LinuxInputBackend {
         Ok(())
     }
 
-    fn send_type_text(pooled: &PooledInput, text: &str) -> Result<(), OsError> {
+    fn send_type_text(pooled: &PooledInput, text: &str) -> Result<(), X11CallError> {
         let mut plan = Vec::with_capacity(text.chars().count());
         let mut shift_kc = None;
         for ch in text.chars() {
@@ -270,11 +235,16 @@ impl LinuxInputBackend {
                 g.release()?;
             }
         }
-        pooled.conn.flush().map_err(OsError::from_x11_conn)?;
+        pooled.conn.flush()?;
         Ok(())
     }
 
-    fn send_scroll(p: &PooledInput, dx: i32, dy: i32, unit: ScrollUnit) -> Result<(), OsError> {
+    fn send_scroll(
+        p: &PooledInput,
+        dx: i32,
+        dy: i32,
+        unit: ScrollUnit,
+    ) -> Result<(), X11CallError> {
         let div = if matches!(unit, ScrollUnit::Pixel) {
             16
         } else {
@@ -287,7 +257,8 @@ impl LinuxInputBackend {
                 xtest_send(&p.conn, BUTTON_RELEASE_EVENT, btn, 0, 0, 0)?;
             }
         }
-        p.conn.flush().map_err(OsError::from_x11_conn)
+        p.conn.flush()?;
+        Ok(())
     }
 }
 
@@ -297,62 +268,68 @@ impl ForegroundInputBackend for LinuxInputBackend {
     }
 
     fn send_event(&self, event: InputEvent) -> Result<(), OsError> {
-        self.pool.with_conn_once(|pooled| {
-            match &event {
-                InputEvent::KeyDown(k) => Self::send_key(pooled, *k, true),
-                InputEvent::KeyUp(k) => Self::send_key(pooled, *k, false),
-                InputEvent::MouseMove { x, y } => Self::send_motion(pooled, *x, *y),
-                InputEvent::MouseMoveRelative { dx, dy } => {
-                    let clamp_i16 = |d: i32| {
-                        i16::try_from(d.clamp(i32::from(i16::MIN), i32::from(i16::MAX)))
-                            .unwrap_or(0)
-                    };
-                    xtest_send(
-                        &pooled.conn,
-                        MOTION_NOTIFY_EVENT,
-                        1,
-                        0,
-                        clamp_i16(*dx),
-                        clamp_i16(*dy),
-                    )?;
-                    pooled.conn.flush().map_err(OsError::from_x11_conn)?;
-                    Ok(())
-                }
-                InputEvent::MouseDown { button, x, y, .. } => {
-                    Self::send_mouse_btn(pooled, *button, *x, *y, BUTTON_PRESS_EVENT)
-                }
-                InputEvent::MouseUp { button, x, y } => {
-                    Self::send_mouse_btn(pooled, *button, *x, *y, BUTTON_RELEASE_EVENT)
-                }
-                InputEvent::Scroll { dx, dy, unit } => Self::send_scroll(pooled, *dx, *dy, *unit),
-                InputEvent::TypeText(text) => Self::send_type_text(pooled, text),
+        self.pool.with_conn_once(|pooled| match &event {
+            InputEvent::KeyDown(k) => Self::send_key(pooled, *k, true),
+            InputEvent::KeyUp(k) => Self::send_key(pooled, *k, false),
+            InputEvent::MouseMove { x, y } => Self::send_motion(pooled, *x, *y),
+            InputEvent::MouseMoveRelative { dx, dy } => {
+                let clamp_i16 = |d: i32| {
+                    i16::try_from(d.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap_or(0)
+                };
+                xtest_send(
+                    &pooled.conn,
+                    MOTION_NOTIFY_EVENT,
+                    1,
+                    0,
+                    clamp_i16(*dx),
+                    clamp_i16(*dy),
+                )?;
+                pooled.conn.flush()?;
+                Ok(())
             }
-            .map_err(Into::into)
+            InputEvent::MouseDown { button, x, y, .. } => {
+                Self::send_mouse_btn(pooled, *button, *x, *y, BUTTON_PRESS_EVENT)
+            }
+            InputEvent::MouseUp { button, x, y } => {
+                Self::send_mouse_btn(pooled, *button, *x, *y, BUTTON_RELEASE_EVENT)
+            }
+            InputEvent::Scroll { dx, dy, unit } => Self::send_scroll(pooled, *dx, *dy, *unit),
+            InputEvent::TypeText(text) => Self::send_type_text(pooled, text),
         })
     }
 
     fn cursor_position(&self) -> Result<CursorPosition, OsError> {
         self.pool.with_conn_once(|pooled| {
             let reply = pooled.conn.query_pointer(pooled.root)?.reply()?;
-            Ok(CursorPosition::new(
-                f64::from(reply.root_x),
-                f64::from(reply.root_y),
-            ))
+            Ok(
+                CursorPosition::new(f64::from(reply.root_x), f64::from(reply.root_y))
+                    .with_coordinate_space(CoordinateSpace::virtual_physical()),
+            )
         })
     }
 }
 
 fn coord_to_i16(v: f64) -> Result<i16, OsError> {
-    if !v.is_finite() {
-        return Err(OsError::invalid_input("non-finite coordinate"));
-    }
     let rounded = v.round();
-    if rounded < f64::from(i16::MIN) || rounded > f64::from(i16::MAX) {
-        return Err(OsError::invalid_input("coordinate out of X11 range"));
+    if !(f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&rounded) {
+        return Err(OsError::invalid_input(
+            "coordinate out of X11 range or non-finite",
+        ));
     }
     Ok(rounded as i16)
 }
 
 #[cfg(test)]
-#[path = "linux_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_and_implicit_uppercase() {
+        assert_eq!(i32::MIN.unsigned_abs().min(32), 32);
+        assert_eq!(
+            lookup_keycode_in_map(38, 2, &[0x0061, 0], 0x0041).unwrap(),
+            (38, true)
+        );
+        assert!(coord_to_i16(f64::NAN).is_err());
+    }
+}

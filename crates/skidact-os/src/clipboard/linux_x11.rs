@@ -12,9 +12,9 @@ use x11rb::COPY_DEPTH_FROM_PARENT;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
-    PropMode, Property, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent,
-    WindowClass,
+    Atom, AtomEnum, CLIENT_MESSAGE_EVENT, ChangeWindowAttributesAux, ClientMessageData,
+    ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
+    SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -57,6 +57,20 @@ impl Atoms {
             stop: intern_atom(conn, b"SKIDACT_CLIP_STOP")?,
         })
     }
+
+    fn text_atoms(&self) -> [Atom; 5] {
+        [
+            self.utf8_string,
+            self.text_plain,
+            self.text_plain_utf8,
+            self.text,
+            Atom::from(AtomEnum::STRING),
+        ]
+    }
+}
+
+fn is_text_mime(mime: &str) -> bool {
+    mime == "text/plain" || mime == "text/plain;charset=utf-8"
 }
 
 pub(crate) struct IncrTransfer {
@@ -76,6 +90,14 @@ fn reset_requestor_mask(conn: &RustConnection, requestor: u32) {
         &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
     );
     let _ = conn.flush();
+}
+
+fn remove_transfer(conn: &RustConnection, transfers: &mut TransferMap, key: (u32, Atom)) {
+    if let Some(t) = transfers.remove(&key)
+        && !transfers.values().any(|o| o.requestor == t.requestor)
+    {
+        reset_requestor_mask(conn, t.requestor);
+    }
 }
 
 pub(crate) fn clear_transfers(conn: &RustConnection, transfers: &Mutex<TransferMap>) {
@@ -107,6 +129,19 @@ pub(crate) fn create_hidden_window(conn: &RustConnection, root: u32) -> Result<u
     .map_err(OsError::from_x11_conn)?;
     conn.flush().map_err(OsError::from_x11_conn)?;
     Ok(win)
+}
+
+pub(crate) fn send_stop_message(conn: &RustConnection, owner_win: u32, stop_atom: Atom) {
+    let msg = ClientMessageEvent {
+        response_type: CLIENT_MESSAGE_EVENT,
+        format: 32,
+        sequence: 0,
+        window: owner_win,
+        type_: stop_atom,
+        data: ClientMessageData::from([0u32; 5]),
+    };
+    let _ = conn.send_event(false, owner_win, EventMask::NO_EVENT, msg);
+    let _ = conn.flush();
 }
 
 pub(crate) struct OwnerLoopCtx {
@@ -141,11 +176,7 @@ pub(crate) fn owner_loop(ctx: OwnerLoopCtx) {
                 .map(|(k, _)| *k)
                 .collect();
             for k in expired {
-                if let Some(t) = t_guard.remove(&k)
-                    && !t_guard.values().any(|o| o.requestor == t.requestor)
-                {
-                    reset_requestor_mask(&conn, t.requestor);
-                }
+                remove_transfer(&conn, &mut t_guard, k);
             }
         }
         match ev {
@@ -196,11 +227,7 @@ fn advance_incr_transfer(
     }
     let _ = conn.change_property8(PropMode::REPLACE, t.requestor, t.property, t.target, &[]);
     let _ = conn.flush();
-    if let Some(done) = transfers.remove(&(window, atom))
-        && !transfers.values().any(|o| o.requestor == done.requestor)
-    {
-        reset_requestor_mask(conn, done.requestor);
-    }
+    remove_transfer(conn, transfers, (window, atom));
 }
 
 fn handle_selection_request(
@@ -221,14 +248,8 @@ fn handle_selection_request(
         if req.target == atoms.targets {
             let mut list: Vec<u32> = vec![atoms.targets, atoms.timestamp];
             for e in guard.iter() {
-                if e.mime() == "text/plain" {
-                    list.extend_from_slice(&[
-                        atoms.utf8_string,
-                        atoms.text_plain,
-                        atoms.text_plain_utf8,
-                        atoms.text,
-                        Atom::from(AtomEnum::STRING),
-                    ]);
+                if is_text_mime(e.mime()) {
+                    list.extend_from_slice(&atoms.text_atoms());
                 } else if let Ok(atom) = intern_atom(conn, e.mime().as_bytes()) {
                     list.push(atom);
                 }
@@ -262,10 +283,8 @@ fn handle_selection_request(
                         .iter()
                         .min_by_key(|(_, t)| t.deadline)
                         .map(|(k, _)| *k)
-                    && let Some(evicted) = transfers.remove(&evict_key)
-                    && !transfers.values().any(|o| o.requestor == evicted.requestor)
                 {
-                    reset_requestor_mask(conn, evicted.requestor);
+                    remove_transfer(conn, transfers, evict_key);
                 }
                 let _ = conn.change_window_attributes(
                     req.requestor,
@@ -316,13 +335,8 @@ fn find_matching_entry<'a>(
     entries: &'a [ClipboardEntry],
     target: Atom,
 ) -> Option<&'a ClipboardEntry> {
-    let is_text = target == atoms.utf8_string
-        || target == atoms.text_plain
-        || target == atoms.text_plain_utf8
-        || target == atoms.text
-        || target == Atom::from(AtomEnum::STRING);
-    if is_text {
-        return entries.iter().find(|e| e.mime() == "text/plain");
+    if atoms.text_atoms().contains(&target) {
+        return entries.iter().find(|e| is_text_mime(e.mime()));
     }
     let name = conn.get_atom_name(target).ok()?.reply().ok()?;
     let mime = std::str::from_utf8(&name.name).ok()?;

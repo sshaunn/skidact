@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::WindowId;
 use crate::capture::{
-    CaptureOptions, CaptureTarget, DisplayBounds, DisplayId, DisplayInfo, RawFrame, ScreenCapture,
+    CaptureOptions, CaptureTarget, DisplayBounds, DisplayInfo, RawFrame, ScreenCapture,
     plan_capture_frame,
 };
 use crate::error::{OsError, OsErrorKind, PermissionKind};
@@ -11,7 +12,7 @@ use crate::error::{OsError, OsErrorKind, PermissionKind};
 struct MockCaptureState {
     permitted: bool,
     displays: Vec<DisplayInfo>,
-    windows: HashMap<(i32, u64), (u32, u32)>,
+    windows: HashMap<WindowId, (u32, u32)>,
     fault: Option<(OsErrorKind, String)>,
     fill_byte: u8,
 }
@@ -32,7 +33,7 @@ impl MockCapture {
     #[must_use]
     pub fn new() -> Self {
         let default_display = DisplayInfo::new(
-            DisplayId::from_raw(1),
+            crate::mock::display_id(1),
             DisplayBounds::new(0, 0, 1920, 1080),
             1920,
             1080,
@@ -59,9 +60,9 @@ impl MockCapture {
         self.set_state(|g| g.displays = displays);
     }
 
-    pub fn add_window(&self, pid: i32, os_window_id: u64, width: u32, height: u32) {
+    pub fn add_window(&self, window: WindowId, width: u32, height: u32) {
         self.set_state(|g| {
-            g.windows.insert((pid, os_window_id), (width, height));
+            g.windows.insert(window, (width, height));
         });
     }
 
@@ -95,13 +96,13 @@ impl ScreenCapture for MockCapture {
         }
 
         let opts = options.clamp();
-        let (origin_x, origin_y, full_w_pt, full_h_pt, scale_factor_milli) = match target {
+        let (origin_x, origin_y, full_w_pt, full_h_pt, scale_factor_milli) = match &target {
             CaptureTarget::Display(did) => g
                 .displays
                 .iter()
                 .find(|d| d.id() == did)
                 .map(|d| {
-                    let b = d.bounds_points();
+                    let b = d.bounds();
                     (
                         b.x(),
                         b.y(),
@@ -113,7 +114,7 @@ impl ScreenCapture for MockCapture {
                 .ok_or_else(|| OsError::invalid_input(format!("display {did} not found")))?,
             CaptureTarget::Window(wid) => g
                 .windows
-                .get(&(wid.pid(), wid.os_window_id()))
+                .get(wid)
                 .copied()
                 .map(|(w, h)| (0, 0, w.max(1), h.max(1), 1000))
                 .ok_or_else(OsError::window_not_found)?,

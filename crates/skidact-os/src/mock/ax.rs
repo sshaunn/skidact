@@ -1,7 +1,7 @@
 use crate::ax::{
-    AxAction, AxBounds, AxFilter, AxNode, AxSnapshot, AxValue, AxWalkBackend, BackgroundAx,
-    ElementHandle, WalkBudget, WindowId, WindowInfo, handle_identity_matches, sanitize_text,
-    walk_and_snapshot,
+    AxAction, AxActionKind, AxBounds, AxFilter, AxNode, AxRole, AxSnapshot, AxValue, AxWalkBackend,
+    BackgroundAx, ElementHandle, WalkBudget, WindowId, WindowInfo, handle_identity_matches,
+    sanitize_text, walk_and_snapshot,
 };
 use crate::error::OsError;
 use crate::mock::{MockHandle, MockOs, MockOsState, RecordedAxAction};
@@ -14,15 +14,19 @@ impl AxWalkBackend for MockWalkBackend {
     type Node<'a> = &'a AxNode;
     type Handle = MockHandle;
 
-    fn default_role(&self) -> &'static str {
-        "AXWindow"
+    fn default_role(&self) -> AxRole {
+        AxRole::Window
     }
 
     fn role_and_subrole(&self, node: &&AxNode) -> (String, Option<String>) {
-        (node.role().to_string(), node.subrole().map(str::to_owned))
+        let role = node
+            .raw_role()
+            .map(str::to_owned)
+            .unwrap_or_else(|| node.role().as_canonical_str().to_string());
+        (role, node.subrole().map(str::to_owned))
     }
 
-    fn actions(&self, node: &&AxNode) -> Vec<String> {
+    fn actions(&self, node: &&AxNode) -> Vec<AxActionKind> {
         node.actions().to_vec()
     }
 
@@ -37,14 +41,14 @@ impl AxWalkBackend for MockWalkBackend {
     fn make_handle(
         &self,
         node: &&AxNode,
-        window: WindowId,
+        window: &WindowId,
         role: &str,
         raw_title: &Option<String>,
         raw_id: &Option<String>,
         _max_text_bytes: usize,
     ) -> MockHandle {
         MockHandle {
-            window,
+            window: window.clone(),
             node: (*node).clone(),
             expected_role: role.to_string(),
             expected_raw_title: raw_title.clone(),
@@ -108,31 +112,29 @@ impl MockOs {
         filter: Option<&AxFilter>,
         merge: bool,
     ) -> AxSnapshot {
-        let budget = WalkBudget::new(window, bounds, filter, &mut g.ax.epoch, g.ax.config);
-        walk_and_snapshot(
-            &MockWalkBackend,
-            &node,
-            budget,
-            &mut g.ax.handles,
-            g.ax.config,
-            merge,
-        )
+        let budget = WalkBudget::new(window, bounds, filter, &mut g.ax.epoch, &g.ax.config);
+        walk_and_snapshot(&MockWalkBackend, &node, budget, &mut g.ax.handles, merge)
     }
 
     fn snapshot_impl(
         &self,
-        window: WindowId,
+        window: &WindowId,
         bounds: AxBounds,
         filter: Option<&AxFilter>,
     ) -> Result<AxSnapshot, OsError> {
         let mut g = self.lock_trusted()?;
         let node =
             g.ax.trees
-                .get(&window)
+                .get(window)
                 .cloned()
                 .ok_or_else(OsError::window_not_found)?;
         Ok(Self::snapshot_node(
-            &mut g, window, &node, bounds, filter, false,
+            &mut g,
+            window.clone(),
+            &node,
+            bounds,
+            filter,
+            false,
         ))
     }
 }
@@ -142,7 +144,7 @@ impl BackgroundAx for MockOs {
         self.state.lock().is_ok_and(|g| g.ax.trusted)
     }
 
-    fn list_windows(&self, pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
+    fn list_windows(&self, pid_filter: Option<u32>) -> Result<Vec<WindowInfo>, OsError> {
         let g = self.lock_trusted()?;
         if g.ax.fail_list_windows {
             return Err(OsError::action_failed("injected list_windows fault"));
@@ -150,12 +152,12 @@ impl BackgroundAx for MockOs {
         Ok(g.ax
             .windows
             .iter()
-            .filter(|w| pid_filter.is_none_or(|pid| w.id().pid() == pid))
+            .filter(|w| pid_filter.is_none_or(|pid| w.pid() == Some(pid)))
             .cloned()
             .collect())
     }
 
-    fn snapshot(&self, window: WindowId, bounds: AxBounds) -> Result<AxSnapshot, OsError> {
+    fn snapshot(&self, window: &WindowId, bounds: AxBounds) -> Result<AxSnapshot, OsError> {
         self.snapshot_impl(window, bounds, None)
     }
 
@@ -169,7 +171,7 @@ impl BackgroundAx for MockOs {
             g.ax.handles
                 .get(handle.as_str())
                 .filter(|ent| ent.live_role == ent.expected_role)
-                .map(|ent| (ent.window, ent.node.clone()))
+                .map(|ent| (ent.window.clone(), ent.node.clone()))
                 .ok_or_else(OsError::stale_handle)?;
         Ok(Self::snapshot_node(
             &mut g, window, &node, bounds, None, true,
@@ -178,7 +180,7 @@ impl BackgroundAx for MockOs {
 
     fn snapshot_filtered(
         &self,
-        window: WindowId,
+        window: &WindowId,
         bounds: AxBounds,
         filter: &AxFilter,
     ) -> Result<AxSnapshot, OsError> {
@@ -222,7 +224,7 @@ impl BackgroundAx for MockOs {
         Ok(())
     }
 
-    fn focused_app_pid(&self) -> Result<Option<i32>, OsError> {
+    fn focused_app_pid(&self) -> Result<Option<u32>, OsError> {
         let g = self.lock_trusted()?;
         Ok(g.ax.focused_pid)
     }

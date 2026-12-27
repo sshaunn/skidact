@@ -8,6 +8,7 @@ use super::linux_atspi::{
     ATSPI_REGISTRY_BUS, ATSPI_ROOT_PATH, IFACE_ACCESSIBLE, bus_pid, get_children, read_extents,
     read_prop_str,
 };
+use crate::CoordinateSpace;
 use crate::ax::sanitize::sanitize_text;
 use crate::ax::{WindowBounds, WindowId, WindowInfo};
 use crate::error::OsError;
@@ -17,7 +18,7 @@ const TREE_FALLBACK_MAX_DEPTH: usize = 3;
 const TREE_FALLBACK_MAX_WINDOWS: usize = 4096;
 
 pub(crate) struct X11WindowMeta {
-    pub(crate) title: String,
+    pub(crate) raw_title: Option<String>,
     pub(crate) bounds: crate::Rect,
     pub(crate) same_pid_index: usize,
 }
@@ -40,7 +41,7 @@ impl X11Atoms {
     }
 }
 
-pub(crate) fn list_windows_impl(pid_filter: Option<i32>) -> Result<Vec<WindowInfo>, OsError> {
+pub(crate) fn list_windows_impl(pid_filter: Option<u32>) -> Result<Vec<WindowInfo>, OsError> {
     let (conn, _, root) = connect_x11_root()?;
     let atoms = X11Atoms::intern(&conn)?;
     let candidate_wins = enumerate_candidate_windows(&conn, root, atoms.client_list)?;
@@ -51,27 +52,33 @@ pub(crate) fn list_windows_impl(pid_filter: Option<i32>) -> Result<Vec<WindowInf
             continue;
         }
         let pid = read_window_pid(&conn, win, atoms.pid).unwrap_or(0);
-        if pid_filter.is_some_and(|f| f != pid) {
+        let pid_u32 = u32::try_from(pid).ok().filter(|&p| p > 0);
+        if let Some(want) = pid_filter
+            && pid_u32 != Some(want)
+        {
             continue;
         }
-        let title = read_window_title(&conn, win, &atoms);
+        let title = read_window_title_raw(&conn, win, &atoms)
+            .map(|s| sanitize_text("AXWindow", &s, 512))
+            .unwrap_or_default();
         let app_name = read_x11_class(&conn, win).unwrap_or_default();
         let bounds =
             window_bounds(&conn, root, win).unwrap_or_else(|_| crate::Rect::new(0, 0, 0, 0));
-        windows.push(WindowInfo::new(
-            WindowId::new(pid, u64::from(win)),
-            title,
-            app_name,
-            bounds,
-        ));
+        windows.push(
+            WindowInfo::new(
+                crate::platform::linux::window_id(pid, win),
+                title,
+                app_name,
+                bounds,
+            )
+            .with_pid(pid_u32)
+            .with_coordinate_space(CoordinateSpace::virtual_physical()),
+        );
     }
     Ok(windows)
 }
 
-pub(crate) fn lookup_x11_window(window: WindowId) -> Result<Option<X11WindowMeta>, OsError> {
-    let Ok(xwin) = u32::try_from(window.os_window_id()) else {
-        return Ok(None);
-    };
+pub(crate) fn lookup_x11_window(pid: i32, xwin: u32) -> Result<Option<X11WindowMeta>, OsError> {
     if xwin == 0 {
         return Ok(None);
     }
@@ -80,26 +87,24 @@ pub(crate) fn lookup_x11_window(window: WindowId) -> Result<Option<X11WindowMeta
         return Ok(None);
     }
     let atoms = X11Atoms::intern(&conn)?;
-    let title = read_window_title(&conn, xwin, &atoms);
+    let raw_title = read_window_title_raw(&conn, xwin, &atoms);
     let bounds = window_bounds(&conn, root, xwin).unwrap_or_else(|_| crate::Rect::new(0, 0, 0, 0));
 
     let candidates = enumerate_candidate_windows(&conn, root, atoms.client_list)?;
     let same_pid: Vec<u32> = candidates
         .into_iter()
-        .filter(|&w| {
-            is_viewable(&conn, w) && read_window_pid(&conn, w, atoms.pid) == Some(window.pid())
-        })
+        .filter(|&w| is_viewable(&conn, w) && read_window_pid(&conn, w, atoms.pid) == Some(pid))
         .collect();
     let same_pid_index = same_pid.iter().position(|&w| w == xwin).unwrap_or(0);
 
     Ok(Some(X11WindowMeta {
-        title,
+        raw_title,
         bounds,
         same_pid_index,
     }))
 }
 
-pub(crate) fn focused_app_pid_impl() -> Result<Option<i32>, OsError> {
+pub(crate) fn focused_app_pid_impl() -> Result<Option<u32>, OsError> {
     let (conn, _, root) = connect_x11_root()?;
     let atom_active = intern_atom(&conn, b"_NET_ACTIVE_WINDOW")?;
     let atom_pid = intern_atom(&conn, b"_NET_WM_PID")?;
@@ -115,7 +120,9 @@ pub(crate) fn focused_app_pid_impl() -> Result<Option<i32>, OsError> {
     else {
         return Ok(None);
     };
-    Ok(read_window_pid(&conn, win, atom_pid))
+    Ok(read_window_pid(&conn, win, atom_pid)
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|&p| p > 0))
 }
 
 fn enumerate_candidate_windows(
@@ -182,11 +189,9 @@ fn read_window_pid(conn: &impl ConnectionExt, win: u32, atom_pid: u32) -> Option
         .and_then(|v| i32::try_from(v).ok())
 }
 
-fn read_window_title(conn: &impl ConnectionExt, win: u32, atoms: &X11Atoms) -> String {
+fn read_window_title_raw(conn: &impl ConnectionExt, win: u32, atoms: &X11Atoms) -> Option<String> {
     read_x11_str(conn, win, atoms.net_name, atoms.utf8)
         .or_else(|| read_x11_str(conn, win, AtomEnum::WM_NAME.into(), AtomEnum::STRING.into()))
-        .map(|s| sanitize_text("AXWindow", &s, 512))
-        .unwrap_or_default()
 }
 
 fn read_x11_str(conn: &impl ConnectionExt, win: u32, prop: u32, ty: u32) -> Option<String> {
@@ -245,9 +250,14 @@ fn match_atspi_window(
     wins.into_iter()
         .enumerate()
         .filter_map(|(idx, (w_bus, w_path))| {
-            let title_match = !meta.title.is_empty()
-                && read_prop_str(conn, &w_bus, &w_path, IFACE_ACCESSIBLE, "Name").as_deref()
-                    == Some(meta.title.as_str());
+            let title_match = meta
+                .raw_title
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .is_some_and(|raw| {
+                    read_prop_str(conn, &w_bus, &w_path, IFACE_ACCESSIBLE, "Name").as_deref()
+                        == Some(raw)
+                });
             let dist = read_extents(conn, &w_bus, &w_path)
                 .map_or(u64::MAX, |ext| bounds_distance(ext, meta.bounds));
             let score = score_atspi_window(title_match, dist, idx, meta.same_pid_index)?;
@@ -260,12 +270,16 @@ fn match_atspi_window(
 
 pub(crate) fn find_window_root(
     conn: &Connection,
-    window: WindowId,
+    window: &WindowId,
 ) -> Result<(String, String), OsError> {
-    if window.pid() <= 0 || window.os_window_id() == 0 {
+    if let Some((bus, path)) = window.parse_atspi() {
+        return Ok((bus.to_string(), path.to_string()));
+    }
+    let (pid, xwin) = window.parse_x11().ok_or_else(OsError::window_not_found)?;
+    if pid <= 0 || xwin == 0 {
         return Err(OsError::window_not_found());
     }
-    let x11_meta = match lookup_x11_window(window) {
+    let x11_meta = match lookup_x11_window(pid, xwin) {
         Ok(Some(meta)) => Some(meta),
         Ok(None) => return Err(OsError::window_not_found()),
         Err(_) => None,
@@ -273,7 +287,7 @@ pub(crate) fn find_window_root(
 
     let mut pid_wins = Vec::new();
     for (app_bus, app_path) in get_children(conn, ATSPI_REGISTRY_BUS, ATSPI_ROOT_PATH) {
-        if bus_pid(conn, &app_bus) == Some(window.pid()) {
+        if bus_pid(conn, &app_bus) == Some(pid) {
             pid_wins.extend(get_children(conn, &app_bus, &app_path));
         }
     }
@@ -284,7 +298,7 @@ pub(crate) fn find_window_root(
     if let Some(meta) = x11_meta {
         return match_atspi_window(conn, pid_wins, &meta);
     }
-    let idx = usize::try_from(window.os_window_id())
+    let idx = usize::try_from(xwin)
         .ok()
         .and_then(|id| id.checked_sub(1))
         .ok_or_else(OsError::window_not_found)?;

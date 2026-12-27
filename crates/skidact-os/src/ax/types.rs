@@ -1,12 +1,12 @@
-use crate::WindowId;
-use crate::ax::role::AxRole;
-#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+use crate::ax::role::{AxActionKind, AxRole};
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-util"))]
 use crate::error::OsError;
+use crate::{CoordinateSpace, WindowId};
 
 pub const MAX_HANDLES: usize = 512;
 pub const MAX_HANDLES_PER_WINDOW: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AxConfig {
     max_handles: usize,
@@ -70,9 +70,13 @@ pub type WindowBounds = crate::Rect;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowInfo {
     id: WindowId,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pid: Option<u32>,
     title: String,
     app_name: String,
     bounds: WindowBounds,
+    #[cfg_attr(feature = "serde", serde(default = "CoordinateSpace::virtual_logical"))]
+    coordinate_space: CoordinateSpace,
 }
 
 impl WindowInfo {
@@ -85,15 +89,34 @@ impl WindowInfo {
     ) -> Self {
         Self {
             id,
+            pid: None,
             title: title.into(),
             app_name: app_name.into(),
             bounds,
+            coordinate_space: CoordinateSpace::virtual_logical(),
         }
     }
 
     #[must_use]
-    pub const fn id(&self) -> WindowId {
-        self.id
+    pub const fn with_pid(mut self, pid: Option<u32>) -> Self {
+        self.pid = pid;
+        self
+    }
+
+    #[must_use]
+    pub fn with_coordinate_space(mut self, coordinate_space: CoordinateSpace) -> Self {
+        self.coordinate_space = coordinate_space;
+        self
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> &WindowId {
+        &self.id
+    }
+
+    #[must_use]
+    pub const fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     #[must_use]
@@ -110,9 +133,14 @@ impl WindowInfo {
     pub const fn bounds(&self) -> WindowBounds {
         self.bounds
     }
+
+    #[must_use]
+    pub const fn coordinate_space(&self) -> &CoordinateSpace {
+        &self.coordinate_space
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AxBounds {
     max_depth: usize,
@@ -175,12 +203,12 @@ impl AxBounds {
 
     #[must_use]
     pub fn clamp(self) -> Self {
-        self.clamp_with_config(AxConfig::default())
+        self.clamp_with_config(&AxConfig::default())
     }
 
     #[must_use]
-    pub fn clamp_with_config(self, cfg: AxConfig) -> Self {
-        let cfg = cfg.clamp();
+    pub fn clamp_with_config(self, cfg: &AxConfig) -> Self {
+        let cfg = cfg.clone().clamp();
         Self {
             max_depth: self.max_depth.clamp(1, 32),
             max_nodes: self.max_nodes.clamp(1, cfg.max_handles_per_window()),
@@ -205,6 +233,8 @@ pub struct AxFilter {
     #[cfg_attr(feature = "serde", serde(default))]
     roles: Vec<AxRole>,
     #[cfg_attr(feature = "serde", serde(default))]
+    actions: Vec<AxActionKind>,
+    #[cfg_attr(feature = "serde", serde(default))]
     interactive_only: bool,
 }
 
@@ -227,6 +257,18 @@ impl AxFilter {
     }
 
     #[must_use]
+    pub fn with_actions(mut self, actions: impl IntoIterator<Item = AxActionKind>) -> Self {
+        self.actions = actions.into_iter().collect();
+        self
+    }
+
+    #[must_use]
+    pub fn with_action(mut self, action: AxActionKind) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    #[must_use]
     pub const fn with_interactive_only(mut self, interactive_only: bool) -> Self {
         self.interactive_only = interactive_only;
         self
@@ -238,21 +280,27 @@ impl AxFilter {
     }
 
     #[must_use]
+    pub fn actions(&self) -> &[AxActionKind] {
+        &self.actions
+    }
+
+    #[must_use]
     pub const fn interactive_only(&self) -> bool {
         self.interactive_only
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-util"))]
 impl AxFilter {
     pub(crate) fn is_active(&self) -> bool {
-        !self.roles.is_empty() || self.interactive_only
+        !self.roles.is_empty() || !self.actions.is_empty() || self.interactive_only
     }
 
-    pub(crate) fn matches(&self, role: &AxRole, actions: &[String]) -> bool {
+    pub(crate) fn matches(&self, role: &AxRole, actions: &[AxActionKind]) -> bool {
         let role_ok = self.roles.is_empty() || self.roles.contains(role);
+        let action_ok = self.actions.is_empty() || self.actions.iter().any(|a| actions.contains(a));
         let interactive_ok = !self.interactive_only || !actions.is_empty();
-        role_ok && interactive_ok
+        role_ok && action_ok && interactive_ok
     }
 }
 
@@ -277,7 +325,7 @@ pub enum AxAction {
     ScrollToVisible,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-util"))]
 impl AxAction {
     pub(crate) fn validate(&self) -> Result<(), OsError> {
         match self {

@@ -9,14 +9,85 @@ use super::linux_atspi::{
     STATE_SELECTED, STATE_SENSITIVE, get_children, has_state, proxy, read_actions, read_extents,
     read_prop_str,
 };
-use crate::ax::linux_win::find_window_root;
+use crate::CoordinateSpace;
+use crate::ax::linux_actions::handle_perform;
+use crate::ax::linux_win::{find_window_root, focused_app_pid_impl, list_windows_impl};
+use crate::ax::worker::AxBackend;
 use crate::ax::{
-    AxBounds, AxConfig, AxFilter, AxNode, AxSnapshot, AxValue, AxWalkBackend, AxWorkerState,
-    WalkBudget, WindowId, handle_identity_matches, sanitize_text, walk_and_snapshot,
+    AxAction, AxActionKind, AxBounds, AxConfig, AxFilter, AxNode, AxRole, AxSnapshot, AxValue,
+    AxWalkBackend, AxWorkerState, WalkBudget, WindowId, WindowInfo, handle_identity_matches,
+    sanitize_text, walk_and_snapshot,
 };
 use crate::error::OsError;
 
 const WALK_DEADLINE: Duration = Duration::from_secs(2);
+
+pub(crate) struct LinuxAxBackend {
+    state: LinuxWorkerState,
+}
+
+impl AxBackend for LinuxAxBackend {
+    const CHECK_TRUST_ON_CALL: bool = false;
+
+    fn is_trusted() -> bool {
+        crate::platform::connect_atspi().is_ok()
+    }
+
+    fn init(config: AxConfig, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            state: LinuxWorkerState::new(config, cancel),
+        }
+    }
+
+    fn list_windows(&mut self, pid_filter: Option<u32>) -> Result<Vec<WindowInfo>, OsError> {
+        list_windows_impl(pid_filter)
+    }
+
+    fn snapshot(
+        &mut self,
+        window: &WindowId,
+        bounds: AxBounds,
+        filter: Option<&AxFilter>,
+        call_cancel: &AtomicBool,
+    ) -> Result<AxSnapshot, OsError> {
+        let (conn, (bus, path)) = with_reconnect(&mut self.state, |c| find_window_root(c, window))?;
+        Ok(snap_root(
+            &mut self.state,
+            &conn,
+            window.clone(),
+            (&bus, &path),
+            bounds,
+            (filter, false),
+            call_cancel,
+        ))
+    }
+
+    fn snapshot_subtree(
+        &mut self,
+        handle: &str,
+        bounds: AxBounds,
+        call_cancel: &AtomicBool,
+    ) -> Result<AxSnapshot, OsError> {
+        let (conn, bus, path, window) = resolve_and_verify_handle(&mut self.state, handle)?;
+        Ok(snap_root(
+            &mut self.state,
+            &conn,
+            window,
+            (&bus, &path),
+            bounds,
+            (None, true),
+            call_cancel,
+        ))
+    }
+
+    fn perform(&mut self, handle: &str, action: AxAction) -> Result<(), OsError> {
+        handle_perform(&mut self.state, handle, action)
+    }
+
+    fn focused_app_pid(&mut self) -> Result<Option<u32>, OsError> {
+        focused_app_pid_impl()
+    }
+}
 
 pub(crate) struct LinuxTarget {
     pub(crate) bus_name: String,
@@ -83,7 +154,7 @@ pub(crate) fn resolve_and_verify_handle(
         .handles
         .get(handle)
         .ok_or_else(OsError::stale_handle)?;
-    let (bus, path, window) = (t.bus_name.clone(), t.path.clone(), t.window);
+    let (bus, path, window) = (t.bus_name.clone(), t.path.clone(), t.window.clone());
     let (exp_role, exp_title, max_bytes) = (
         t.expected_role.clone(),
         t.expected_title.clone(),
@@ -114,8 +185,8 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
     type Node<'a> = (String, String);
     type Handle = LinuxTarget;
 
-    fn default_role(&self) -> &'static str {
-        "frame"
+    fn default_role(&self) -> AxRole {
+        AxRole::Window
     }
 
     fn role_and_subrole(&self, (bus, path): &(String, String)) -> (String, Option<String>) {
@@ -125,8 +196,11 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
         (role, None)
     }
 
-    fn actions(&self, (bus, path): &(String, String)) -> Vec<String> {
+    fn actions(&self, (bus, path): &(String, String)) -> Vec<AxActionKind> {
         read_actions(self.conn, bus, path)
+            .into_iter()
+            .map(|a| AxActionKind::from_platform_action(&a))
+            .collect()
     }
 
     fn raw_title(&self, (bus, path): &(String, String)) -> Option<String> {
@@ -140,7 +214,7 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
     fn make_handle(
         &self,
         (bus, path): &(String, String),
-        window: WindowId,
+        window: &WindowId,
         role: &str,
         raw_title: &Option<String>,
         _raw_id: &Option<String>,
@@ -149,7 +223,7 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
         LinuxTarget {
             bus_name: bus.clone(),
             path: path.clone(),
-            window,
+            window: window.clone(),
             expected_role: role.to_string(),
             expected_title: raw_title
                 .as_deref()
@@ -222,52 +296,15 @@ fn snap_root(
         bounds,
         filter,
         &mut state.inner.epoch,
-        state.inner.config,
+        &state.inner.config,
     )
+    .with_coordinate_space(CoordinateSpace::virtual_physical())
     .with_abort(Instant::now() + WALK_DEADLINE, &cancel, call_cancel);
     walk_and_snapshot(
         &LinuxWalkBackend { conn },
         &(bus.to_string(), path.to_string()),
         budget,
         &mut state.inner.handles,
-        state.inner.config,
         merge,
     )
-}
-
-pub(crate) fn handle_snapshot(
-    state: &mut LinuxWorkerState,
-    window: WindowId,
-    bounds: AxBounds,
-    filter: Option<&AxFilter>,
-    call_cancel: &AtomicBool,
-) -> Result<AxSnapshot, OsError> {
-    let (conn, (bus, path)) = with_reconnect(state, |c| find_window_root(c, window))?;
-    Ok(snap_root(
-        state,
-        &conn,
-        window,
-        (&bus, &path),
-        bounds,
-        (filter, false),
-        call_cancel,
-    ))
-}
-
-pub(crate) fn handle_snapshot_subtree(
-    state: &mut LinuxWorkerState,
-    handle: &str,
-    bounds: AxBounds,
-    call_cancel: &AtomicBool,
-) -> Result<AxSnapshot, OsError> {
-    let (conn, bus, path, window) = resolve_and_verify_handle(state, handle)?;
-    Ok(snap_root(
-        state,
-        &conn,
-        window,
-        (&bus, &path),
-        bounds,
-        (None, true),
-        call_cancel,
-    ))
 }

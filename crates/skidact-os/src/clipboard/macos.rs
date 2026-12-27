@@ -75,6 +75,9 @@ impl MacOsClipboard {
         });
         out.ok_or_else(|| OsError::action_failed("autorelease pool returned no value"))
     }
+
+    /// No-op on macOS; provided for cross-platform parity with Linux.
+    pub fn shutdown(&self) {}
 }
 
 impl Drop for MacOsClipboard {
@@ -184,25 +187,6 @@ impl Clipboard for MacOsClipboard {
         Ok(ClipboardText::new(rev, text))
     }
 
-    fn write_text(
-        &self,
-        text: &str,
-        options: ClipboardWriteOptions,
-    ) -> Result<ClipboardRevision, OsError> {
-        validate_clipboard_len(text.len(), "clipboard text")?;
-        self.with_locked_pb(|pb| {
-            let _ = pb.clear_contents();
-            let ns_str = ns::String::with_str(text);
-            if !pb.set_string_for_type(&ns_str, ns::pasteboard_types::string()) {
-                return Err(OsError::action_failed(
-                    "NSPasteboard setString:forType: failed",
-                ));
-            }
-            apply_sensitivity_markers(pb, options.sensitivity())?;
-            Ok(pb_rev(pb))
-        })?
-    }
-
     fn clear(&self) -> Result<ClipboardRevision, OsError> {
         self.with_locked_pb(|pb| {
             let _ = pb.clear_contents();
@@ -212,8 +196,7 @@ impl Clipboard for MacOsClipboard {
 
     fn snapshot(&self, max_total_bytes: usize) -> Result<ClipboardSnapshot, OsError> {
         let cap = max_total_bytes.min(DEFAULT_MAX_CLIPBOARD_BYTES);
-        self.with_locked_pb(|pb| {
-            let revision = pb_rev(pb);
+        let (revision, (entries, complete)) = read_stable_pb(self, |pb| {
             let mut entries = Vec::new();
             let multi_item = pb
                 .as_id_ref()
@@ -225,34 +208,33 @@ impl Clipboard for MacOsClipboard {
             let mut complete = !multi_item;
             let mut total_bytes: usize = 0;
 
-            let Some(types) = pb.types() else {
-                return ClipboardSnapshot::new(revision, entries, complete);
-            };
-
-            for uti_ns in types.iter() {
-                let uti = uti_ns.to_string();
-                if is_promise_uti(&uti) {
-                    complete = false;
-                    continue;
+            if let Some(types) = pb.types() {
+                for uti_ns in types.iter() {
+                    let uti = uti_ns.to_string();
+                    if is_promise_uti(&uti) {
+                        complete = false;
+                        continue;
+                    }
+                    let Some(data_ns) = pb.data_for_type(uti_ns) else {
+                        complete = false;
+                        continue;
+                    };
+                    let slice = data_ns.as_slice();
+                    if total_bytes.saturating_add(slice.len()) > cap {
+                        complete = false;
+                        break;
+                    }
+                    total_bytes = total_bytes.saturating_add(slice.len());
+                    entries.push(ClipboardEntry::new(
+                        uti_to_mime(&uti),
+                        SharedBytes::from(slice.to_vec()),
+                    ));
                 }
-                let Some(data_ns) = pb.data_for_type(uti_ns) else {
-                    complete = false;
-                    continue;
-                };
-                let slice = data_ns.as_slice();
-                if total_bytes.saturating_add(slice.len()) > cap {
-                    complete = false;
-                    break;
-                }
-                total_bytes = total_bytes.saturating_add(slice.len());
-                entries.push(ClipboardEntry::new(
-                    uti_to_mime(&uti),
-                    SharedBytes::from(slice.to_vec()),
-                ));
             }
 
-            ClipboardSnapshot::new(revision, entries, complete)
-        })
+            Ok((entries, complete))
+        })?;
+        Ok(ClipboardSnapshot::new(revision, entries, complete))
     }
 
     fn read_format_with_revision(&self, mime: &str) -> Result<ClipboardRead, OsError> {

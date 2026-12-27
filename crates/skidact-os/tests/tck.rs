@@ -1,20 +1,20 @@
-#[cfg(all(feature = "ax", any(target_os = "macos", feature = "mock")))]
+#[cfg(all(feature = "ax", any(target_os = "macos", feature = "test-util")))]
 use skidact_os::ax::{AxAction, BackgroundAx, WindowId};
+#[cfg(all(feature = "ax", feature = "test-util"))]
+use skidact_os::ax::{AxActionKind, AxNode, AxRole, ElementHandle, WindowBounds, WindowInfo};
 #[cfg(feature = "ax")]
 use skidact_os::ax::{AxBounds, sanitize_text};
-#[cfg(all(feature = "ax", feature = "mock"))]
-use skidact_os::ax::{AxNode, ElementHandle, WindowBounds, WindowInfo};
-#[cfg(all(feature = "doctor", any(target_os = "macos", feature = "mock")))]
+#[cfg(all(feature = "doctor", any(target_os = "macos", feature = "test-util")))]
 use skidact_os::doctor::OsDoctor;
-#[cfg(all(feature = "doctor", feature = "mock"))]
+#[cfg(all(feature = "doctor", feature = "test-util"))]
 use skidact_os::doctor::{DoctorReport, PermissionStatus};
 use skidact_os::error::{OsError, OsErrorKind, PermissionKind};
-#[cfg(all(feature = "mock", any(feature = "ax", feature = "doctor")))]
+#[cfg(all(feature = "test-util", any(feature = "ax", feature = "doctor")))]
 use skidact_os::mock::MockOs;
-#[cfg(all(feature = "mock", feature = "ax"))]
+#[cfg(all(feature = "test-util", feature = "ax"))]
 use skidact_os::mock::RecordedAxAction;
 
-#[cfg(all(feature = "doctor", feature = "mock"))]
+#[cfg(all(feature = "doctor", feature = "test-util"))]
 #[test]
 fn tck_doctor_report_and_helpers() {
     let mock = MockOs::new();
@@ -90,7 +90,7 @@ fn tck_native_ax_worker_and_untrusted_contract() {
             OsErrorKind::NotTrusted
         );
         assert_eq!(
-            ax.snapshot(WindowId::new(1, 1), AxBounds::default())
+            ax.snapshot(&"mock:1".parse::<WindowId>().unwrap(), AxBounds::default())
                 .unwrap_err()
                 .kind(),
             OsErrorKind::NotTrusted
@@ -111,7 +111,7 @@ fn tck_native_ax_worker_and_untrusted_contract() {
     }
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 #[test]
 fn tck_mock_os_focused_pid_window_not_found_and_perform_fault() {
     let mock = MockOs::default();
@@ -119,7 +119,7 @@ fn tck_mock_os_focused_pid_window_not_found_and_perform_fault() {
     mock.set_focused_pid(Some(1234));
     assert_eq!(mock.focused_app_pid().unwrap(), Some(1234));
     assert_eq!(
-        mock.snapshot(WindowId::new(999, 999), AxBounds::default())
+        mock.snapshot(&skidact_os::mock::window_id(999), AxBounds::default())
             .unwrap_err()
             .kind(),
         OsErrorKind::WindowNotFound
@@ -136,24 +136,25 @@ fn tck_mock_os_focused_pid_window_not_found_and_perform_fault() {
     );
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
-fn sample_window(pid: i32, os_window_id: u64, title: &str) -> WindowInfo {
+#[cfg(all(feature = "ax", feature = "test-util"))]
+fn sample_window(pid: u32, os_window_id: u64, title: &str) -> WindowInfo {
     WindowInfo::new(
-        WindowId::new(pid, os_window_id),
+        skidact_os::mock::window_id(os_window_id),
         title,
         "TestApp",
         WindowBounds::new(10, 20, 800, 600),
     )
+    .with_pid(Some(pid))
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 #[test]
 fn tck_ax_untrusted_rejected_everywhere() {
     let mock = MockOs::new();
     let win = sample_window(42, 100, "Main");
     mock.add_window(
         win.clone(),
-        AxNode::new(ElementHandle::default(), "AXWindow").with_title(Some("Main".into())),
+        AxNode::new(ElementHandle::default(), AxRole::Window).with_title(Some("Main".into())),
     );
     mock.set_trusted(false);
     assert!(!mock.is_trusted());
@@ -179,23 +180,23 @@ fn tck_ax_untrusted_rejected_everywhere() {
     );
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 #[test]
 fn tck_ax_list_windows_and_fault_injection() {
     let mock = MockOs::new();
     mock.add_window(
         sample_window(10, 1, "One"),
-        AxNode::new(ElementHandle::default(), "AXWindow").with_title(Some("One".into())),
+        AxNode::new(ElementHandle::default(), AxRole::Window).with_title(Some("One".into())),
     );
     mock.add_window(
         sample_window(20, 2, "Two"),
-        AxNode::new(ElementHandle::default(), "AXWindow").with_title(Some("Two".into())),
+        AxNode::new(ElementHandle::default(), AxRole::Window).with_title(Some("Two".into())),
     );
 
     assert_eq!(mock.list_windows(None).unwrap().len(), 2);
     let filtered = mock.list_windows(Some(20)).unwrap();
     assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].id().os_window_id(), 2);
+    assert_eq!(filtered[0].pid(), Some(20));
 
     mock.set_fault_flags(true, false);
     assert_eq!(
@@ -213,22 +214,22 @@ fn tck_ax_bounds_clamping() {
     assert_eq!(clamped.max_text_bytes(), 16);
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 #[test]
 fn tck_ax_snapshot_bounds_clamping_and_truncation() {
     let mock = MockOs::new();
     let win = sample_window(10, 1, "Tree");
     mock.add_window(
         win.clone(),
-        AxNode::new(ElementHandle::default(), "AXWindow")
+        AxNode::new(ElementHandle::default(), AxRole::Window)
             .with_title(Some("Root".into()))
             .with_children(vec![
-                AxNode::new(ElementHandle::default(), "AXButton")
+                AxNode::new(ElementHandle::default(), AxRole::Button)
                     .with_title(Some("B1".into()))
-                    .with_actions(vec!["AXPress".into()]),
-                AxNode::new(ElementHandle::default(), "AXButton")
+                    .with_actions(vec![AxActionKind::Press]),
+                AxNode::new(ElementHandle::default(), AxRole::Button)
                     .with_title(Some("B2".into()))
-                    .with_actions(vec!["AXPress".into()]),
+                    .with_actions(vec![AxActionKind::Press]),
             ]),
     );
 
@@ -315,7 +316,7 @@ fn tck_sanitize_text_redaction_control_chars_and_utf8() {
     );
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 #[test]
 fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
     let mock = MockOs::new();
@@ -323,13 +324,13 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
     let long_title = "This button title is definitely longer than twenty four bytes";
     mock.add_window(
         win.clone(),
-        AxNode::new(ElementHandle::default(), "AXWindow")
+        AxNode::new(ElementHandle::default(), AxRole::Window)
             .with_title(Some("Editor".into()))
             .with_children(vec![
-                AxNode::new(ElementHandle::default(), "AXButton")
+                AxNode::new(ElementHandle::default(), AxRole::Button)
                     .with_title(Some(long_title.into()))
-                    .with_actions(vec!["AXPress".into()]),
-                AxNode::new(ElementHandle::default(), "AXTextField")
+                    .with_actions(vec![AxActionKind::Press]),
+                AxNode::new(ElementHandle::default(), AxRole::TextField)
                     .with_title(Some("Input".into()))
                     .with_value(Some("old".into())),
             ]),
@@ -386,7 +387,7 @@ fn tck_ax_max_text_bytes_consistency_and_stale_handles() {
     );
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 #[test]
 fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
     let mock = MockOs::new();
@@ -394,21 +395,21 @@ fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
     let win_b = sample_window(10, 2, "WinB");
     mock.add_window(
         win_a.clone(),
-        AxNode::new(ElementHandle::default(), "AXWindow")
+        AxNode::new(ElementHandle::default(), AxRole::Window)
             .with_title(Some("WinA".into()))
             .with_children(vec![
-                AxNode::new(ElementHandle::default(), "AXButton")
-                    .with_actions(vec!["AXPress".into()]),
+                AxNode::new(ElementHandle::default(), AxRole::Button)
+                    .with_actions(vec![AxActionKind::Press]),
             ]),
     );
     mock.add_window(
         win_b.clone(),
-        AxNode::new(ElementHandle::default(), "AXWindow")
+        AxNode::new(ElementHandle::default(), AxRole::Window)
             .with_title(Some("WinB".into()))
             .with_children(vec![
-                AxNode::new(ElementHandle::default(), "AXButton")
+                AxNode::new(ElementHandle::default(), AxRole::Button)
                     .with_title(Some("Other".into()))
-                    .with_actions(vec!["AXPress".into()]),
+                    .with_actions(vec![AxActionKind::Press]),
             ]),
     );
 
@@ -431,21 +432,21 @@ fn tck_ax_unlabeled_perform_bypass_and_window_scoping() {
 
 #[cfg(feature = "foreground-input")]
 mod input_tck {
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     use std::sync::Arc;
 
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     use skidact_core::clock::FakeClock;
     use skidact_os::error::{OsErrorKind, PermissionKind};
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     use skidact_os::input::{DEFAULT_STUCK_KEY_TIMEOUT_MS, InputSession};
     use skidact_os::input::{
         ForegroundFocusConsent, ForegroundInputBackend, InputEvent, KeyCode, MouseButton,
     };
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     use skidact_os::mock::{MockInputBackend, RecordedInputEvent};
 
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     #[test]
     fn tck_input_permission_and_clamp() {
         let backend = MockInputBackend::new();
@@ -476,7 +477,7 @@ mod input_tck {
         assert_eq!(s.stuck_timeout_ms(), 100);
     }
 
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     #[test]
     fn tck_input_raii_drop_even_on_panic() {
         let backend = MockInputBackend::new();
@@ -507,7 +508,7 @@ mod input_tck {
         }));
     }
 
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     #[test]
     fn tck_input_3s_stuck_watchdog_sweep() {
         let backend = MockInputBackend::new();
@@ -576,7 +577,7 @@ mod input_tck {
         );
     }
 
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     #[test]
     fn tck_input_repeat_does_not_reset_watchdog_and_failed_sweep_keeps_held() {
         let backend = MockInputBackend::new();
@@ -613,7 +614,7 @@ mod input_tck {
         assert_eq!(session.held_button_count(), 0);
     }
 
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     #[test]
     fn tck_input_rejects_non_finite_coords() {
         let backend = MockInputBackend::new();
@@ -685,10 +686,10 @@ mod input_tck {
     }
 }
 
-#[cfg(all(feature = "capture", feature = "mock"))]
+#[cfg(all(feature = "capture", feature = "test-util"))]
 mod capture_tck {
     use skidact_os::capture::{
-        CaptureOptions, CaptureTarget, ColorSpace, DisplayId, PixelFormat, ScreenCapture, WindowId,
+        CaptureOptions, CaptureTarget, ColorSpace, PixelFormat, ScreenCapture,
     };
     use skidact_os::error::{OsError, OsErrorKind, PermissionKind};
     use skidact_os::mock::MockCapture;
@@ -717,7 +718,10 @@ mod capture_tck {
         assert!(d.is_primary());
 
         let frame = cap
-            .capture(CaptureTarget::Display(d.id()), CaptureOptions::default())
+            .capture(
+                CaptureTarget::Display(d.id().clone()),
+                CaptureOptions::default(),
+            )
             .expect("capture display");
         assert_eq!(frame.width(), 1920);
         assert_eq!(frame.height(), 1080);
@@ -726,7 +730,7 @@ mod capture_tck {
 
         let scaled = cap
             .capture(
-                CaptureTarget::Display(d.id()),
+                CaptureTarget::Display(d.id().clone()),
                 CaptureOptions::default()
                     .with_max_width(960)
                     .with_max_height(960),
@@ -735,9 +739,10 @@ mod capture_tck {
         assert_eq!(scaled.width(), 960);
         assert_eq!(scaled.height(), 540);
 
+        let mock_win = skidact_os::mock::window_id(1);
         assert_eq!(
             cap.capture(
-                CaptureTarget::Window(WindowId::new(99, 1)),
+                CaptureTarget::Window(mock_win.clone()),
                 CaptureOptions::default()
             )
             .unwrap_err()
@@ -745,19 +750,16 @@ mod capture_tck {
             OsErrorKind::WindowNotFound
         );
 
-        cap.add_window(99, 1, 320, 240);
+        cap.add_window(mock_win.clone(), 320, 240);
         let wframe = cap
-            .capture(
-                CaptureTarget::Window(WindowId::new(99, 1)),
-                CaptureOptions::default(),
-            )
+            .capture(CaptureTarget::Window(mock_win), CaptureOptions::default())
             .expect("window capture");
         assert_eq!(wframe.width(), 320);
         assert_eq!(wframe.height(), 240);
 
         assert_eq!(
             cap.capture(
-                CaptureTarget::Display(DisplayId::from_raw(1)),
+                CaptureTarget::Display(skidact_os::mock::display_id(1)),
                 CaptureOptions::default().with_max_bytes(16),
             )
             .unwrap_err()
@@ -767,9 +769,12 @@ mod capture_tck {
 
         cap.set_fault(Some(OsError::timeout()));
         assert_eq!(
-            cap.capture(CaptureTarget::Display(d.id()), CaptureOptions::default())
-                .unwrap_err()
-                .kind(),
+            cap.capture(
+                CaptureTarget::Display(d.id().clone()),
+                CaptureOptions::default()
+            )
+            .unwrap_err()
+            .kind(),
             OsErrorKind::Timeout
         );
         cap.set_fault(None);
@@ -781,9 +786,12 @@ mod capture_tck {
             OsErrorKind::PermissionDenied(PermissionKind::ScreenCapture)
         );
         assert_eq!(
-            cap.capture(CaptureTarget::Display(d.id()), CaptureOptions::default())
-                .unwrap_err()
-                .kind(),
+            cap.capture(
+                CaptureTarget::Display(d.id().clone()),
+                CaptureOptions::default()
+            )
+            .unwrap_err()
+            .kind(),
             OsErrorKind::PermissionDenied(PermissionKind::ScreenCapture)
         );
     }
@@ -791,14 +799,13 @@ mod capture_tck {
     #[cfg(feature = "ax")]
     #[test]
     fn tck_capture_target_from_window_id() {
-        use skidact_os::ax::WindowId;
-        let wid = WindowId::new(42, 777);
-        let target = CaptureTarget::from(wid);
+        let wid = skidact_os::mock::window_id(777);
+        let target = CaptureTarget::from(wid.clone());
         assert_eq!(target, CaptureTarget::Window(wid));
     }
 }
 
-#[cfg(all(feature = "clipboard", feature = "mock"))]
+#[cfg(all(feature = "clipboard", feature = "test-util"))]
 mod clipboard_tck {
     use skidact_os::clipboard::{Clipboard, ClipboardSensitivity, ClipboardWriteOptions};
     use skidact_os::error::OsErrorKind;
@@ -872,7 +879,7 @@ mod clipboard_tck {
     }
 }
 
-#[cfg(all(feature = "foreground-input", feature = "mock"))]
+#[cfg(all(feature = "foreground-input", feature = "test-util"))]
 mod m4_input_tck {
     use skidact_core::clock::FakeClock;
     use skidact_os::error::OsErrorKind;
@@ -934,11 +941,11 @@ mod m4_input_tck {
     }
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 mod m4_ax_tck {
     use skidact_os::ax::{
-        AxAction, AxBounds, AxFilter, AxNode, AxRole, AxValue, BackgroundAx, ElementHandle,
-        MAX_HANDLES_PER_WINDOW, WindowBounds, WindowId, WindowInfo, sanitize_text,
+        AxAction, AxActionKind, AxBounds, AxFilter, AxNode, AxRole, AxValue, BackgroundAx,
+        ElementHandle, MAX_HANDLES_PER_WINDOW, WindowBounds, WindowInfo, sanitize_text,
     };
     use skidact_os::mock::MockOs;
 
@@ -946,25 +953,26 @@ mod m4_ax_tck {
     fn tck_m4_ax_metadata_subtree_filtered_actions_and_sanitize() {
         let mock = MockOs::new();
         let win = WindowInfo::new(
-            WindowId::new(77, 999),
+            skidact_os::mock::window_id(999),
             "M4",
             "App",
             WindowBounds::new(0, 0, 800, 600),
-        );
+        )
+        .with_pid(Some(77));
         mock.add_window(
             win.clone(),
-            AxNode::new(ElementHandle::default(), "AXWindow").with_children(vec![
-                AxNode::new(ElementHandle::default(), "AXGroup")
+            AxNode::new(ElementHandle::default(), AxRole::Window).with_children(vec![
+                AxNode::new(ElementHandle::default(), AxRole::Group)
                     .with_identifier(Some("grp.1".into()))
                     .with_children(vec![
-                        AxNode::new(ElementHandle::default(), "AXCheckBox")
+                        AxNode::new(ElementHandle::default(), AxRole::CheckBox)
                             .with_title(Some("Enable".into()))
                             .with_typed_value(Some(AxValue::Bool(true)))
                             .with_enabled(Some(true))
                             .with_selected(Some(false))
-                            .with_actions(vec!["AXPress".into()]),
+                            .with_actions(vec![AxActionKind::Press]),
                     ]),
-                AxNode::new(ElementHandle::default(), "AXStaticText")
+                AxNode::new(ElementHandle::default(), AxRole::StaticText)
                     .with_title(Some("sk-short".into())),
             ]),
         );
@@ -988,8 +996,8 @@ mod m4_ax_tck {
             Some(&AxValue::Bool(true))
         );
         assert_eq!(
-            filtered.root().children()[0].children()[0].canonical_role(),
-            AxRole::CheckBox
+            filtered.root().children()[0].children()[0].role(),
+            &AxRole::CheckBox
         );
 
         let full = mock.snapshot(win.id(), AxBounds::default()).unwrap();
@@ -1012,7 +1020,7 @@ mod m4_ax_tck {
     }
 }
 
-#[cfg(all(feature = "capture", feature = "clipboard", feature = "mock"))]
+#[cfg(all(feature = "capture", feature = "clipboard", feature = "test-util"))]
 mod m4_capture_clipboard_tck {
     use skidact_os::capture::{CaptureOptions, CaptureTarget, DisplayBounds, ScreenCapture};
     use skidact_os::clipboard::{Clipboard, ClipboardEntry};
@@ -1027,7 +1035,7 @@ mod m4_capture_clipboard_tck {
         let crop = DisplayBounds::new(10, 20, 320, 240);
         let frame = cap
             .capture(
-                CaptureTarget::Display(d.id()),
+                CaptureTarget::Display(d.id().clone()),
                 CaptureOptions::default().with_source_rect(Some(crop)),
             )
             .unwrap();
@@ -1058,11 +1066,11 @@ mod m4_capture_clipboard_tck {
     }
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 mod m4_hotfix_ax_tck {
     use skidact_os::ax::{
-        AxAction, AxBounds, AxFilter, AxNode, AxRole, BackgroundAx, ElementHandle, WindowBounds,
-        WindowId, WindowInfo,
+        AxAction, AxActionKind, AxBounds, AxFilter, AxNode, AxRole, BackgroundAx, ElementHandle,
+        WindowBounds, WindowInfo,
     };
     use skidact_os::mock::MockOs;
 
@@ -1070,7 +1078,7 @@ mod m4_hotfix_ax_tck {
     fn tck_a6_filtered_pre_walk_and_subtree_preserves_siblings() {
         let mock = MockOs::new();
         let win = WindowInfo::new(
-            WindowId::new(88, 888),
+            skidact_os::mock::window_id(888),
             "Electron",
             "Electron",
             WindowBounds::new(0, 0, 800, 600),
@@ -1078,18 +1086,18 @@ mod m4_hotfix_ax_tck {
         // 300 wrapper AXGroup nodes before the target AXButton (> MAX_HANDLES_PER_WINDOW=256).
         let mut children: Vec<AxNode> = (0..300)
             .map(|i| {
-                AxNode::new(ElementHandle::default(), "AXGroup")
+                AxNode::new(ElementHandle::default(), AxRole::Group)
                     .with_title(Some(format!("wrapper-{i}")))
             })
             .collect();
         children.push(
-            AxNode::new(ElementHandle::default(), "AXButton")
+            AxNode::new(ElementHandle::default(), AxRole::Button)
                 .with_title(Some("Submit".into()))
-                .with_actions(vec!["AXPress".into()]),
+                .with_actions(vec![AxActionKind::Press]),
         );
         mock.add_window(
             win.clone(),
-            AxNode::new(ElementHandle::default(), "AXWindow").with_children(children),
+            AxNode::new(ElementHandle::default(), AxRole::Window).with_children(children),
         );
 
         let filtered = mock
@@ -1115,7 +1123,7 @@ mod m4_hotfix_ax_tck {
     }
 }
 
-#[cfg(all(feature = "clipboard", feature = "mock"))]
+#[cfg(all(feature = "clipboard", feature = "test-util"))]
 mod m4_hotfix_clipboard_tck {
     use skidact_os::clipboard::{
         Clipboard, ClipboardEntry, ClipboardWriteOptions, DEFAULT_MAX_CLIPBOARD_BYTES,
@@ -1189,12 +1197,12 @@ mod m4_hotfix_clipboard_tck {
     feature = "ax",
     feature = "foreground-input",
     feature = "capture",
-    feature = "mock"
+    feature = "test-util"
 ))]
 mod m5_ergonomics_tck {
     use skidact_core::clock::FakeClock;
     use skidact_os::ax::{
-        AxAction, AxBounds, AxConfig, AxNode, BackgroundAx, ElementHandle, WindowBounds, WindowId,
+        AxAction, AxBounds, AxConfig, AxNode, AxRole, BackgroundAx, ElementHandle, WindowBounds,
         WindowInfo,
     };
     use skidact_os::capture::ScreenCapture;
@@ -1206,22 +1214,22 @@ mod m5_ergonomics_tck {
     fn tck_m5_ax_config_nodes_identifier_fallback_and_new_actions() {
         let mock = MockOs::with_ax_config(AxConfig::new(64, 32));
         let win = WindowInfo::new(
-            WindowId::new(90, 9),
+            skidact_os::mock::window_id(9),
             "Main",
             "Demo",
             WindowBounds::new(0, 0, 800, 600),
         );
-        let root = AxNode::new(ElementHandle::default(), "AXWindow")
+        let root = AxNode::new(ElementHandle::default(), AxRole::Window)
             .with_title(Some("Main".into()))
             .with_children(vec![
-                AxNode::new(ElementHandle::default(), "AXTextField")
+                AxNode::new(ElementHandle::default(), AxRole::TextField)
                     .with_title(Some("InitialTitle".into()))
                     .with_identifier(Some("stable-field-id".into()))
                     .with_placeholder(Some("Enter query".into()))
                     .with_help(Some("Search box".into()))
                     .with_url(Some("https://example.com".into()))
                     .with_focused(Some(true)),
-                AxNode::new(ElementHandle::default(), "AXButton")
+                AxNode::new(ElementHandle::default(), AxRole::Button)
                     .with_title(Some("NoIdButton".into())),
             ]);
         mock.add_window(win.clone(), root);
@@ -1321,21 +1329,21 @@ mod m5_ergonomics_tck {
         // M13: Window with > max_handles_per_window children still assigns valid root.handle ("e1:n0").
         let mock = MockOs::with_ax_config(AxConfig::new(32, 16));
         let win = WindowInfo::new(
-            WindowId::new(91, 1),
+            skidact_os::mock::window_id(91),
             "Big",
             "Demo",
             WindowBounds::new(0, 0, 800, 600),
         );
         let children: Vec<AxNode> = (0..20)
             .map(|i| {
-                AxNode::new(ElementHandle::default(), "AXButton")
+                AxNode::new(ElementHandle::default(), AxRole::Button)
                     .with_title(Some(format!("B{i}")))
                     .with_identifier(if i == 0 { Some(String::new()) } else { None })
             })
             .collect();
         mock.add_window(
             win.clone(),
-            AxNode::new(ElementHandle::default(), "AXWindow")
+            AxNode::new(ElementHandle::default(), AxRole::Window)
                 .with_title(Some("Big".into()))
                 .with_children(children),
         );
@@ -1381,9 +1389,7 @@ mod m5_ergonomics_tck {
         let cap = MockCapture::new();
         assert_eq!(
             cap.capture(
-                skidact_os::capture::CaptureTarget::Display(
-                    skidact_os::capture::DisplayId::from_raw(1)
-                ),
+                skidact_os::capture::CaptureTarget::Display(skidact_os::mock::display_id(1)),
                 skidact_os::capture::CaptureOptions::default().with_source_rect(Some(
                     skidact_os::capture::DisplayBounds::new(1900, 0, 100, 100),
                 )),
@@ -1447,7 +1453,7 @@ fn wave1_sanitize_redacts_skinv_invites_without_false_positives() {
     );
 }
 
-#[cfg(all(feature = "clipboard", feature = "mock"))]
+#[cfg(all(feature = "clipboard", feature = "test-util"))]
 #[test]
 fn wave1_clipboard_snapshot_clamps_usize_max_without_oom() {
     use skidact_os::clipboard::{Clipboard, ClipboardWriteOptions};
@@ -1462,7 +1468,7 @@ fn wave1_clipboard_snapshot_clamps_usize_max_without_oom() {
 }
 
 #[cfg(all(
-    feature = "mock",
+    feature = "test-util",
     feature = "ax",
     feature = "capture",
     feature = "clipboard",
@@ -1473,7 +1479,7 @@ fn wave1_clipboard_snapshot_clamps_usize_max_without_oom() {
 fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
     use skidact_os::ax::{AxNode, AxSnapshot, AxValue, BackgroundAx, ElementHandle, WindowBounds};
     use skidact_os::capture::{
-        CaptureOptions, CaptureTarget, ColorSpace, DisplayId, PixelFormat, ScreenCapture,
+        CaptureOptions, CaptureTarget, ColorSpace, PixelFormat, ScreenCapture,
     };
     use skidact_os::clipboard::{
         Clipboard, ClipboardEntry, ClipboardFormats, ClipboardRead, ClipboardRevision,
@@ -1496,7 +1502,8 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
 
     // BackgroundAx
     let win = sample_window(55, 505, "Blanket");
-    let root = AxNode::new(ElementHandle::new("e1:n0"), "AXWindow")
+    let root = AxNode::new(ElementHandle::new("e1:n0"), AxRole::Window)
+        .with_raw_role(Some("AXWindow".into()))
         .with_title(Some("Blanket".into()))
         .with_value(Some("val".into()))
         .with_typed_value(Some(AxValue::Text("typed".into())))
@@ -1509,12 +1516,15 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
         .with_help(Some("help".into()))
         .with_url(Some("https://example.com".into()))
         .with_focused(Some(true))
-        .with_actions(vec!["AXPress".into()])
-        .with_children(vec![AxNode::new(ElementHandle::new("e1:n1"), "AXButton")]);
+        .with_actions(vec![AxActionKind::Press])
+        .with_children(vec![AxNode::new(
+            ElementHandle::new("e1:n1"),
+            AxRole::Button,
+        )]);
 
     assert_eq!(root.handle().as_str(), "e1:n0");
-    assert_eq!(root.role(), "AXWindow");
-    let _ = root.canonical_role();
+    assert_eq!(root.role(), &AxRole::Window);
+    assert_eq!(root.raw_role(), Some("AXWindow"));
     assert_eq!(root.title(), Some("Blanket"));
     assert_eq!(root.value(), Some("val"));
     assert!(root.typed_value().is_some());
@@ -1527,15 +1537,15 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
     assert_eq!(root.help(), Some("help"));
     assert_eq!(root.url(), Some("https://example.com"));
     assert_eq!(root.focused(), Some(true));
-    assert_eq!(root.actions(), &["AXPress".to_string()]);
+    assert_eq!(root.actions(), &[AxActionKind::Press]);
     assert_eq!(root.children().len(), 1);
 
-    let ax_snap = AxSnapshot::new(win.id(), 1, false, root.clone());
+    let ax_snap = AxSnapshot::new(win.id().clone(), 1, false, root.clone());
     assert_eq!(ax_snap.window(), win.id());
     assert_eq!(ax_snap.epoch(), 1);
     assert!(!ax_snap.truncated());
-    assert_eq!(ax_snap.root().role(), "AXWindow");
-    assert_eq!(ax_snap.into_root().role(), "AXWindow");
+    assert_eq!(ax_snap.root().role(), &AxRole::Window);
+    assert_eq!(ax_snap.into_root().role(), &AxRole::Window);
 
     doc_raw.add_window(win.clone(), root.clone());
     let ax_ref: &MockOs = &doc_raw;
@@ -1592,8 +1602,8 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
         let displays = cap.active_displays().unwrap();
         assert!(!displays.is_empty());
         assert!(!cap.list_displays().unwrap().is_empty());
-        let target = CaptureTarget::Display(DisplayId::from_raw(displays[0].id().as_raw()));
-        assert!(cap.capture(target, default_opts).is_ok());
+        let target = CaptureTarget::Display(displays[0].id().clone());
+        assert!(cap.capture(target, default_opts.clone()).is_ok());
     }
 
     // Clipboard
@@ -1616,7 +1626,7 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
     ] {
         let rev0 = cb.revision().unwrap();
         let _ = ClipboardRevision::from_raw(rev0.as_raw()).to_string();
-        let _ = cb.write_text("hello", write_opts).unwrap();
+        let _ = cb.write_text("hello", write_opts.clone()).unwrap();
         assert_eq!(cb.read_text().unwrap().as_deref(), Some("hello"));
         let tr = cb.read_text_with_revision().unwrap();
         assert_eq!(tr.text(), Some("hello"));
@@ -1634,7 +1644,7 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
         );
         let _ = cb.write_entries(std::slice::from_ref(&entry)).unwrap();
         let _ = cb
-            .write_entries_with_options(std::slice::from_ref(&entry), write_opts)
+            .write_entries_with_options(std::slice::from_ref(&entry), write_opts.clone())
             .unwrap();
         let _ = cb.clear().unwrap();
     }
@@ -1666,25 +1676,30 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
     }
 }
 
-#[cfg(all(feature = "ax", feature = "mock"))]
+#[cfg(all(feature = "ax", feature = "test-util"))]
 #[test]
 fn tck_unified_walker_root_depth_one_and_incomplete_clipboard_rejects() {
     use skidact_os::ax::{
-        AxBounds, AxConfig, AxNode, BackgroundAx, ElementHandle, WindowId, WindowInfo,
+        AxBounds, AxConfig, AxNode, AxRole, BackgroundAx, ElementHandle, WindowInfo,
     };
-    use skidact_os::mock::MockOs;
+    use skidact_os::mock::{self, MockOs};
 
     let mock = MockOs::with_ax_config(AxConfig::default());
-    let wid = WindowId::new(42, 7);
-    let root = AxNode::new(ElementHandle::default(), "AXWindow").with_children(vec![
-        AxNode::new(ElementHandle::default(), "AXButton").with_title(Some("Click".into())),
+    let wid = mock::window_id(42);
+    let root = AxNode::new(ElementHandle::default(), AxRole::Window).with_children(vec![
+        AxNode::new(ElementHandle::default(), AxRole::Button).with_title(Some("Click".into())),
     ]);
     mock.add_window(
-        WindowInfo::new(wid, "Test", "App", skidact_os::Rect::new(0, 0, 100, 100)),
+        WindowInfo::new(
+            wid.clone(),
+            "Test",
+            "App",
+            skidact_os::Rect::new(0, 0, 100, 100),
+        ),
         root,
     );
     let snap = mock
-        .snapshot(wid, AxBounds::default().with_max_depth(1))
+        .snapshot(&wid, AxBounds::default().with_max_depth(1))
         .expect("depth 1 snapshot");
     assert!(
         snap.truncated(),
@@ -1716,6 +1731,87 @@ fn tck_unified_walker_root_depth_one_and_incomplete_clipboard_rejects() {
                 .expect_err("incomplete snapshot must fail even on rev mismatch")
                 .kind(),
             OsErrorKind::InvalidInput
+        );
+    }
+}
+
+#[cfg(all(feature = "ax", feature = "test-util"))]
+#[test]
+fn tck_track_a_ids_coordinate_space_and_action_filter() {
+    use skidact_os::{CoordOrigin, CoordUnit, CoordinateSpace, DisplayId};
+
+    let wid: WindowId = "mock:42".parse().expect("valid WindowId");
+    let did: DisplayId = "mock:1".parse().expect("valid DisplayId");
+    assert_eq!(wid.as_str(), "mock:42");
+    assert_eq!(did.as_str(), "mock:1");
+
+    let vl = CoordinateSpace::virtual_logical();
+    assert_eq!(vl.origin(), &CoordOrigin::VirtualDesktop);
+    assert_eq!(vl.unit(), CoordUnit::LogicalPoints);
+    let vp = CoordinateSpace::virtual_physical();
+    assert_eq!(vp.origin(), &CoordOrigin::VirtualDesktop);
+    assert_eq!(vp.unit(), CoordUnit::PhysicalPixels);
+    let ds = CoordinateSpace::display(did.clone(), CoordUnit::PhysicalPixels);
+    assert_eq!(ds.origin(), &CoordOrigin::Display(did));
+    let ws = CoordinateSpace::window(wid.clone(), CoordUnit::LogicalPoints);
+    assert_eq!(ws.origin(), &CoordOrigin::Window(wid.clone()));
+
+    assert_eq!(
+        AxActionKind::from_platform_action("AXPress"),
+        AxActionKind::Press
+    );
+    assert_eq!(
+        AxActionKind::from_platform_action("show-menu"),
+        AxActionKind::ShowMenu
+    );
+    assert_eq!(
+        AxActionKind::from_platform_action("CustomAct"),
+        AxActionKind::Custom("CustomAct".to_string())
+    );
+
+    let mock = MockOs::new();
+    let win = WindowInfo::new(
+        wid.clone(),
+        "TrackA",
+        "App",
+        WindowBounds::new(0, 0, 400, 300),
+    )
+    .with_pid(Some(77));
+    assert_eq!(win.pid(), Some(77));
+    assert_eq!(win.coordinate_space(), &vl);
+    mock.add_window(
+        win,
+        AxNode::new(ElementHandle::default(), AxRole::Window).with_children(vec![
+            AxNode::new(ElementHandle::default(), AxRole::Button)
+                .with_title(Some("MenuBtn".into()))
+                .with_actions(vec![AxActionKind::ShowMenu]),
+            AxNode::new(ElementHandle::default(), AxRole::Button)
+                .with_title(Some("PressBtn".into()))
+                .with_actions(vec![AxActionKind::Press]),
+        ]),
+    );
+    let filtered = mock
+        .snapshot_filtered(
+            &wid,
+            AxBounds::default(),
+            &skidact_os::ax::AxFilter::new().with_action(AxActionKind::ShowMenu),
+        )
+        .expect("filtered by action");
+    assert_eq!(filtered.root().children().len(), 1);
+    assert_eq!(filtered.root().children()[0].title(), Some("MenuBtn"));
+    assert_eq!(filtered.coordinate_space(), &vl);
+
+    #[cfg(target_os = "macos")]
+    {
+        let cg_wid = skidact_os::platform::macos::window_id(123, 456);
+        assert_eq!(
+            skidact_os::platform::macos::cg_window_id(&cg_wid),
+            Some((123, 456))
+        );
+        let cg_did = skidact_os::platform::macos::display_id(99);
+        assert_eq!(
+            skidact_os::platform::macos::cg_display_id(&cg_did),
+            Some(99)
         );
     }
 }

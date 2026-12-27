@@ -36,7 +36,7 @@ pub enum ClipboardSensitivity {
 }
 
 /// Options controlling how text is written to the clipboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClipboardWriteOptions {
     sensitivity: ClipboardSensitivity,

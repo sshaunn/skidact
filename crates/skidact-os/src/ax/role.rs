@@ -77,7 +77,9 @@ impl AxRole {
         };
         ROLE_TABLE
             .iter()
-            .find(|(_, _, names)| names.contains(&normalized.as_ref()))
+            .find(|(_, canon, names)| {
+                *canon == normalized.as_ref() || names.contains(&normalized.as_ref())
+            })
             .map_or_else(
                 || Self::Unknown(raw.to_string()),
                 |(role, _, _)| role.clone(),
@@ -92,6 +94,56 @@ impl AxRole {
                 .iter()
                 .find_map(|(role, canon, _)| (role == self).then_some(*canon))
                 .unwrap_or(""),
+        }
+    }
+}
+
+/// Cross-platform canonical accessibility action kind.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AxActionKind {
+    Press,
+    SetValue,
+    SetBool,
+    SetInt,
+    SetFloat,
+    SetPosition,
+    SetSize,
+    Increment,
+    Decrement,
+    Confirm,
+    Cancel,
+    ShowMenu,
+    Pick,
+    ScrollToVisible,
+    Custom(String),
+}
+
+impl AxActionKind {
+    /// Normalizes a macOS AX or Linux AT-SPI2 action name into a canonical [`AxActionKind`].
+    #[must_use]
+    pub fn from_platform_action(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        match lower.as_str() {
+            "axpress" | "press" | "click" | "activate" | "jump" | "open" => Self::Press,
+            "axincrement" | "increment" => Self::Increment,
+            "axdecrement" | "decrement" => Self::Decrement,
+            "axconfirm" | "confirm" => Self::Confirm,
+            "axcancel" | "cancel" => Self::Cancel,
+            "axshowmenu" | "show-menu" | "show menu" | "menu" | "popup" | "context-menu" => {
+                Self::ShowMenu
+            }
+            "axpick" | "pick" => Self::Pick,
+            "axscrolltovisible" | "scroll-to-visible" | "scrolltovisible" => Self::ScrollToVisible,
+            "set-value" | "setvalue" => Self::SetValue,
+            "set-bool" | "setbool" => Self::SetBool,
+            "set-int" | "setint" => Self::SetInt,
+            "set-float" | "setfloat" => Self::SetFloat,
+            "set-position" | "setposition" => Self::SetPosition,
+            "set-size" | "setsize" => Self::SetSize,
+            _ => Self::Custom(trimmed.to_string()),
         }
     }
 }

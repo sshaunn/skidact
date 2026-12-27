@@ -33,9 +33,8 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
         assert_send_sync_static::<AxSnapshot>();
         assert_send_sync_static::<AxAction>();
 
-        let wid = WindowId::new(42, 7);
-        assert_eq!(wid.pid(), 42);
-        assert_eq!(wid.os_window_id(), 7);
+        let wid: WindowId = "mock:42-7".parse().unwrap();
+        assert_eq!(wid.as_str(), "mock:42-7");
         assert_eq!(AxRole::from_platform_role("AXButton"), AxRole::Button);
     }
 
@@ -57,8 +56,8 @@ fn os_api_contract_send_sync_and_cross_platform_types() {
 
         let bounds = DisplayBounds::new(0, 0, 100, 50);
         assert_eq!(bounds.to_physical_px(1500), PhysicalSize::new(150, 75));
-        let did = DisplayId::from_raw(9);
-        assert_eq!(did.as_raw(), 9);
+        let did: DisplayId = "mock:9".parse().unwrap();
+        assert_eq!(did.as_str(), "mock:9");
     }
 
     #[cfg(feature = "clipboard")]

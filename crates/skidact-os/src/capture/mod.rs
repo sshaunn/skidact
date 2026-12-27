@@ -9,9 +9,9 @@ mod macos;
 mod macos_display;
 mod types;
 
-pub use crate::WindowId;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use crate::stub::StubScreenCapture as NativeScreenCapture;
+pub use crate::{DisplayId, WindowId};
 pub use frame::RawFrame;
 #[cfg(target_os = "linux")]
 pub use linux::NativeScreenCapture;
@@ -20,12 +20,12 @@ pub use macos::NativeScreenCapture;
 pub use types::{
     CaptureOptions, CaptureTarget, ColorSpace, DEFAULT_CAPTURE_TIMEOUT_MS,
     DEFAULT_MAX_CAPTURE_BYTES, DEFAULT_MAX_CAPTURE_HEIGHT, DEFAULT_MAX_CAPTURE_WIDTH,
-    DisplayBounds, DisplayId, DisplayInfo, PixelFormat,
+    DisplayBounds, DisplayInfo, PixelFormat,
 };
 
 use crate::error::{OsError, PermissionKind};
 
-#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-util"))]
 pub(crate) struct CapturePlan {
     pub cap_w: u32,
     pub cap_h: u32,
@@ -34,15 +34,15 @@ pub(crate) struct CapturePlan {
     #[cfg(target_os = "macos")]
     pub validated_crop: Option<DisplayBounds>,
     pub content_rect: DisplayBounds,
-    #[cfg(any(target_os = "macos", feature = "mock"))]
+    #[cfg(any(target_os = "macos", feature = "test-util"))]
     pub scale_factor_milli: u32,
-    #[cfg(any(target_os = "linux", feature = "mock"))]
+    #[cfg(any(target_os = "linux", feature = "test-util"))]
     pub bytes_per_row: u32,
-    #[cfg(feature = "mock")]
+    #[cfg(feature = "test-util")]
     pub total_bytes: usize,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-util"))]
 pub(crate) fn plan_capture_frame(
     origin_x: i32,
     origin_y: i32,
@@ -113,11 +113,11 @@ pub(crate) fn plan_capture_frame(
         #[cfg(target_os = "macos")]
         validated_crop,
         content_rect,
-        #[cfg(any(target_os = "macos", feature = "mock"))]
+        #[cfg(any(target_os = "macos", feature = "test-util"))]
         scale_factor_milli: (scale * 1000.0).round().max(1000.0) as u32,
-        #[cfg(any(target_os = "linux", feature = "mock"))]
+        #[cfg(any(target_os = "linux", feature = "test-util"))]
         bytes_per_row,
-        #[cfg(feature = "mock")]
+        #[cfg(feature = "test-util")]
         total_bytes,
     })
 }

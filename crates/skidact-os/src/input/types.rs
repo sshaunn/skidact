@@ -1,3 +1,5 @@
+use crate::CoordinateSpace;
+
 /// Explicit opt-in token acknowledging that foreground input steals OS focus.
 #[derive(Debug)]
 pub struct ForegroundFocusConsent(());
@@ -120,18 +122,30 @@ pub enum ScrollUnit {
     Line,
 }
 
-/// Logical screen cursor coordinates in points.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Screen cursor coordinates (`!Copy`).
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CursorPosition {
     x: f64,
     y: f64,
+    #[cfg_attr(feature = "serde", serde(default = "CoordinateSpace::virtual_logical"))]
+    coordinate_space: CoordinateSpace,
 }
 
 impl CursorPosition {
     #[must_use]
     pub const fn new(x: f64, y: f64) -> Self {
-        Self { x, y }
+        Self {
+            x,
+            y,
+            coordinate_space: CoordinateSpace::virtual_logical(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_coordinate_space(mut self, coordinate_space: CoordinateSpace) -> Self {
+        self.coordinate_space = coordinate_space;
+        self
     }
 
     #[must_use]
@@ -142,6 +156,11 @@ impl CursorPosition {
     #[must_use]
     pub const fn y(&self) -> f64 {
         self.y
+    }
+
+    #[must_use]
+    pub const fn coordinate_space(&self) -> &CoordinateSpace {
+        &self.coordinate_space
     }
 }
 

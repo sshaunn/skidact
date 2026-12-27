@@ -4,7 +4,7 @@ pub(crate) mod linux;
 mod linux_x11;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", feature = "test-util"))]
 pub(crate) mod mime;
 mod types;
 
@@ -26,7 +26,7 @@ use crate::error::OsError;
 /// Default maximum total bytes read during a clipboard snapshot (16 MiB).
 pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 
-#[cfg(any(target_os = "macos", feature = "mock"))]
+#[cfg(any(target_os = "macos", feature = "test-util"))]
 pub(crate) fn is_promise_uti(uti: &str) -> bool {
     let lower = uti.to_ascii_lowercase();
     lower.contains("promise") || lower.starts_with("com.apple.nsfilepromise")
@@ -41,7 +41,7 @@ pub(crate) fn validate_clipboard_len(len: usize, label: &str) -> Result<(), OsEr
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", feature = "mock"))]
+#[cfg(any(target_os = "macos", target_os = "linux", feature = "test-util"))]
 pub(crate) fn validate_entries_size(entries: &[ClipboardEntry]) -> Result<(), OsError> {
     let total = entries
         .iter()
