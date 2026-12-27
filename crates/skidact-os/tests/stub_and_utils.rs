@@ -46,15 +46,12 @@ mod stub_tests {
             let ax = NativeAx;
             ax.shutdown();
             assert!(!ax.is_trusted());
+            let wid: WindowId = "mock:1".parse().unwrap();
             assert_unsup!(
                 ax.list_windows(None),
-                ax.snapshot(WindowId::new(1, 1), AxBounds::default()),
+                ax.snapshot(&wid, AxBounds::default()),
                 ax.snapshot_subtree(&ElementHandle::new("h"), AxBounds::default()),
-                ax.snapshot_filtered(
-                    WindowId::new(1, 1),
-                    AxBounds::default(),
-                    &AxFilter::default()
-                ),
+                ax.snapshot_filtered(&wid, AxBounds::default(), &AxFilter::default()),
                 ax.perform(&ElementHandle::new("h"), AxAction::Press),
                 ax.focused_app_pid(),
             );
@@ -66,13 +63,11 @@ mod stub_tests {
             };
             let cap = NativeScreenCapture::new();
             assert!(!cap.is_permitted());
+            let did: DisplayId = "mock:1".parse().unwrap();
             assert_unsup!(
                 cap.active_displays(),
                 cap.list_displays(),
-                cap.capture(
-                    CaptureTarget::Display(DisplayId::from_raw(1)),
-                    CaptureOptions::default()
-                ),
+                cap.capture(CaptureTarget::Display(did), CaptureOptions::default()),
             );
         }
         #[cfg(feature = "clipboard")]

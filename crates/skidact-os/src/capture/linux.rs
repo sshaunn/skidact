@@ -279,7 +279,7 @@ fn plan_window_capture(
     let vis_x1 = wx1.min(i32::from(screen.width_in_pixels));
     let vis_y1 = wy1.min(i32::from(screen.height_in_pixels));
     if vis_x1 <= vis_x0 || vis_y1 <= vis_y0 {
-        return Err(OsError::invalid_input("window is completely offscreen"));
+        return Err(OsError::invalid_input("window is completely offscreen").into());
     }
 
     let clamped_w = u32::try_from(vis_x1 - vis_x0).unwrap_or(1);
