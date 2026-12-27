@@ -167,7 +167,6 @@ impl std::error::Error for OsError {
 #[cfg(all(
     target_os = "linux",
     any(
-        feature = "doctor",
         feature = "ax",
         feature = "foreground-input",
         feature = "capture",
