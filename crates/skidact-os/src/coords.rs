@@ -82,7 +82,7 @@ impl WindowId {
         Some((pid.parse().ok()?, xid.parse().ok()?))
     }
 
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(all(target_os = "linux", feature = "ax"), test))]
     pub(crate) fn parse_atspi(&self) -> Option<(&str, &str)> {
         let rest = self.0.strip_prefix("atspi:")?;
         let idx = rest.find(":/")?;
