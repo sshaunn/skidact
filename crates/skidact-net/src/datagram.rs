@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use skidact_core::SharedBytes;
 use skidact_core::auth::{MAX_TOPIC_LEN, validate_topic_name};
 
-use crate::bytes_bridge::from_bytes;
+use crate::codec::from_bytes;
 use crate::datagram_rx::DatagramQueue;
 use crate::rpc::{PeerSession, SessionState};
 use crate::uni_demux::{CloseDemuxOnDrop, TopicDemux};
@@ -13,6 +13,7 @@ use crate::{UniSendError, UniSendErrorKind};
 pub use crate::datagram_rx::{DatagramFrame, DatagramReceiver};
 
 const DGRAM_WIRE_VERSION: u8 = 1;
+const DGRAM_FLAGS_NONE: u8 = 0;
 
 pub(crate) type DatagramDemux = TopicDemux<DatagramQueue>;
 
@@ -27,6 +28,7 @@ fn encode_datagram(topic: &str, payload: &[u8], max_wire: usize) -> Result<Vec<u
     let topic_len = u16::try_from(topic_b.len())
         .map_err(|_| UniSendError::with_detail(UniSendErrorKind::NotSent, "topic too long"))?;
     let total = 1usize
+        .saturating_add(1)
         .saturating_add(2)
         .saturating_add(topic_b.len())
         .saturating_add(payload.len());
@@ -35,6 +37,7 @@ fn encode_datagram(topic: &str, payload: &[u8], max_wire: usize) -> Result<Vec<u
     }
     let mut out = Vec::with_capacity(total);
     out.push(DGRAM_WIRE_VERSION);
+    out.push(DGRAM_FLAGS_NONE);
     out.extend_from_slice(&topic_len.to_le_bytes());
     out.extend_from_slice(topic_b);
     out.extend_from_slice(payload);
@@ -42,17 +45,17 @@ fn encode_datagram(topic: &str, payload: &[u8], max_wire: usize) -> Result<Vec<u
 }
 
 fn decode_datagram(raw: bytes::Bytes) -> Option<(String, SharedBytes)> {
-    if raw.len() < 3 || *raw.first()? != DGRAM_WIRE_VERSION {
+    if raw.len() < 4 || *raw.first()? != DGRAM_WIRE_VERSION || *raw.get(1)? != DGRAM_FLAGS_NONE {
         return None;
     }
-    let len_hi = *raw.get(2)?;
-    let len_lo = *raw.get(1)?;
+    let len_lo = *raw.get(2)?;
+    let len_hi = *raw.get(3)?;
     let topic_len = u16::from_le_bytes([len_lo, len_hi]) as usize;
     if topic_len == 0 || topic_len > MAX_TOPIC_LEN {
         return None;
     }
-    let topic_end = 3usize.checked_add(topic_len)?;
-    let topic_bytes = raw.get(3..topic_end)?;
+    let topic_end = 4usize.checked_add(topic_len)?;
+    let topic_bytes = raw.get(4..topic_end)?;
     let topic = std::str::from_utf8(topic_bytes).ok()?.to_owned();
     if !validate_topic_name(&topic) {
         return None;
@@ -73,7 +76,10 @@ impl PeerSession {
         if !validate_topic_name(topic) {
             return None;
         }
-        let header = 1usize.saturating_add(2).saturating_add(topic.len());
+        let header = 1usize
+            .saturating_add(1)
+            .saturating_add(2)
+            .saturating_add(topic.len());
         self.state
             .conn
             .max_datagram_size()

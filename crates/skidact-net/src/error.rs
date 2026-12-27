@@ -29,7 +29,7 @@ macro_rules! impl_net_error {
             }
 
             $ctor_vis fn with_detail(kind: $kind, detail: impl Into<String>) -> Self {
-                let mut e = Self::base(kind);
+                let mut e = Self::new(kind);
                 e.detail = Some(detail.into());
                 e
             }
@@ -39,7 +39,7 @@ macro_rules! impl_net_error {
                 detail: impl Into<String>,
                 source: impl std::error::Error + Send + Sync + 'static,
             ) -> Self {
-                let mut e = Self::base(kind);
+                let mut e = Self::new(kind);
                 e.detail = Some(detail.into());
                 e.source = Some(Box::new(source));
                 e
@@ -112,7 +112,8 @@ pub struct NetError {
 }
 
 impl NetError {
-    fn base(kind: NetErrorKind) -> Self {
+    #[must_use]
+    pub fn new(kind: NetErrorKind) -> Self {
         Self {
             kind,
             auth_kind: None,
@@ -121,9 +122,8 @@ impl NetError {
         }
     }
 
-    #[must_use]
-    pub fn new(kind: NetErrorKind) -> Self {
-        Self::base(kind)
+    pub(crate) fn proto(msg: impl Into<String>) -> Self {
+        Self::with_detail(NetErrorKind::Protocol, msg)
     }
 
     pub(crate) fn transport(err: impl fmt::Display) -> Self {
@@ -208,7 +208,7 @@ pub struct RpcCallError {
 }
 
 impl RpcCallError {
-    fn base(kind: RpcCallErrorKind) -> Self {
+    pub(crate) fn new(kind: RpcCallErrorKind) -> Self {
         Self {
             kind,
             auth_kind: None,
@@ -266,16 +266,12 @@ pub struct UniSendError {
 }
 
 impl UniSendError {
-    fn base(kind: UniSendErrorKind) -> Self {
+    pub(crate) fn new(kind: UniSendErrorKind) -> Self {
         Self {
             kind,
             detail: None,
             source: None,
         }
-    }
-
-    pub(crate) fn new(kind: UniSendErrorKind) -> Self {
-        Self::base(kind)
     }
 }
 

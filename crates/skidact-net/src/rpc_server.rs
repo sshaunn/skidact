@@ -182,23 +182,17 @@ async fn handle_stream(
                 )
                 .await;
             }
-            TicketCheck::ClockAnomaly => {
+            check @ (TicketCheck::ClockAnomaly | TicketCheck::Expired) => {
+                let msg: &'static [u8] = if matches!(check, TicketCheck::ClockAnomaly) {
+                    b"clock anomaly"
+                } else {
+                    b"ticket expired"
+                };
                 return write_auth_reject_and_close(
                     &st,
                     &mut send,
                     RPC_STATUS_AUTH_EXPIRED,
-                    b"clock anomaly",
-                    EXPIRED,
-                    b"expired",
-                )
-                .await;
-            }
-            TicketCheck::Expired => {
-                return write_auth_reject_and_close(
-                    &st,
-                    &mut send,
-                    RPC_STATUS_AUTH_EXPIRED,
-                    b"ticket expired",
+                    msg,
                     EXPIRED,
                     b"expired",
                 )

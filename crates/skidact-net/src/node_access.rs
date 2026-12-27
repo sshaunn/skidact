@@ -22,7 +22,7 @@ pub(crate) fn is_poisoned_ip(ip: IpAddr) -> bool {
             (a == 198 && (b == 18 || b == 19)) || (a == 169 && b == 254)
         }
         IpAddr::V6(v6) => {
-            (v6.segments().first().copied().unwrap_or(0) & 0xffc0) == 0xfe80
+            v6.is_unicast_link_local()
                 || v6
                     .to_ipv4_mapped()
                     .is_some_and(|v4| is_poisoned_ip(IpAddr::V4(v4)))

@@ -113,6 +113,7 @@ pub(crate) async fn dial_loop<F, Fut>(
 {
     let mut attempt = 0u32;
     let mut expired_ticket: Option<SecretBytes> = None;
+    let mut fast_expired_retried = false;
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -151,6 +152,7 @@ pub(crate) async fn dial_loop<F, Fut>(
         match res {
             Ok(session) => {
                 expired_ticket = None;
+                fast_expired_retried = false;
                 let (cont, reset) = run_connected_session(
                     session,
                     can_refresh,
@@ -177,15 +179,17 @@ pub(crate) async fn dial_loop<F, Fut>(
             Err(err) => {
                 #[cfg(feature = "tracing")]
                 tracing::debug!(kind = ?err.kind(), attempt, "PeerLink dial attempt failed");
-                if err.kind() == NetErrorKind::Auth
+                let is_refreshable_expired = err.kind() == NetErrorKind::Auth
                     && err.auth_category() == Some(AuthErrorKind::Expired)
                     && can_refresh
-                    && expired_ticket.as_ref() != Some(invite.ticket_secret())
-                {
+                    && expired_ticket.as_ref() != Some(invite.ticket_secret());
+                if is_refreshable_expired {
                     expired_ticket = Some(invite.ticket_secret().clone());
-                    continue;
-                }
-                if !matches!(
+                    if !fast_expired_retried {
+                        fast_expired_retried = true;
+                        continue;
+                    }
+                } else if !matches!(
                     err.kind(),
                     NetErrorKind::Timeout
                         | NetErrorKind::Transport

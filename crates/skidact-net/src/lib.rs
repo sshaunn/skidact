@@ -2,7 +2,6 @@
 #![cfg_attr(not(test), forbid(clippy::expect_used))]
 //! Native QUIC P2P & Relay RPC transport (`iroh`) with one-way Client→Host capability handshake.
 
-mod bytes_bridge;
 mod codec;
 mod config;
 mod config_transport;

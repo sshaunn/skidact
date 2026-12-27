@@ -58,7 +58,7 @@ impl fmt::Debug for UnverifiedTicket {
 
 /// Policy and replay-burn options for [`UnverifiedTicket::verify`].
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyOptions {
     require_one_time: bool,
     burn: bool,

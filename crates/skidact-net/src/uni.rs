@@ -311,6 +311,10 @@ async fn handle_uni_stream(
             Err(UniHeaderError::TooLarge) => return drop(recv.stop(PAYLOAD_TOO_LARGE.into())),
             Err(_) => return drop(recv.stop(BAD_REQUEST.into())),
         };
+        if hdr.payload_len > max_bytes {
+            let _ = recv.stop(PAYLOAD_TOO_LARGE.into());
+            return;
+        }
         match st.enforce_inbound_ticket(&hdr.topic) {
             Some(true) => {}
             Some(false) => {

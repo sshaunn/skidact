@@ -8,7 +8,7 @@ use crate::NetError;
 pub use crate::peer_addr::PeerAddr;
 use crate::peer_addr::{
     PeerAddrWire, WIRE_VER, decode_b64_json, encode_addr_parts, encode_b64_json,
-    parse_endpoint_addr, proto_err,
+    parse_endpoint_addr,
 };
 use skidact_core::auth::{MAX_TICKET_BYTES, NodeId, UnverifiedTicket};
 use skidact_core::{SecretBytes, SecretString};
@@ -92,7 +92,7 @@ impl Invite {
         let (node_id, relays, addrs) = encode_addr_parts(&self.addr.0, allow_private_relays)?;
         let raw_ticket = self.ticket.expose_bytes();
         if raw_ticket.len() > MAX_TICKET_BYTES {
-            return Err(proto_err("invite field too large"));
+            return Err(NetError::proto("invite field too large"));
         }
         let _ = UnverifiedTicket::decode(raw_ticket)?;
         let wire = InviteWire {
@@ -117,7 +117,7 @@ impl Invite {
     pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let wire: InviteWire = decode_b64_json(raw, INVITE_PREFIX)?;
         if wire.addr.v != WIRE_VER {
-            return Err(proto_err("bad invite header"));
+            return Err(NetError::proto("bad invite header"));
         }
         let addr = parse_endpoint_addr(
             &wire.addr.node_id,
@@ -127,9 +127,9 @@ impl Invite {
         )?;
         let ticket = BASE64URL_NOPAD
             .decode(wire.ticket.as_bytes())
-            .map_err(|_| proto_err("bad invite ticket base64"))?;
+            .map_err(|_| NetError::proto("bad invite ticket base64"))?;
         if ticket.len() > MAX_TICKET_BYTES {
-            return Err(proto_err("ticket too large"));
+            return Err(NetError::proto("ticket too large"));
         }
         let _ = UnverifiedTicket::decode(&ticket)?;
         Ok(Self {

@@ -354,7 +354,7 @@ async fn fuzz_handshake_wire_decoder_10k_iterations() {
             {
                 let _ = s0.write_all(&payload).await;
                 let _ = s0.finish();
-                let mut ack = [0u8; 2];
+                let mut ack = [0u8; 3];
                 let _ = tokio::time::timeout(
                     std::time::Duration::from_millis(250),
                     r0.read_exact(&mut ack),
@@ -423,20 +423,23 @@ fn gen_uni_payload(rng: &mut XorShift64, i: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
     match i % 5 {
         0 => {
-            // Bad uni wire version
+            // Bad uni wire version or non-zero flags
             out.push((rng.next_u64() as u8).wrapping_add(2));
+            out.push((rng.next_u64() as u8) | 1);
             out.extend_from_slice(&4u16.to_le_bytes());
             out.extend_from_slice(b"uni0");
         }
         1 => {
             // Oversized topic_len or 0
             out.push(1);
+            out.push(0);
             let tlen = if i.is_multiple_of(2) { 0u16 } else { 512u16 };
             out.extend_from_slice(&tlen.to_le_bytes());
         }
         2 => {
             // Oversized payload_len (> max_uni_bytes) -> must reject before alloc
             out.push(1);
+            out.push(0);
             out.extend_from_slice(&4u16.to_le_bytes());
             out.extend_from_slice(b"uni0");
             out.extend_from_slice(&(i as u64).to_le_bytes());
@@ -445,6 +448,7 @@ fn gen_uni_payload(rng: &mut XorShift64, i: usize) -> Vec<u8> {
         3 => {
             // Invalid topic name
             out.push(1);
+            out.push(0);
             out.extend_from_slice(&3u16.to_le_bytes());
             out.extend_from_slice(b"a b");
             out.extend_from_slice(&(i as u64).to_le_bytes());
@@ -464,14 +468,16 @@ fn gen_dgram_payload(rng: &mut XorShift64, i: usize, max_wire: usize) -> Vec<u8>
     let mut out = Vec::with_capacity(64);
     match i % 5 {
         0 => {
-            // Bad version
+            // Bad version or non-zero flags
             out.push((rng.next_u64() as u8).wrapping_add(2));
+            out.push((rng.next_u64() as u8) | 1);
             out.extend_from_slice(&3u16.to_le_bytes());
             out.extend_from_slice(b"dg0");
         }
         1 => {
             // Topic length exceeding packet length or 0
             out.push(1);
+            out.push(0);
             let tlen = if i.is_multiple_of(2) { 0u16 } else { 1000u16 };
             out.extend_from_slice(&tlen.to_le_bytes());
             out.extend_from_slice(b"short");
@@ -479,6 +485,7 @@ fn gen_dgram_payload(rng: &mut XorShift64, i: usize, max_wire: usize) -> Vec<u8>
         2 => {
             // Invalid topic UTF-8 / chars
             out.push(1);
+            out.push(0);
             out.extend_from_slice(&4u16.to_le_bytes());
             out.extend_from_slice(&[0xFF, 0x00, b' ', b'!']);
             out.extend_from_slice(b"body");
@@ -486,9 +493,10 @@ fn gen_dgram_payload(rng: &mut XorShift64, i: usize, max_wire: usize) -> Vec<u8>
         3 => {
             // Valid framing with random payload
             out.push(1);
+            out.push(0);
             out.extend_from_slice(&3u16.to_le_bytes());
             out.extend_from_slice(b"dg0");
-            let plen = rng.next_usize(max_wire.saturating_sub(6).min(128));
+            let plen = rng.next_usize(max_wire.saturating_sub(7).min(128));
             let base = out.len();
             out.resize(base + plen, 0);
             if let Some(tail) = out.get_mut(base..) {
@@ -568,9 +576,9 @@ async fn fuzz_rpc_uni_and_datagram_wire_decoders_10k_each() {
         let (mut s0, mut r0) = conn.open_bi().await.unwrap();
         s0.write_all(&frame).await.unwrap();
         s0.finish().unwrap();
-        let mut ack = [0u8; 2];
+        let mut ack = [0u8; 3];
         r0.read_exact(&mut ack).await.unwrap();
-        assert_eq!(ack, [1, 0]);
+        assert_eq!(ack, [1, 0, 0]);
     }
 
     let hsess = Arc::new(accept_task.await.unwrap());

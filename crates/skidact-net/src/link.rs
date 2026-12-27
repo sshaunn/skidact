@@ -8,10 +8,9 @@ use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::codec::abort_and_drain;
-use crate::datagram_rx::DatagramQueue;
+use crate::datagram_rx::{DatagramQueue, FrameQueue, QueuedSize};
 use crate::link_dial::dial_loop;
 pub use crate::link_dial::{LinkState, LinkStateWatcher};
-use crate::link_recv::RebindQueue;
 use crate::rpc::UNI_PRIORITY;
 use crate::rpc_state::ShutdownBarrier;
 use crate::uni_queue::UniQueue;
@@ -20,11 +19,11 @@ use crate::{
     TransportStats, UniSendError, UniSendErrorKind,
 };
 
-fn close_weak_queues<Q: RebindQueue>(queues: &Mutex<Vec<Weak<Q>>>) {
+fn close_weak_queues<T: QueuedSize, E>(queues: &Mutex<Vec<Weak<FrameQueue<T, E>>>>) {
     if let Ok(mut g) = queues.lock() {
         for w in g.drain(..) {
             if let Some(q) = w.upgrade() {
-                q.close_queue();
+                q.close();
             }
         }
     }

@@ -1,6 +1,6 @@
 # Skidact Wire & Persistence Format Specification (v1)
 
-Status: Normative for `skidact-core` `1.0.0-rc.3` and `skidact-net` `1.0.0-rc.3`.
+Status: Normative for `skidact-core` `1.0.0-rc.4` and `skidact-net` `1.0.0-rc.4`.
 
 All multi-byte integers in binary formats are **little-endian** unless explicitly noted.
 
@@ -124,11 +124,101 @@ Extends `PeerAddr` JSON with a `"ticket"` field containing the unpadded `base64u
 ## 5. QUIC Transport & Stream #0 Handshake
 
 - **ALPN**: `skidact/net/3` (supersedes earlier `skidact/net/2` draft).
-- **Stream #0 Client Frame**:
+- **Bounds**: `MAX_HANDSHAKE_TLVS = 16`, `MAX_HANDSHAKE_BYTES = MAX_TICKET_BYTES + 4096 = 8192`, `CRITICAL_TAG_BIT = 0x8000`.
+- **Stream #0 Client Hello**:
   - `version`: `u8 = 1`
   - `tlv_count`: `u8` (`1..=16`)
   - Repeated `tlv_count` times: `[tag: u16 LE, len: u16 LE, value: [u8; len]]`
-  - `TAG_TICKET = 0x8001` (critical bit `0x8000` set): carries raw `SKTK v2` bytes.
-- **Stream #0 Host ACK** (2 bytes):
-  - `[version: u8 = 1, code: u8]`
+  - `TAG_TICKET = 0x8001` (critical bit `0x8000` set): carries raw `SKTK v2` bytes (`1..=4096` bytes).
+  - Duplicate tags and frames exceeding `MAX_HANDSHAKE_BYTES` are rejected (`ACK_REJECTED`).
+  - Unknown tags with `CRITICAL_TAG_BIT` (`0x8000`) set are rejected (`ACK_UNSUPPORTED_CRITICAL_TLV`); unknown optional tags (`(tag & 0x8000) == 0`) are skipped.
+- **Stream #0 Host ACK**:
+  - `[version: u8 = 1, code: u8, tlv_count: u8 (0..=16), TLVs...]`
+  - Repeated `tlv_count` times: `[tag: u16 LE, len: u16 LE, value: [u8; len]]`
+  - v1 hosts send `tlv_count = 0` (3-byte ACK).
+  - Clients enforce the same `CRITICAL_TAG_BIT = 0x8000` rule, duplicate-tag check, `MAX_HANDSHAKE_TLVS`, and `MAX_HANDSHAKE_BYTES` bound: unknown critical TLVs MUST be rejected as protocol errors; unknown optional TLVs MUST be skipped.
   - Codes: `0 = OK`, `1 = REJECTED`, `2 = EXPIRED`, `3 = UNSUPPORTED_VERSION`, `4 = UNSUPPORTED_CRITICAL_TLV`.
+
+---
+
+## 6. Bidirectional RPC Frames
+
+Every RPC call uses one QUIC bidirectional stream (`<FIN>`-terminated on both sides).
+
+### 6.1 Request Frame (`client -> host`)
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| `0` | `1` | `version` | `0x01` |
+| `1` | `1` | `flags` | `0x00` (v1; non-zero MUST be rejected with `PROTOCOL_ERROR`) |
+| `2` | `2` | `service_len` | `u16` LE (`1..=68`) |
+| `4` | `service_len` | `service` | UTF-8 topic/service name (`A-Z`, `a-z`, `0-9`, `.`, `-`, `_`) |
+| `4 + service_len` | `4` | `payload_len` | `u32` LE (`0..=MAX_RPC_BYTES`, where `MAX_RPC_BYTES = 1_048_576`) |
+| `8 + service_len` | `payload_len` | `payload` | Raw request body |
+
+### 6.2 Response Frame (`host -> client`)
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| `0` | `1` | `version` | `0x01` |
+| `1` | `1` | `status` | Response status code (`0..=5`) |
+| `2` | `1` | `flags` | `0x00` (v1; non-zero MUST be rejected as protocol error) |
+| `3` | `4` | `payload_len` | `u32` LE (`0..=MAX_RPC_BYTES`) |
+| `7` | `payload_len` | `payload` | Raw response body or UTF-8 error detail |
+
+Response `status` codes:
+
+- `0`: `OK` — Handler succeeded; `payload` is the response body.
+- `1`: `APP_ERROR` — Application handler returned an error (`RpcCallErrorKind::Rejected`).
+- `2`: `AUTH_EXPIRED` — Inbound ticket expired or clock anomaly (`RpcCallErrorKind::AuthRejected(Expired)`).
+- `3`: `AUTH_REVOKED` — Inbound ticket revoked (`RpcCallErrorKind::AuthRejected(RevokedOrReplayed)`).
+- `4`: `UNAUTHORIZED_SERVICE` — Service not permitted by ticket (`RpcCallErrorKind::AuthRejected(PolicyDenied)`).
+- `5`: `PROTOCOL_ERROR` — Malformed request frame (`RpcCallErrorKind::ProtocolError`).
+
+---
+
+## 7. Unidirectional Stream Frames
+
+Each unidirectional message uses one QUIC unidirectional stream terminated with `<FIN>`.
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| `0` | `1` | `version` | `0x01` |
+| `1` | `1` | `flags` | `0x00` (v1; non-zero MUST be rejected with `BAD_REQUEST` `400`) |
+| `2` | `2` | `topic_len` | `u16` LE (`1..=68`) |
+| `4` | `topic_len` | `topic` | UTF-8 topic name (`A-Z`, `a-z`, `0-9`, `.`, `-`, `_`) |
+| `4 + topic_len` | `8` | `seq` | `u64` LE per-session monotonic sender sequence number |
+| `12 + topic_len` | `4` | `payload_len` | `u32` LE (bounded by `max_uni_bytes` and `max_uni_queue_bytes`; oversized rejected with `PAYLOAD_TOO_LARGE` `413` before payload read) |
+| `16 + topic_len` | `payload_len` | `payload` | Raw frame body |
+
+---
+
+## 8. Unreliable QUIC Datagram Frames (RFC 9221)
+
+Each datagram is self-contained in one QUIC `DATAGRAM` frame. Frames with an unsupported `version`, non-zero `flags`, or invalid `topic` are silently dropped.
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| `0` | `1` | `version` | `0x01` |
+| `1` | `1` | `flags` | `0x00` (v1; non-zero MUST be dropped) |
+| `2` | `2` | `topic_len` | `u16` LE (`1..=68`) |
+| `4` | `topic_len` | `topic` | UTF-8 topic name (`A-Z`, `a-z`, `0-9`, `.`, `-`, `_`) |
+| `4 + topic_len` | var | `payload` | Raw datagram body (bounded by QUIC datagram MTU) |
+
+---
+
+## 9. QUIC Application Error Codes
+
+Used in `CONNECTION_CLOSE`, `RESET_STREAM`, and `STOP_SENDING`:
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| `0` | `CLOSE_OK` | Normal shutdown or session drop |
+| `400` | `BAD_REQUEST` | Protocol or framing violation |
+| `401` | `EXPIRED` | Capability ticket expired or clock anomaly |
+| `403` | `REVOKED` | Capability ticket revoked, unauthorized peer, or unauthorized topic |
+| `408` | `TIMEOUT_OR_CANCEL` | I/O timeout, stream timeout, or caller cancellation |
+| `409` | `REPLACED` | Existing connection evicted by `replace_oldest_on_peer_limit` |
+| `413` | `PAYLOAD_TOO_LARGE` | Uni-stream or datagram payload exceeds configured limit |
+| `429` | `RATE_LIMITED` | Stream concurrency or receiver backpressure limit exceeded |
+| `503` | `CAPACITY_EXCEEDED` | Node global or per-peer connection capacity exceeded |

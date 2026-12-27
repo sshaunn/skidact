@@ -72,27 +72,18 @@ pub(super) fn format_es_number(mut n: f64, out: &mut String) {
         out.push('-');
         n = -n;
     }
-    let raw = format!("{n}");
-    let dot = raw.find('.').unwrap_or(raw.len());
-    let mut digits = String::with_capacity(raw.len());
-    let mut first_nz = None;
-    let mut last_nz = 0usize;
-    for b in raw.bytes() {
-        if b == b'.' {
-            continue;
+    let (mut digits, exp) = super::float_es::schubfach_f64(n);
+    let mut buf = [b'0'; 20];
+    let mut pos = buf.len();
+    while digits > 0 && pos > 0 {
+        pos -= 1;
+        if let Some(slot) = buf.get_mut(pos) {
+            *slot = b'0' + (digits % 10) as u8;
         }
-        if b != b'0' {
-            if first_nz.is_none() {
-                first_nz = Some(digits.len());
-            }
-            last_nz = digits.len();
-        }
-        digits.push(char::from(b));
+        digits /= 10;
     }
-    let first_nz = first_nz.unwrap_or(0);
-    let sig = digits.get(first_nz..=last_nz).unwrap_or("0");
-    let k = sig.len() as isize;
-    let exp = dot as isize - first_nz as isize;
+    let sig = core::str::from_utf8(buf.get(pos..).unwrap_or(b"0")).unwrap_or("0");
+    let k = sig.len() as i32;
     if k <= exp && exp <= 21 {
         out.push_str(sig);
         for _ in 0..(exp - k) {

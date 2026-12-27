@@ -102,9 +102,7 @@ fn pending_store_error_variants_and_lifecycle() {
         .set_approved("a2", tik.clone(), approver.id(), 20)
         .unwrap();
     let lease = store.try_begin_execute("a2", &peer, 20).unwrap();
-    store
-        .revert_to_approved("a2", lease.ticket_bytes().to_vec(), lease.approver_id())
-        .unwrap();
+    drop(lease);
     assert_eq!(
         store
             .try_begin_execute("a2", &peer, 100)
@@ -119,8 +117,10 @@ fn pending_store_error_variants_and_lifecycle() {
             .kind(),
         GateErrorKind::Expired
     );
-    store.remove_completed("a2").unwrap();
-    assert!(store.get("a2", 100).unwrap().is_none());
+    assert!(matches!(
+        store.get("a2", 100).unwrap().unwrap().status(),
+        ApprovalStatus::Expired
+    ));
 
     // ApprovalVerifier errors
     let rev = Arc::new(RevocationSet::new());
@@ -380,10 +380,9 @@ fn execution_lease_drop_rolls_back_and_poison_propagates() {
         ApprovalStatus::Approved { .. }
     ));
 
-    // Re-acquiring lease succeeds, and remove_completed + drop keeps it removed.
+    // Re-acquiring lease succeeds, and complete() removes it.
     let lease2 = store.try_begin_execute("lease_id", &peer, 121).unwrap();
-    store.remove_completed("lease_id").unwrap();
-    drop(lease2);
+    lease2.complete().unwrap();
     assert!(store.get("lease_id", 121).unwrap().is_none());
 
     // Lock poison propagation via panicking Clone on metadata M.
@@ -422,17 +421,6 @@ fn execution_lease_drop_rolls_back_and_poison_propagates() {
         poisoned_store.get("p1", 100).unwrap_err().kind(),
         GateErrorKind::LockPoisoned
     );
-    assert_eq!(
-        poisoned_store
-            .revert_to_approved("p1", vec![], approver.id())
-            .unwrap_err()
-            .kind(),
-        GateErrorKind::LockPoisoned
-    );
-    assert_eq!(
-        poisoned_store.remove_completed("p1").unwrap_err().kind(),
-        GateErrorKind::LockPoisoned
-    );
 }
 
 #[test]
@@ -460,4 +448,70 @@ fn execution_lease_mark_burned_and_complete_regression() {
     let owned = lease_complete.complete().unwrap();
     assert_eq!(owned.approval_id(), "c1");
     assert!(store.get("c1", 100).unwrap().is_none());
+}
+
+#[test]
+fn execution_lease_aba_safety_and_exclusive_ownership() {
+    let approver = NodeKeypair::generate().unwrap();
+    let peer = NodeKeypair::generate().unwrap().id();
+    let store = PendingApprovalStore::new(4);
+
+    // 1. Insert, approve, and acquire lease1 on "aba".
+    store.insert(mk_pending("aba", peer, 110), 100).unwrap();
+    store
+        .set_approved("aba", vec![1, 2, 3], approver.id(), 100)
+        .unwrap();
+    let mut lease1 = store.try_begin_execute("aba", &peer, 100).unwrap();
+    assert_eq!(
+        store
+            .try_begin_execute("aba", &peer, 100)
+            .unwrap_err()
+            .kind(),
+        GateErrorKind::AlreadyExecuting
+    );
+
+    // 2. Advance past expires_at + MAX_APPROVAL_TTL_S (110 + 120 = 230) so insert() evicts "aba".
+    store.insert(mk_pending("other", peer, 250), 230).unwrap();
+    assert!(store.get("aba", 230).unwrap().is_none());
+
+    // 3. Re-insert "aba" with the same approval_id, approve, and acquire lease2.
+    store.insert(mk_pending("aba", peer, 300), 230).unwrap();
+    store
+        .set_approved("aba", vec![9, 8, 7], approver.id(), 230)
+        .unwrap();
+    let lease2 = store.try_begin_execute("aba", &peer, 230).unwrap();
+
+    // 4. Stale lease1 mark_burned + drop must NOT delete or revert lease2's entry.
+    lease1.mark_burned();
+    drop(lease1);
+    assert_eq!(
+        store.get("aba", 230).unwrap().unwrap().status(),
+        &ApprovalStatus::Executing
+    );
+
+    // 5. Same for complete() on a stale lease after eviction + reuse.
+    let lease2_burned = lease2;
+    let owned = lease2_burned.complete().unwrap();
+    assert_eq!(owned.approval_id(), "aba");
+    assert!(store.get("aba", 230).unwrap().is_none());
+
+    // 6. Verify stale complete() does not touch a newly inserted Executing entry with same ID.
+    store.insert(mk_pending("aba2", peer, 310), 300).unwrap();
+    store
+        .set_approved("aba2", vec![1], approver.id(), 300)
+        .unwrap();
+    let stale_lease = store.try_begin_execute("aba2", &peer, 300).unwrap();
+    store.insert(mk_pending("other2", peer, 450), 430).unwrap();
+    store.insert(mk_pending("aba2", peer, 500), 430).unwrap();
+    store
+        .set_approved("aba2", vec![2], approver.id(), 430)
+        .unwrap();
+    let fresh_lease = store.try_begin_execute("aba2", &peer, 430).unwrap();
+    let _ = stale_lease.complete().unwrap();
+    assert_eq!(
+        store.get("aba2", 430).unwrap().unwrap().status(),
+        &ApprovalStatus::Executing
+    );
+    assert_eq!(fresh_lease.ticket_bytes(), &[2]);
+    fresh_lease.complete().unwrap();
 }

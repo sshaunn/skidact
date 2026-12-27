@@ -45,8 +45,11 @@ fn check_secure_meta(meta: &Metadata, expected_uid: Option<u32>) -> Result<(), A
 }
 
 fn ensure_secure_dir_readable(dir: &Path) -> Result<(u32, u32), AuthError> {
-    if !dir.exists() {
-        DirBuilder::new().mode(0o700).create(dir)?;
+    if !dir.exists()
+        && let Err(e) = DirBuilder::new().mode(0o700).create(dir)
+        && e.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
     }
     let meta = nofollow_opts().read(true).open(dir)?.metadata()?;
     let mode = meta.mode() & 0o7777;

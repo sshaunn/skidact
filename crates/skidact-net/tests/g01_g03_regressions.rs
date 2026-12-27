@@ -457,3 +457,293 @@ async fn g03_pending_handshake_saturation_actively_rejects_capacity_exceeded() {
         h.close().await;
     }
 }
+
+#[tokio::test]
+async fn p1_3_outbound_conn_replaced_immediately_by_inbound_under_max_per_peer_1() {
+    let a_kp = NodeKeypair::generate().unwrap();
+    let b_kp = NodeKeypair::generate().unwrap();
+    let a = Arc::new(
+        NetNode::bind(
+            &a_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(b_kp.id())
+                .with_allow_peers(vec![b_kp.id()])
+                .with_max_per_peer(1)
+                .with_replace_oldest_on_peer_limit(true)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let b = Arc::new(
+        NetNode::bind(
+            &b_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(a_kp.id())
+                .with_allow_peers(vec![a_kp.id()])
+                .with_max_per_peer(2),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let t_now = now_s();
+    let ticket_a_to_b = UnverifiedTicket::issue(
+        &a_kp,
+        a_kp.id(),
+        random_ticket_id().unwrap(),
+        t_now.saturating_sub(5),
+        t_now + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let b_addr = b.peer_addr();
+    let (b_accept, a_out) = tokio::join!(b.accept_peer(), a.connect_peer(&b_addr, ticket_a_to_b));
+    let b_accept = b_accept.unwrap();
+    let a_out = a_out.unwrap();
+
+    // Now A's single slot for B is occupied by outbound `a_out`.
+    // B dials A; A must evict `a_out` and wake `accept_replacing_oldest` immediately (< 250ms, not 2s stall).
+    let ticket_b_to_a = UnverifiedTicket::issue(
+        &b_kp,
+        b_kp.id(),
+        random_ticket_id().unwrap(),
+        t_now.saturating_sub(5),
+        t_now + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let a_addr = a.peer_addr();
+    let (a_in, b_out) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(a.accept_peer(), b.connect_peer(&a_addr, ticket_b_to_a))
+    })
+    .await
+    .expect("join a_in/b_out timed out");
+    let elapsed = started.elapsed();
+    let a_in = a_in.unwrap();
+    let b_out = b_out.unwrap();
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "replacement took {elapsed:?}, expected < 250ms"
+    );
+
+    a_in.serve(|_p, _s, body| async move { Ok(body) });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), b_out.call("mcp", b"ok".to_vec()))
+            .await
+            .expect("call timed out")
+            .unwrap()
+            .as_slice(),
+        b"ok"
+    );
+
+    tokio::time::timeout(Duration::from_secs(2), a_out.shutdown())
+        .await
+        .expect("a_out shutdown");
+    tokio::time::timeout(Duration::from_secs(2), b_accept.shutdown())
+        .await
+        .expect("b_accept shutdown");
+    tokio::time::timeout(Duration::from_secs(2), a_in.shutdown())
+        .await
+        .expect("a_in shutdown");
+    tokio::time::timeout(Duration::from_secs(2), b_out.shutdown())
+        .await
+        .expect("b_out shutdown");
+    drop(a_out);
+    drop(b_accept);
+    drop(a_in);
+    drop(b_out);
+    if let Ok(n) = Arc::try_unwrap(a) {
+        tokio::time::timeout(Duration::from_secs(2), n.close())
+            .await
+            .expect("a close");
+    }
+    if let Ok(n) = Arc::try_unwrap(b) {
+        tokio::time::timeout(Duration::from_secs(2), n.close())
+            .await
+            .expect("b close");
+    }
+}
+
+#[tokio::test]
+async fn p2_12_distinct_expired_tickets_gate_fast_retry_and_use_backoff() {
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(host_kp.id())
+                .with_allow_peers(vec![client_kp.id()]),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_allow_peers(vec![host_kp.id()]),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let host_addr = host.peer_addr();
+    let refresh_count = Arc::new(AtomicUsize::new(0));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
+    let dial_task = tokio::spawn(PeerLink::dial_with_refresh(
+        Arc::clone(&client),
+        host_addr,
+        {
+            let host_kp =
+                NodeKeypair::from_bytes(host_kp.to_bytes().expose_bytes().try_into().unwrap());
+            let client_id = client_kp.id();
+            let refresh_count = Arc::clone(&refresh_count);
+            move || {
+                let n = refresh_count.fetch_add(1, Ordering::SeqCst);
+                let _ = tx.send(n);
+                let iat = 1_700_000_000 + n as u64;
+                let ticket = UnverifiedTicket::issue(
+                    &host_kp,
+                    client_id,
+                    random_ticket_id().unwrap(),
+                    iat,
+                    iat + 10,
+                    0,
+                    vec!["mcp".into()],
+                )
+                .unwrap();
+                let secret = SecretBytes::from(ticket.expose_bytes().to_vec());
+                async move { Ok(secret) }
+            }
+        },
+    ));
+
+    // Attempt 1 -> immediate fast retry -> Attempt 2.
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), rx.recv()).await,
+        Ok(Some(0))
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), rx.recv()).await,
+        Ok(Some(1))
+    );
+    // Attempt 3 MUST be gated by jittered_backoff (>= 100ms), not an immediate loop.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), rx.recv())
+            .await
+            .is_err(),
+        "expected backoff before 3rd attempt"
+    );
+
+    dial_task.abort();
+    let _ = dial_task.await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn p2_13_uni_payload_exceeding_queue_max_bytes_rejected_before_read() {
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(host_kp.id())
+                .with_allow_peers(vec![client_kp.id()])
+                .with_max_uni_streams(4)
+                .with_max_uni_bytes(128 * 1024)
+                .with_max_uni_queue_bytes(64 * 1024),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let accept_task = tokio::spawn({
+        let h = Arc::clone(&host);
+        async move { h.accept_peer().await.unwrap() }
+    });
+
+    let host_addr = host.peer_addr();
+    let host_pk = PublicKey::from_bytes(host_kp.id().as_bytes()).unwrap();
+    let raw_addr = EndpointAddr::new(host_pk)
+        .with_addrs(host_addr.direct_addrs().into_iter().map(TransportAddr::Ip));
+    let client_seed: [u8; 32] = client_kp.to_bytes().expose_bytes().try_into().unwrap();
+    let ep = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::from_bytes(&client_seed))
+        .bind()
+        .await
+        .unwrap();
+
+    let t_now = now_s();
+    let ticket = UnverifiedTicket::issue(
+        &host_kp,
+        client_kp.id(),
+        random_ticket_id().unwrap(),
+        t_now.saturating_sub(5),
+        t_now + 60,
+        0,
+        vec!["u.x".into()],
+    )
+    .unwrap();
+
+    let conn = ep.connect(raw_addr, b"skidact/net/3").await.unwrap();
+    let (mut s0, mut r0) = conn.open_bi().await.unwrap();
+    let tk = ticket.expose_bytes();
+    let mut hs = vec![1, 1];
+    hs.extend_from_slice(&0x8001u16.to_le_bytes());
+    hs.extend_from_slice(&(tk.len() as u16).to_le_bytes());
+    hs.extend_from_slice(tk);
+    s0.write_all(&hs).await.unwrap();
+    s0.finish().unwrap();
+    let mut ack = [0u8; 3];
+    r0.read_exact(&mut ack).await.unwrap();
+    assert_eq!(ack, [1, 0, 0]);
+
+    let hsess = accept_task.await.unwrap();
+    let mut urx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(4));
+
+    // Write ONLY the uni header with payload_len = 96 KiB (> max_uni_queue_bytes = 64 KiB, <= max_uni_bytes = 128 KiB)
+    // and NO body; host must immediately stop stream with PAYLOAD_TOO_LARGE (413) before read_uni_payload.
+    let mut hdr = vec![1, 0];
+    hdr.extend_from_slice(&3u16.to_le_bytes());
+    hdr.extend_from_slice(b"u.x");
+    hdr.extend_from_slice(&1u64.to_le_bytes());
+    hdr.extend_from_slice(&(96u32 * 1024).to_le_bytes());
+    let mut us = conn.open_uni().await.unwrap();
+    us.write_all(&hdr).await.unwrap();
+    let stop_code = tokio::time::timeout(Duration::from_secs(2), us.stopped())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(u32::try_from(stop_code.into_inner()).unwrap(), 413);
+    assert!(urx.try_recv().is_none());
+
+    conn.close(0u32.into(), b"done");
+    hsess.shutdown().await;
+    drop(hsess);
+    ep.close().await;
+    if let Ok(h) = Arc::try_unwrap(host) {
+        h.close().await;
+    }
+}

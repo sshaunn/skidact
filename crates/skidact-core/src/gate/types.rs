@@ -58,6 +58,7 @@ pub struct PendingApproval<M = ()> {
     pub(super) expires_at_unix_s: u64,
     meta: M,
     pub(super) status: ApprovalStatus,
+    pub(super) lease_id: Option<u64>,
 }
 
 impl<M> PendingApproval<M> {
@@ -79,6 +80,7 @@ impl<M> PendingApproval<M> {
             expires_at_unix_s,
             meta,
             status: ApprovalStatus::Pending,
+            lease_id: None,
         }
     }
 
@@ -130,8 +132,6 @@ impl<M> PendingApproval<M> {
 #[must_use]
 pub struct ExecutionLease<M = ()> {
     pub(super) approval: PendingApproval<M>,
-    pub(super) ticket_bytes: SecretBytes,
-    pub(super) approver_id: NodeId,
     pub(super) _rollback: LeaseRollbackGuard<M>,
 }
 
@@ -139,8 +139,8 @@ impl<M: fmt::Debug> fmt::Debug for ExecutionLease<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExecutionLease")
             .field("approval", &self.approval)
-            .field("approver_id", &self.approver_id)
-            .field("ticket_len", &self.ticket_bytes.len())
+            .field("approver_id", &self._rollback.approver_id())
+            .field("ticket_len", &self._rollback.ticket_secret().len())
             .finish()
     }
 }
@@ -167,18 +167,18 @@ impl<M> ExecutionLease<M> {
     /// Returns the raw approved one-time `SKTK` ticket bytes.
     #[must_use]
     pub fn ticket_bytes(&self) -> &[u8] {
-        self.ticket_bytes.expose_bytes()
+        self._rollback.ticket_secret().expose_bytes()
     }
 
     /// Returns a reference to the drop-scrubbed `SecretBytes` ticket container.
     #[must_use]
     pub fn ticket_secret(&self) -> &SecretBytes {
-        &self.ticket_bytes
+        self._rollback.ticket_secret()
     }
 
     /// Returns the `NodeId` of the approver that signed the ticket.
     #[must_use]
     pub fn approver_id(&self) -> NodeId {
-        self.approver_id
+        self._rollback.approver_id()
     }
 }

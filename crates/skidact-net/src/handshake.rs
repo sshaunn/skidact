@@ -27,7 +27,7 @@ const ACK_DRAIN_WAIT: Duration = Duration::from_millis(200);
 const SKIP_CHUNK_BYTES: usize = 1024;
 
 async fn send_ack_and_wait(mut s0: SendStream, code: u8) {
-    if s0.write_all(&[HANDSHAKE_VER, code]).await.is_ok() && s0.finish().is_ok() {
+    if s0.write_all(&[HANDSHAKE_VER, code, 0]).await.is_ok() && s0.finish().is_ok() {
         let _ = timeout(ACK_DRAIN_WAIT, s0.stopped()).await;
     }
 }
@@ -38,19 +38,15 @@ async fn skip_bounded_bytes(recv: &mut RecvStream, mut len: usize) -> Result<(),
         let want = len.min(SKIP_CHUNK_BYTES);
         let slice = chunk
             .get_mut(..want)
-            .ok_or_else(|| NetError::with_detail(NetErrorKind::Protocol, "skip bounds"))?;
+            .ok_or_else(|| NetError::proto("skip bounds"))?;
         recv.read_exact(slice).await.map_err(NetError::transport)?;
         len -= want;
     }
     Ok(())
 }
 
-fn proto_err(msg: &str) -> NetError {
-    NetError::with_detail(NetErrorKind::Protocol, msg)
-}
-
 fn rej_proto(msg: &str) -> (u8, NetError) {
-    (ACK_REJECTED, proto_err(msg))
+    (ACK_REJECTED, NetError::proto(msg))
 }
 
 async fn read_exact_rej(r0: &mut RecvStream, buf: &mut [u8]) -> Result<(), (u8, NetError)> {
@@ -59,7 +55,7 @@ async fn read_exact_rej(r0: &mut RecvStream, buf: &mut [u8]) -> Result<(), (u8, 
         .map_err(|e| (ACK_REJECTED, NetError::transport(e)))
 }
 
-/// Client-side stream-#0 capability presentation (`SKTK`) via TLV v1 with 2-byte host ACK.
+/// Client-side stream-#0 capability presentation (`SKTK`) via TLV v1 with TLV-extensible host ACK.
 pub(crate) async fn client_handshake(
     conn: &Connection,
     ticket: &SecretBytes,
@@ -67,7 +63,7 @@ pub(crate) async fn client_handshake(
 ) -> Result<(), NetError> {
     let ticket_bytes = ticket.expose_bytes();
     if ticket_bytes.is_empty() || ticket_bytes.len() > MAX_TICKET_BYTES {
-        return Err(proto_err("invalid ticket length"));
+        return Err(NetError::proto("invalid ticket length"));
     }
     timeout(io_timeout, async {
         let (mut s0, mut r0) = conn.open_bi().await.map_err(NetError::transport)?;
@@ -81,18 +77,22 @@ pub(crate) async fn client_handshake(
         s0.write_all(&frame).await.map_err(NetError::transport)?;
         s0.finish().map_err(NetError::transport)?;
 
-        let mut ack = [0u8; 2];
+        let mut ack = [0u8; 3];
         match r0.read_exact(&mut ack).await {
             Ok(()) => {
-                if ack[0] != HANDSHAKE_VER {
-                    return Err(proto_err("unsupported handshake ack version"));
+                let [ver, code, tlv_count] = ack;
+                if ver != HANDSHAKE_VER {
+                    return Err(NetError::proto("unsupported handshake ack version"));
                 }
-                match ack[1] {
+                read_ack_tlvs(&mut r0, tlv_count).await?;
+                match code {
                     ACK_OK => Ok(()),
                     ACK_EXPIRED => Err(NetError::auth_kind(AuthErrorKind::Expired)),
-                    ACK_UNSUPPORTED_VERSION => Err(proto_err("unsupported handshake version")),
+                    ACK_UNSUPPORTED_VERSION => {
+                        Err(NetError::proto("unsupported handshake version"))
+                    }
                     ACK_UNSUPPORTED_CRITICAL_TLV => {
-                        Err(proto_err("unsupported critical handshake TLV"))
+                        Err(NetError::proto("unsupported critical handshake TLV"))
                     }
                     _ => Err(NetError::with_detail(
                         NetErrorKind::Rejected,
@@ -105,6 +105,40 @@ pub(crate) async fn client_handshake(
     })
     .await
     .map_err(|_| NetError::new(NetErrorKind::Timeout))?
+}
+
+async fn read_ack_tlvs(r0: &mut RecvStream, tlv_count: u8) -> Result<(), NetError> {
+    let count = tlv_count as usize;
+    if count > MAX_HANDSHAKE_TLVS {
+        return Err(NetError::proto("invalid handshake ack TLV count"));
+    }
+    let mut total_bytes = 3usize;
+    let mut seen_tags = [0u16; MAX_HANDSHAKE_TLVS];
+    let mut seen_len = 0usize;
+    for _ in 0..count {
+        let mut tlv_hdr = [0u8; 4];
+        r0.read_exact(&mut tlv_hdr)
+            .await
+            .map_err(NetError::transport)?;
+        let tag = u16::from_le_bytes([tlv_hdr[0], tlv_hdr[1]]);
+        let len = u16::from_le_bytes([tlv_hdr[2], tlv_hdr[3]]) as usize;
+        total_bytes = total_bytes
+            .checked_add(4 + len)
+            .filter(|&n| n <= MAX_HANDSHAKE_BYTES)
+            .ok_or_else(|| NetError::proto("handshake ack exceeds max bytes"))?;
+        if seen_tags.get(..seen_len).is_some_and(|s| s.contains(&tag)) {
+            return Err(NetError::proto("duplicate handshake ack TLV tag"));
+        }
+        if let Some(slot) = seen_tags.get_mut(seen_len) {
+            *slot = tag;
+            seen_len += 1;
+        }
+        if (tag & CRITICAL_TAG_BIT) != 0 {
+            return Err(NetError::proto("unsupported critical handshake ack TLV"));
+        }
+        skip_bounded_bytes(r0, len).await?;
+    }
+    Ok(())
 }
 
 fn map_read_err(conn: &Connection, e: impl std::fmt::Display) -> NetError {
@@ -120,7 +154,9 @@ fn map_read_err(conn: &Connection, e: impl std::fmt::Display) -> NetError {
                     format!("handshake rejected: {e}"),
                 );
             }
-            Some(BAD_REQUEST) => return proto_err(&format!("handshake protocol error: {e}")),
+            Some(BAD_REQUEST) => {
+                return NetError::proto(format!("handshake protocol error: {e}"));
+            }
             Some(TIMEOUT_OR_CANCEL) => return NetError::new(NetErrorKind::Timeout),
             _ => {}
         }
@@ -241,7 +277,7 @@ pub(crate) async fn host_handshake(
         };
         match verify_handshake_ticket(&buf, issuers, &peer_id, revocations) {
             Ok(vt) => {
-                s0.write_all(&[HANDSHAKE_VER, ACK_OK])
+                s0.write_all(&[HANDSHAKE_VER, ACK_OK, 0])
                     .await
                     .map_err(NetError::transport)?;
                 s0.finish().map_err(NetError::transport)?;

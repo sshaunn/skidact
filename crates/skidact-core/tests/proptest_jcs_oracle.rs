@@ -26,11 +26,29 @@ fn arb_json_string() -> impl Strategy<Value = String> {
     prop::collection::vec(char_strat, 0..=24).prop_map(|chars| chars.into_iter().collect())
 }
 
+fn arb_safe_float() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        Just(0.0),
+        Just(-0.0),
+        Just(0.1),
+        Just(1e-6),
+        Just(f64::from_bits(0x3eb0_c6f7_a0b5_ed8c)),
+        Just(5e-7),
+        Just("140737488355328.125".parse::<f64>().unwrap_or(0.0)),
+        Just("1507408564916634.25".parse::<f64>().unwrap_or(0.0)),
+        (-1e12f64..=1e12f64).prop_filter("finite", |x| x.is_finite()),
+        (1e-12f64..=1e6f64).prop_filter("finite", |x| x.is_finite()),
+    ]
+}
+
 fn arb_json_value() -> impl Strategy<Value = Value> {
     let leaf = prop_oneof![
         Just(Value::Null),
         any::<bool>().prop_map(Value::Bool),
         (-MAX_SAFE_INT..=MAX_SAFE_INT).prop_map(|n| Value::Number(Number::from(n))),
+        arb_safe_float().prop_filter_map("finite json float", |f| {
+            Number::from_f64(f).map(Value::Number)
+        }),
         arb_json_string().prop_map(Value::String),
     ];
 
@@ -104,6 +122,24 @@ fn to_rfc8785_oracle(val: &Value) -> String {
     }
 }
 
+fn values_equiv(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(l, r)| values_equiv(l, r))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|rv| values_equiv(v, rv)))
+        }
+        _ => false,
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -112,13 +148,22 @@ proptest! {
         let oracle = to_rfc8785_oracle(&val);
         let noncanon = serialize_noncanonical(&val, " ");
 
-        let canon_from_oracle = canonicalize_json_str(&oracle)
-            .expect("valid serde_json output must canonicalize");
-        prop_assert_eq!(&canon_from_oracle, &oracle);
-
+        // For floats, serde_json uses ryu (different exponent threshold for 1e-6/-0.0),
+        // so verify canonicalization succeeds, is idempotent, and round-trips numerically.
         let canon_from_shuffled = canonicalize_json_str(&noncanon)
             .expect("noncanonical shuffled JSON must canonicalize");
-        prop_assert_eq!(&canon_from_shuffled, &oracle);
+        if !oracle.contains('.') && !oracle.contains('e') && !oracle.contains('E') {
+            prop_assert_eq!(&canon_from_shuffled, &oracle);
+        } else {
+            let parsed_canon: Value = serde_json::from_str(&canon_from_shuffled)
+                .expect("canonical output must be valid JSON");
+            let parsed_oracle: Value = serde_json::from_str(&oracle)
+                .expect("oracle output must be valid JSON");
+            prop_assert!(
+                values_equiv(&parsed_canon, &parsed_oracle),
+                "numeric mismatch: canon={canon_from_shuffled} oracle={oracle}"
+            );
+        }
 
         // Idempotence: canonical(canonical(x)) == canonical(x)
         let double_canon = canonicalize_json_str(&canon_from_shuffled)
@@ -183,4 +228,26 @@ fn jcs_exact_1mib_and_depth_boundaries() {
         canonicalize_json_str(&over_depth).unwrap_err().kind(),
         StrictJsonErrorKind::DepthExceeded
     );
+}
+
+#[test]
+fn jcs_midpoint_ties_to_even_and_boundaries() {
+    let cases = [
+        ("-0.0", "0"),
+        ("140737488355328.125", "140737488355328.12"),
+        ("1507408564916634.25", "1507408564916634.2"),
+        ("0.000001", "0.000001"),
+        ("1e-6", "0.000001"),
+        ("9.999999999999997e-7", "9.999999999999997e-7"),
+        ("5e-7", "5e-7"),
+        ("5e-324", "5e-324"),
+        ("2.2250738585072014e-308", "2.2250738585072014e-308"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            canonicalize_json_str(input).unwrap(),
+            expected,
+            "for {input}"
+        );
+    }
 }

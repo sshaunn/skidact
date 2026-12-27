@@ -27,6 +27,7 @@ pub struct NetNode {
     access: AccessPolicy,
     peer_sem: Arc<Semaphore>,
     peer_counts: Arc<Mutex<HashMap<NodeId, usize>>>,
+    slot_freed: Arc<Notify>,
     accept_rx: AsyncMutex<mpsc::Receiver<PeerSession>>,
     shutdown_tx: watch::Sender<bool>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
@@ -92,6 +93,7 @@ impl NetNode {
         let access = AccessPolicy::from_config(&cfg);
         let peer_sem = Arc::new(Semaphore::new(max_peers));
         let peer_counts = Arc::new(Mutex::new(HashMap::new()));
+        let slot_freed = Arc::new(Notify::new());
         let (accept_tx, accept_rx) = mpsc::channel(MAX_PENDING_HANDSHAKES);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let accept_task = tokio::spawn(run_acceptor(
@@ -101,7 +103,7 @@ impl NetNode {
                 access: access.clone(),
                 peer_sem: Arc::clone(&peer_sem),
                 peer_counts: Arc::clone(&peer_counts),
-                slot_freed: Arc::new(Notify::new()),
+                slot_freed: Arc::clone(&slot_freed),
                 cfg: cfg.clone(),
                 accept_tx,
             },
@@ -115,6 +117,7 @@ impl NetNode {
             access,
             peer_sem,
             peer_counts,
+            slot_freed,
             accept_rx: AsyncMutex::new(accept_rx),
             shutdown_tx,
             accept_task: Mutex::new(Some(accept_task)),
@@ -226,7 +229,7 @@ impl NetNode {
         let (mut slot, permit) = acquire_peer_guards(
             &self.peer_sem,
             &self.peer_counts,
-            None,
+            Some(Arc::clone(&self.slot_freed)),
             self.cfg.max_per_peer(),
             peer_id,
         )?;

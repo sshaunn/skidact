@@ -240,15 +240,15 @@ async fn handshake_client_handles_all_ack_and_close_codes() {
 
     #[derive(Clone, Copy)]
     enum Action {
-        Ack([u8; 2]),
+        Ack([u8; 3]),
         Close(u32),
     }
 
     let cases = [
-        (Action::Ack([1, 2]), NetErrorKind::Auth),
-        (Action::Ack([1, 3]), NetErrorKind::Protocol),
-        (Action::Ack([1, 4]), NetErrorKind::Protocol),
-        (Action::Ack([99, 0]), NetErrorKind::Protocol),
+        (Action::Ack([1, 2, 0]), NetErrorKind::Auth),
+        (Action::Ack([1, 3, 0]), NetErrorKind::Protocol),
+        (Action::Ack([1, 4, 0]), NetErrorKind::Protocol),
+        (Action::Ack([99, 0, 0]), NetErrorKind::Protocol),
         (Action::Close(503), NetErrorKind::CapacityExceeded),
         (Action::Close(401), NetErrorKind::Auth),
         (Action::Close(403), NetErrorKind::Rejected),

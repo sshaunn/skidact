@@ -314,9 +314,7 @@ fn run() -> Result<(), String> {
         let approved = verifier
             .dry_run_verify(lease.ticket_bytes(), &subject, "bench.echo", now_s + 2)
             .map_err(|e| format!("dry_run: {e}"))?;
-        store
-            .remove_completed(&aid)
-            .map_err(|e| format!("remove_completed: {e}"))?;
+        lease.complete().map_err(|e| format!("complete: {e}"))?;
         black_box(approved);
         Ok(())
     })?;

@@ -235,7 +235,6 @@ impl core::default::Default for skidact_core::auth::VerifyOptions
 pub fn skidact_core::auth::VerifyOptions::default() -> Self
 impl core::fmt::Debug for skidact_core::auth::VerifyOptions
 pub fn skidact_core::auth::VerifyOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for skidact_core::auth::VerifyOptions
 impl core::marker::StructuralPartialEq for skidact_core::auth::VerifyOptions
 impl core::marker::Forget for skidact_core::auth::VerifyOptions
 impl core::marker::Freeze for skidact_core::auth::VerifyOptions
@@ -517,8 +516,6 @@ pub fn skidact_core::gate::PendingApprovalStore<M>::insert(&self, skidact_core::
 pub fn skidact_core::gate::PendingApprovalStore<M>::list_pending(&self, u64) -> core::result::Result<alloc::vec::Vec<skidact_core::gate::PendingApproval<M>>, skidact_core::gate::GateError>
 pub fn skidact_core::gate::PendingApprovalStore<M>::new(usize) -> Self
 pub fn skidact_core::gate::PendingApprovalStore<M>::new_approval_id() -> core::result::Result<alloc::string::String, skidact_core::gate::GateError>
-pub fn skidact_core::gate::PendingApprovalStore<M>::remove_completed(&self, &str) -> core::result::Result<(), skidact_core::gate::GateError>
-pub fn skidact_core::gate::PendingApprovalStore<M>::revert_to_approved(&self, &str, impl core::convert::Into<skidact_core::SecretBytes>, skidact_core::auth::NodeId) -> core::result::Result<(), skidact_core::gate::GateError>
 pub fn skidact_core::gate::PendingApprovalStore<M>::set_approved(&self, &str, impl core::convert::Into<skidact_core::SecretBytes>, skidact_core::auth::NodeId, u64) -> core::result::Result<(), skidact_core::gate::GateError>
 pub fn skidact_core::gate::PendingApprovalStore<M>::set_denied(&self, &str, u64) -> core::result::Result<(), skidact_core::gate::GateError>
 pub fn skidact_core::gate::PendingApprovalStore<M>::try_begin_execute(&self, &str, &skidact_core::auth::NodeId, u64) -> core::result::Result<skidact_core::gate::ExecutionLease<M>, skidact_core::gate::GateError>

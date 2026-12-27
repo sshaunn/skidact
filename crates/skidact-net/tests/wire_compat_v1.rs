@@ -113,7 +113,7 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
     )
     .unwrap();
 
-    // (a) Valid ticket + unknown Optional TLV (0x0042) -> ACK [1, 0]
+    // (a) Valid ticket + unknown Optional TLV (0x0042) -> ACK [1, 0, 0]
     let conn_ok = ep
         .connect(raw_addr.clone(), b"skidact/net/3")
         .await
@@ -125,12 +125,12 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
     );
     s0.write_all(&payload_ok).await.unwrap();
     s0.finish().unwrap();
-    let mut ack = [0u8; 2];
+    let mut ack = [0u8; 3];
     r0.read_exact(&mut ack).await.unwrap();
-    assert_eq!(ack, [1, 0]);
+    assert_eq!(ack, [1, 0, 0]);
     conn_ok.close(0u32.into(), b"done");
 
-    // (b) Valid ticket + unknown Critical TLV (0x8042) -> ACK [1, 4]
+    // (b) Valid ticket + unknown Critical TLV (0x8042) -> ACK [1, 4, 0]
     let conn_crit = ep
         .connect(raw_addr.clone(), b"skidact/net/3")
         .await
@@ -141,9 +141,9 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
     s0.write_all(&payload_crit).await.unwrap();
     s0.finish().unwrap();
     r0.read_exact(&mut ack).await.unwrap();
-    assert_eq!(ack, [1, 4]);
+    assert_eq!(ack, [1, 4, 0]);
 
-    // (c) Duplicate TAG_TICKET -> ACK [1, 1]
+    // (c) Duplicate TAG_TICKET -> ACK [1, 1, 0]
     let conn_dup = ep
         .connect(raw_addr.clone(), b"skidact/net/3")
         .await
@@ -159,9 +159,9 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
     s0.write_all(&payload_dup).await.unwrap();
     s0.finish().unwrap();
     r0.read_exact(&mut ack).await.unwrap();
-    assert_eq!(ack, [1, 1]);
+    assert_eq!(ack, [1, 1, 0]);
 
-    // (d) Oversized optional TLV exceeding MAX_HANDSHAKE_BYTES -> ACK [1, 1]
+    // (d) Oversized optional TLV exceeding MAX_HANDSHAKE_BYTES -> ACK [1, 1, 0]
     let conn_big = ep
         .connect(raw_addr.clone(), b"skidact/net/3")
         .await
@@ -173,16 +173,16 @@ async fn stream0_tlv_v1_critical_optional_dup_oversized_and_version() {
     s0.write_all(&payload_big).await.unwrap();
     s0.finish().unwrap();
     r0.read_exact(&mut ack).await.unwrap();
-    assert_eq!(ack, [1, 1]);
+    assert_eq!(ack, [1, 1, 0]);
 
-    // (e) Unsupported handshake version 2 -> ACK [1, 3]
+    // (e) Unsupported handshake version 2 -> ACK [1, 3, 0]
     let conn_ver = ep.connect(raw_addr, b"skidact/net/3").await.unwrap();
     let (mut s0, mut r0) = conn_ver.open_bi().await.unwrap();
     let payload_ver = encode_tlv_handshake(2, &[(0x8001, ticket.expose_bytes())]);
     s0.write_all(&payload_ver).await.unwrap();
     s0.finish().unwrap();
     r0.read_exact(&mut ack).await.unwrap();
-    assert_eq!(ack, [1, 3]);
+    assert_eq!(ack, [1, 3, 0]);
 
     ep.close().await;
     accept_task.abort();
@@ -385,4 +385,228 @@ fn skinv2_ssrf_and_invalid_net_error_checks() {
         PeerAddr::decode(&bad).unwrap_err().kind(),
         NetErrorKind::InvalidRelayUrl
     );
+}
+
+#[tokio::test]
+async fn host_ack_tlv_extensibility_and_nonzero_uni_dgram_flags() {
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let host_sk = SecretKey::from_bytes(host_kp.to_bytes().expose_bytes().try_into().unwrap());
+
+    let raw_host = Endpoint::builder(presets::Minimal)
+        .secret_key(host_sk)
+        .alpns(vec![b"skidact/net/3".to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let raw_addr = raw_host.addr();
+    let mut addrs: Vec<String> = raw_addr.ip_addrs().map(|a| a.to_string()).collect();
+    if addrs.is_empty() {
+        for sa in raw_host.bound_sockets() {
+            let ip = if sa.ip().is_unspecified() {
+                if sa.is_ipv6() {
+                    std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                } else {
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                }
+            } else {
+                sa.ip()
+            };
+            addrs.push(std::net::SocketAddr::new(ip, sa.port()).to_string());
+        }
+    }
+    let addr_json = serde_json::json!({
+        "v": 2,
+        "node_id": host_kp.id().to_hex(),
+        "relays": [],
+        "addrs": addrs,
+    });
+    let skaddr = format!(
+        "skaddr2_{}",
+        BASE64URL_NOPAD.encode(addr_json.to_string().as_bytes())
+    );
+    let peer_addr = PeerAddr::decode(&skaddr).unwrap();
+    let t_now = now_s();
+    let ticket = UnverifiedTicket::issue(
+        &host_kp,
+        client_kp.id(),
+        random_ticket_id().unwrap(),
+        t_now.saturating_sub(5),
+        t_now + 120,
+        0,
+        vec!["mcp".into(), "u.x".into(), "d.x".into()],
+    )
+    .unwrap();
+    let inv = Invite::new(peer_addr, ticket);
+
+    let server_task = tokio::spawn({
+        let ep = raw_host.clone();
+        async move {
+            // 1) Host ACK with unknown Optional TLV (0x0042) -> client accepts & skips
+            let conn1 = ep.accept().await.unwrap().await.unwrap();
+            let (mut s0, mut r0) = conn1.accept_bi().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = r0.read(&mut buf).await;
+            let mut ack_opt = vec![1, 0, 1];
+            ack_opt.extend_from_slice(&0x0042u16.to_le_bytes());
+            ack_opt.extend_from_slice(&3u16.to_le_bytes());
+            ack_opt.extend_from_slice(b"opt");
+            s0.write_all(&ack_opt).await.unwrap();
+            s0.finish().unwrap();
+            let _ = s0.stopped().await;
+
+            // 2) Host ACK with unknown Critical TLV (0x8042) -> client rejects with Protocol
+            let conn2 = ep.accept().await.unwrap().await.unwrap();
+            let (mut s0, mut r0) = conn2.accept_bi().await.unwrap();
+            let _ = r0.read(&mut buf).await;
+            let mut ack_crit = vec![1, 0, 1];
+            ack_crit.extend_from_slice(&0x8042u16.to_le_bytes());
+            ack_crit.extend_from_slice(&4u16.to_le_bytes());
+            ack_crit.extend_from_slice(b"crit");
+            s0.write_all(&ack_crit).await.unwrap();
+            s0.finish().unwrap();
+            let _ = s0.stopped().await;
+        }
+    });
+
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_allow_peers(vec![host_kp.id()])
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let sess1 = tokio::time::timeout(Duration::from_secs(5), client.connect_invite(&inv))
+        .await
+        .expect("connect_invite 1 timeout")
+        .unwrap();
+    sess1.shutdown().await;
+    drop(sess1);
+
+    let err2 = tokio::time::timeout(Duration::from_secs(5), client.connect_invite(&inv))
+        .await
+        .expect("connect_invite 2 timeout")
+        .unwrap_err();
+    assert_eq!(err2.kind(), NetErrorKind::Protocol);
+
+    tokio::time::timeout(Duration::from_secs(5), server_task)
+        .await
+        .expect("server_task timeout")
+        .unwrap();
+    raw_host.close().await;
+    if let Ok(c) = Arc::try_unwrap(client) {
+        c.close().await;
+    }
+
+    // Now test non-zero Uni flags and non-zero Datagram flags rejected by host
+    let host2 = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(host_kp.id())
+                .with_allow_peers(vec![client_kp.id()])
+                .with_max_uni_streams(8),
+        )
+        .await
+        .unwrap(),
+    );
+    let accept_task = tokio::spawn({
+        let h = Arc::clone(&host2);
+        async move { h.accept_peer().await.unwrap() }
+    });
+    let host2_addr = host2.peer_addr();
+    let host2_pk = PublicKey::from_bytes(host_kp.id().as_bytes()).unwrap();
+    let raw_addr2 = EndpointAddr::new(host2_pk)
+        .with_addrs(host2_addr.direct_addrs().into_iter().map(TransportAddr::Ip));
+    let client_seed: [u8; 32] = client_kp.to_bytes().expose_bytes().try_into().unwrap();
+    let ep2 = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::from_bytes(&client_seed))
+        .bind()
+        .await
+        .unwrap();
+    let conn = ep2.connect(raw_addr2, b"skidact/net/3").await.unwrap();
+    let (mut s0, mut r0) = conn.open_bi().await.unwrap();
+    let tk_bytes = inv.ticket();
+    let hs = encode_tlv_handshake(1, &[(0x8001, tk_bytes)]);
+    s0.write_all(&hs).await.unwrap();
+    s0.finish().unwrap();
+    let mut ack = [0u8; 3];
+    r0.read_exact(&mut ack).await.unwrap();
+    assert_eq!(ack, [1, 0, 0]);
+
+    let hsess = accept_task.await.unwrap();
+    let mut urx = hsess.open_uni_receiver(UniBackpressure::drop_oldest(4));
+    let mut drx = hsess.open_datagram_receiver(4, None);
+
+    // Send Uni frame with flags = 0x01 -> stopped with BAD_REQUEST (400)
+    let mut uni_bad = vec![1, 1];
+    uni_bad.extend_from_slice(&3u16.to_le_bytes());
+    uni_bad.extend_from_slice(b"u.x");
+    uni_bad.extend_from_slice(&1u64.to_le_bytes());
+    uni_bad.extend_from_slice(&2u32.to_le_bytes());
+    uni_bad.extend_from_slice(b"hi");
+    let mut us = conn.open_uni().await.unwrap();
+    us.write_all(&uni_bad).await.unwrap();
+    let _ = us.finish();
+    let stop_code = us.stopped().await.unwrap().unwrap();
+    assert_eq!(u32::try_from(stop_code.into_inner()).unwrap(), 400);
+
+    // Send Datagram frame with flags = 0x01 -> silently dropped
+    let mut dg_bad = vec![1, 1];
+    dg_bad.extend_from_slice(&3u16.to_le_bytes());
+    dg_bad.extend_from_slice(b"d.x");
+    dg_bad.extend_from_slice(b"hi");
+    conn.send_datagram(dg_bad.into()).unwrap();
+
+    // Send valid Uni & Datagram frames after the invalid ones; only the valid ones arrive.
+    let mut uni_ok = vec![1, 0];
+    uni_ok.extend_from_slice(&3u16.to_le_bytes());
+    uni_ok.extend_from_slice(b"u.x");
+    uni_ok.extend_from_slice(&2u64.to_le_bytes());
+    uni_ok.extend_from_slice(&2u32.to_le_bytes());
+    uni_ok.extend_from_slice(b"ok");
+    let mut us_ok = conn.open_uni().await.unwrap();
+    us_ok.write_all(&uni_ok).await.unwrap();
+    us_ok.finish().unwrap();
+
+    let mut dg_ok = vec![1, 0];
+    dg_ok.extend_from_slice(&3u16.to_le_bytes());
+    dg_ok.extend_from_slice(b"d.x");
+    dg_ok.extend_from_slice(b"ok");
+    conn.send_datagram(dg_ok.into()).unwrap();
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), urx.recv())
+            .await
+            .expect("urx.recv timeout")
+            .unwrap()
+            .payload()
+            .as_slice(),
+        b"ok"
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), drx.recv())
+            .await
+            .expect("drx.recv timeout")
+            .unwrap()
+            .payload()
+            .as_slice(),
+        b"ok"
+    );
+
+    conn.close(0u32.into(), b"done");
+    hsess.shutdown().await;
+    drop(hsess);
+    ep2.close().await;
+    if let Ok(h) = Arc::try_unwrap(host2) {
+        h.close().await;
+    }
 }

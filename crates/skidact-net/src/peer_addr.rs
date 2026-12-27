@@ -28,10 +28,6 @@ pub(crate) struct PeerAddrWire {
     pub(crate) addrs: Vec<String>,
 }
 
-pub(crate) fn proto_err(msg: impl Into<String>) -> NetError {
-    NetError::with_detail(NetErrorKind::Protocol, msg)
-}
-
 pub(crate) fn encode_addr_parts(
     addr: &EndpointAddr,
     allow_private_relays: bool,
@@ -45,10 +41,10 @@ pub(crate) fn encode_addr_parts(
     let relays: Vec<String> = clean.relay_urls().map(ToString::to_string).collect();
     let addrs: Vec<String> = clean.ip_addrs().map(ToString::to_string).collect();
     if relays.len() > MAX_RELAYS || addrs.len() > MAX_IPS {
-        return Err(proto_err("too many addrs"));
+        return Err(NetError::proto("too many addrs"));
     }
     if relays.iter().any(|r| r.len() > MAX_RELAY_URL_LEN) {
-        return Err(proto_err("relay url too long"));
+        return Err(NetError::proto("relay url too long"));
     }
     Ok((
         NodeId::from_bytes(*clean.id.as_bytes()).to_hex(),
@@ -62,9 +58,9 @@ pub(crate) fn encode_b64_json<T: Serialize>(
     value: &T,
     err_msg: &str,
 ) -> Result<String, NetError> {
-    let json = serde_json::to_vec(value).map_err(|e| proto_err(e.to_string()))?;
+    let json = serde_json::to_vec(value).map_err(|e| NetError::proto(e.to_string()))?;
     if json.len() > MAX_INVITE_BYTES {
-        return Err(proto_err(err_msg));
+        return Err(NetError::proto(err_msg));
     }
     Ok(format!("{prefix}{}", BASE64URL_NOPAD.encode(&json)))
 }
@@ -76,17 +72,17 @@ pub(crate) fn decode_b64_json<T: for<'de> Deserialize<'de>>(
     let b64 = raw
         .trim()
         .strip_prefix(prefix)
-        .ok_or_else(|| proto_err("bad prefix"))?;
+        .ok_or_else(|| NetError::proto("bad prefix"))?;
     if b64.len() > MAX_INVITE_BYTES * 4 / 3 + 4 {
-        return Err(proto_err("payload too large"));
+        return Err(NetError::proto("payload too large"));
     }
     let bytes = BASE64URL_NOPAD
         .decode(b64.as_bytes())
-        .map_err(|_| proto_err("bad base64"))?;
+        .map_err(|_| NetError::proto("bad base64"))?;
     if bytes.len() > MAX_INVITE_BYTES {
-        return Err(proto_err("payload too large"));
+        return Err(NetError::proto("payload too large"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| proto_err("bad json"))
+    serde_json::from_slice(&bytes).map_err(|_| NetError::proto("bad json"))
 }
 
 pub(crate) fn build_endpoint_addr(
@@ -96,9 +92,10 @@ pub(crate) fn build_endpoint_addr(
     allow_private_relays: bool,
 ) -> Result<PeerAddr, NetError> {
     if relays.len() > MAX_RELAYS || direct_addrs.len() > MAX_IPS {
-        return Err(proto_err("bad header"));
+        return Err(NetError::proto("bad header"));
     }
-    let pk = PublicKey::from_bytes(node_id.as_bytes()).map_err(|_| proto_err("invalid pubkey"))?;
+    let pk =
+        PublicKey::from_bytes(node_id.as_bytes()).map_err(|_| NetError::proto("invalid pubkey"))?;
     let mut addrs = Vec::with_capacity(relays.len() + direct_addrs.len());
     for raw_url in relays {
         if raw_url.len() > MAX_RELAY_URL_LEN {
@@ -129,7 +126,7 @@ pub(crate) fn parse_endpoint_addr(
         .into_iter()
         .map(|s| {
             s.parse::<SocketAddr>()
-                .map_err(|_| proto_err("bad socket addr"))
+                .map_err(|_| NetError::proto("bad socket addr"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     build_endpoint_addr(node_id, relays, direct_addrs, allow_private_relays)
@@ -185,7 +182,7 @@ impl PeerAddr {
     pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let wire: PeerAddrWire = decode_b64_json(raw, ADDR_PREFIX)?;
         if wire.v != WIRE_VER {
-            return Err(proto_err("bad peer addr header"));
+            return Err(NetError::proto("bad peer addr header"));
         }
         parse_endpoint_addr(&wire.node_id, wire.relays, wire.addrs, allow_private_relays)
     }

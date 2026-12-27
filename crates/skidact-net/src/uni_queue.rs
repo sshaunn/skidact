@@ -137,11 +137,12 @@ impl UniQueue {
             }
             match g.ext.backpressure {
                 UniBackpressure::DropOldest { .. } => {
-                    if g.ext
-                        .max_seen
-                        .get(&frame.topic)
-                        .is_some_and(|&m| frame.seq == m || (frame.seq < m && g.buf.len() >= cap))
-                    {
+                    if g.ext.max_seen.get(&frame.topic).is_some_and(|&m| {
+                        frame.seq == m
+                            || (frame.seq < m
+                                && (g.buf.len() >= cap
+                                    || g.queued_bytes.saturating_add(flen) > max_bytes))
+                    }) {
                         dropped.fetch_add(1, Ordering::Relaxed);
                         return Some(false);
                     }
@@ -265,5 +266,33 @@ mod tests {
         assert_eq!(rx.dropped_count(), 0);
         assert_eq!(rx.try_recv().map(|f| f.seq), Some(2));
         assert_eq!(rx.try_recv().map(|f| f.seq), Some(1));
+    }
+
+    #[test]
+    fn drop_oldest_rejects_stale_seq_when_byte_limit_exceeded() {
+        let q = Arc::new(UniQueue::new_uni(
+            UniBackpressure::DropOldest { capacity: 16 },
+            10,
+        ));
+        let mut rx = UniReceiver {
+            queue: Arc::clone(&q),
+        };
+        let big = UniFrame {
+            peer_id: NodeId::from_bytes([1u8; 32]),
+            topic: "t".to_string(),
+            seq: 2,
+            payload: vec![0u8; 8].into(),
+        };
+        let stale_big = UniFrame {
+            peer_id: NodeId::from_bytes([1u8; 32]),
+            topic: "t".to_string(),
+            seq: 1,
+            payload: vec![1u8; 8].into(),
+        };
+        assert!(q.push(big));
+        assert!(q.push(stale_big));
+        assert_eq!(rx.dropped_count(), 1);
+        assert_eq!(rx.try_recv().map(|f| f.seq), Some(2));
+        assert!(rx.try_recv().is_none());
     }
 }

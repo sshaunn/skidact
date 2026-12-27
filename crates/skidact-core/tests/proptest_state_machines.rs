@@ -188,7 +188,7 @@ enum GateOp {
     DropLease {
         lease_idx: usize,
     },
-    RevertLease {
+    BurnAndDropLease {
         lease_idx: usize,
     },
     CompleteLease {
@@ -224,7 +224,7 @@ fn arb_gate_op() -> impl Strategy<Value = GateOp> {
             }
         }),
         (0usize..8).prop_map(|lease_idx| GateOp::DropLease { lease_idx }),
-        (0usize..8).prop_map(|lease_idx| GateOp::RevertLease { lease_idx }),
+        (0usize..8).prop_map(|lease_idx| GateOp::BurnAndDropLease { lease_idx }),
         (0usize..8).prop_map(|lease_idx| GateOp::CompleteLease { lease_idx }),
         (0u8..8, -20i64..200).prop_map(|(id_idx, now_offset)| GateOp::Get { id_idx, now_offset }),
         (-20i64..200).prop_map(|now_offset| GateOp::ListPending { now_offset }),
@@ -396,17 +396,13 @@ proptest! {
                         }
                     }
                 }
-                GateOp::RevertLease { lease_idx } => {
+                GateOp::BurnAndDropLease { lease_idx } => {
                     if !active_leases.is_empty() {
                         let idx = lease_idx % active_leases.len();
-                        let (id, lease) = active_leases.remove(idx);
+                        let (id, mut lease) = active_leases.remove(idx);
+                        lease.mark_burned();
                         drop(lease);
-                        store.revert_to_approved(&id, SecretBytes::new(vec![1, 2, 3]), approver).unwrap();
-                        if let Some(m) = model_items.get_mut(&id)
-                            && m.status == ModelStatus::Executing
-                        {
-                            m.status = ModelStatus::Approved;
-                        }
+                        model_items.remove(&id);
                     }
                 }
                 GateOp::CompleteLease { lease_idx } => {

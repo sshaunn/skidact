@@ -139,29 +139,29 @@ fn ticket_verify_burn_and_replay_rejection() {
     assert!(!uv_dbg.contains("a.deadbeef"));
 
     let opts_ro = VerifyOptions::new().require_one_time(true);
-    let opts_burn = opts_ro.burn(true);
+    let opts_burn = opts_ro.clone().burn(true);
 
     // Wrong issuer / subject / clock / policy
     assert_eq!(
-        uv.verify(&wrong.id(), &subject.id(), 1050, &rev, opts_ro)
+        uv.verify(&wrong.id(), &subject.id(), 1050, &rev, opts_ro.clone())
             .unwrap_err()
             .kind(),
         AuthErrorKind::WrongIssuer
     );
     assert_eq!(
-        uv.verify(&issuer.id(), &wrong.id(), 1050, &rev, opts_ro)
+        uv.verify(&issuer.id(), &wrong.id(), 1050, &rev, opts_ro.clone())
             .unwrap_err()
             .kind(),
         AuthErrorKind::WrongSubject
     );
     assert_eq!(
-        uv.verify(&issuer.id(), &subject.id(), 900, &rev, opts_ro)
+        uv.verify(&issuer.id(), &subject.id(), 900, &rev, opts_ro.clone())
             .unwrap_err()
             .kind(),
         AuthErrorKind::NotYetValid
     );
     assert_eq!(
-        uv.verify(&issuer.id(), &subject.id(), 1200, &rev, opts_ro)
+        uv.verify(&issuer.id(), &subject.id(), 1200, &rev, opts_ro.clone())
             .unwrap_err()
             .kind(),
         AuthErrorKind::Expired
@@ -169,14 +169,14 @@ fn ticket_verify_burn_and_replay_rejection() {
 
     // Dry-run does not burn
     let vt = uv
-        .verify(&issuer.id(), &subject.id(), 1050, &rev, opts_ro)
+        .verify(&issuer.id(), &subject.id(), 1050, &rev, opts_ro.clone())
         .unwrap();
     assert!(vt.can_pub("a.deadbeef"));
     assert!(!vt.can_pub("a.other"));
     assert!(!rev.is_revoked(&vt.ticket_id()));
 
     // Burn succeeds once, then replay is rejected
-    uv.verify(&issuer.id(), &subject.id(), 1050, &rev, opts_burn)
+    uv.verify(&issuer.id(), &subject.id(), 1050, &rev, opts_burn.clone())
         .unwrap();
     assert!(rev.is_revoked(&vt.ticket_id()));
     assert_eq!(
@@ -284,7 +284,7 @@ fn fs_unix_rejects_symlinks_hardlinks_bad_perms_and_persists_wal() {
     let opts = VerifyOptions::new().require_one_time(true).burn(true);
     {
         let rev = RevocationSet::with_wal(&wal_path).unwrap();
-        uv.verify(&issuer.id(), &subject.id(), now, &rev, opts)
+        uv.verify(&issuer.id(), &subject.id(), now, &rev, opts.clone())
             .unwrap();
     }
     let rev2 = RevocationSet::with_wal(&wal_path).unwrap();
@@ -445,7 +445,7 @@ fn wal_skew_retention_online_compaction_and_large_expired_history() {
         let opts = VerifyOptions::new().require_one_time(true).burn(true);
         UnverifiedTicket::decode(t1.expose_bytes())
             .unwrap()
-            .verify(&issuer.id(), &subject.id(), base_now, &rev, opts)
+            .verify(&issuer.id(), &subject.id(), base_now, &rev, opts.clone())
             .unwrap();
         UnverifiedTicket::decode(t2.expose_bytes())
             .unwrap()
@@ -721,6 +721,28 @@ fn concurrent_load_or_create_keypair_stress_and_persistent_hardlink_rejected() {
         load_or_create_keypair(&hl_dir).unwrap_err().kind(),
         AuthErrorKind::InsecurePermissions
     );
+}
+
+#[test]
+fn concurrent_load_or_create_keypair_creates_missing_dir_safely() {
+    let tmp = TempDir::new("race_mkdir");
+    for round in 0..20 {
+        let dir = std::sync::Arc::new(tmp.path().join(format!("missing_{round}")));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let d = std::sync::Arc::clone(&dir);
+            let b = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                load_or_create_keypair(&d).unwrap().id()
+            }));
+        }
+        let ids: Vec<NodeId> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for id in &ids {
+            assert_eq!(id, &ids[0]);
+        }
+    }
 }
 
 #[test]

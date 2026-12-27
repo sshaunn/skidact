@@ -1,27 +1,15 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::datagram_rx::{DatagramQueue, DatagramReceiver};
-use crate::uni_queue::UniQueue;
-use crate::{PeerLink, PeerSession, UniBackpressure, UniReceiver};
+use crate::datagram_rx::{DatagramFrame, DatagramQueue, DatagramReceiver, FrameQueue, QueuedSize};
+use crate::uni_queue::{UniQueue, UniSeqState};
+use crate::{PeerLink, PeerSession, UniBackpressure, UniFrame, UniReceiver};
 
-pub(crate) trait RebindQueue: Send + Sync + Sized + 'static {
-    fn is_dropped(&self) -> bool;
-    fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_>;
-    fn close_queue(&self);
+pub(crate) trait AttachQueue: Send + Sync + Sized + 'static {
     fn attach(q: Weak<Self>, sess: &PeerSession, allowed: Option<HashSet<String>>);
 }
 
-impl RebindQueue for UniQueue {
-    fn is_dropped(&self) -> bool {
-        self.is_dropped()
-    }
-    fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.dropped_notified()
-    }
-    fn close_queue(&self) {
-        self.close();
-    }
+impl AttachQueue for UniQueue {
     fn attach(q: Weak<Self>, sess: &PeerSession, allowed: Option<HashSet<String>>) {
         if let Some(strong) = q.upgrade() {
             strong.reset_seq_tracking();
@@ -30,27 +18,18 @@ impl RebindQueue for UniQueue {
     }
 }
 
-impl RebindQueue for DatagramQueue {
-    fn is_dropped(&self) -> bool {
-        self.is_dropped()
-    }
-    fn dropped_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.dropped_notified()
-    }
-    fn close_queue(&self) {
-        self.close();
-    }
+impl AttachQueue for DatagramQueue {
     fn attach(q: Weak<Self>, sess: &PeerSession, allowed: Option<HashSet<String>>) {
         sess.attach_datagram_queue(q, allowed);
     }
 }
 
-struct CloseQueueOnDrop<Q: RebindQueue>(Weak<Q>);
+struct CloseQueueOnDrop<T: QueuedSize, E>(Weak<FrameQueue<T, E>>);
 
-impl<Q: RebindQueue> Drop for CloseQueueOnDrop<Q> {
+impl<T: QueuedSize, E> Drop for CloseQueueOnDrop<T, E> {
     fn drop(&mut self) {
         if let Some(q) = self.0.upgrade() {
-            q.close_queue();
+            q.close();
         }
     }
 }
@@ -76,7 +55,11 @@ impl PeerLink {
         allowed_topics: Option<Vec<String>>,
     ) -> UniReceiver {
         let queue = Arc::new(UniQueue::new_uni(backpressure, self.max_uni_queue_bytes));
-        self.spawn_rebind_receiver(&self.uni_queues, &queue, allowed_topics);
+        self.spawn_rebind_receiver::<UniFrame, UniSeqState>(
+            &self.uni_queues,
+            &queue,
+            allowed_topics,
+        );
         UniReceiver { queue }
     }
 
@@ -87,16 +70,18 @@ impl PeerLink {
         allowed_topics: Option<Vec<String>>,
     ) -> DatagramReceiver {
         let queue = Arc::new(DatagramQueue::new(capacity, usize::MAX, ()));
-        self.spawn_rebind_receiver(&self.dgram_queues, &queue, allowed_topics);
+        self.spawn_rebind_receiver::<DatagramFrame, ()>(&self.dgram_queues, &queue, allowed_topics);
         DatagramReceiver { queue }
     }
 
-    fn spawn_rebind_receiver<Q: RebindQueue>(
+    fn spawn_rebind_receiver<T: QueuedSize + Send + Sync + 'static, E: Send + Sync + 'static>(
         &self,
-        registry: &Mutex<Vec<Weak<Q>>>,
-        queue: &Arc<Q>,
+        registry: &Mutex<Vec<Weak<FrameQueue<T, E>>>>,
+        queue: &Arc<FrameQueue<T, E>>,
         allowed_topics: Option<Vec<String>>,
-    ) {
+    ) where
+        FrameQueue<T, E>: AttachQueue,
+    {
         let q_weak = Arc::downgrade(queue);
         if let Ok(mut g) = registry.lock() {
             g.retain(|w| w.strong_count() > 0);
@@ -108,7 +93,7 @@ impl PeerLink {
         if let Ok(mut tasks) = self.recv_tasks.lock() {
             if *self.shutdown_tx.borrow() {
                 if let Some(q) = q_weak.upgrade() {
-                    q.close_queue();
+                    q.close();
                 }
                 return;
             }
@@ -130,7 +115,7 @@ impl PeerLink {
                             break;
                         }
                         if let Some(sess) = session_rx.borrow_and_update().clone() {
-                            Q::attach(q_weak.clone(), &sess, allowed_set.clone());
+                            FrameQueue::<T, E>::attach(q_weak.clone(), &sess, allowed_set.clone());
                         }
                         tokio::select! {
                             biased;

@@ -48,7 +48,6 @@ fn is_forbidden_v6(v6: Ipv6Addr) -> bool {
     is_poisoned_ip(IpAddr::V6(v6))
         || v6.is_loopback()
         || v6.is_unique_local()
-        || v6.is_unicast_link_local()
         || (s0 & 0xffc0) == 0xfec0
         || s0 == 0x2002
         || (s0 == 0x0100 && s1 == 0 && s2 == 0 && s3 == 0)

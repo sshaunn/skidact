@@ -9,6 +9,7 @@
 //! - Non-integer finite floats serialize per ECMAScript `Number.prototype.toString` (RFC 8785 §3.2.2.3).
 //! - Object keys are sorted in UTF-16 code-unit order (RFC 8785 §3.2.3).
 
+mod float_es;
 mod format;
 mod parser;
 

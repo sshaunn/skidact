@@ -4,6 +4,7 @@ use skidact_core::SharedBytes;
 use crate::codec::{read_bounded_bytes, read_topic, write_framed_stream};
 
 pub(crate) const UNI_WIRE_VERSION: u8 = 1;
+pub(crate) const UNI_FLAGS_NONE: u8 = 0;
 const READ_CHUNK_BYTES: usize = 32 * 1024;
 const INITIAL_PAYLOAD_CAP: usize = 8192;
 
@@ -36,7 +37,7 @@ fn map_write_err(err: WriteError) -> UniWriteError {
 }
 
 /// Writes one v1 LE uni-stream frame:
-/// `[ver: u8 = 1][topic_len: u16][topic][seq: u64][payload_len: u32][payload]<FIN>`.
+/// `[ver: u8 = 1][flags: u8 = 0][topic_len: u16][topic][seq: u64][payload_len: u32][payload]<FIN>`.
 pub(crate) async fn write_uni_frame(
     send: &mut SendStream,
     topic: &str,
@@ -49,8 +50,9 @@ pub(crate) async fn write_uni_frame(
     let payload_len = u32::try_from(payload.len())
         .map_err(|_| UniWriteError::Other("payload too large".into()))?;
 
-    let mut hdr = Vec::with_capacity(1 + 2 + topic_b.len() + 8 + 4);
+    let mut hdr = Vec::with_capacity(1 + 1 + 2 + topic_b.len() + 8 + 4);
     hdr.push(UNI_WIRE_VERSION);
+    hdr.push(UNI_FLAGS_NONE);
     hdr.extend_from_slice(&topic_len.to_le_bytes());
     hdr.extend_from_slice(topic_b);
     hdr.extend_from_slice(&seq.to_le_bytes());
@@ -66,14 +68,15 @@ pub(crate) async fn read_uni_header(
     recv: &mut RecvStream,
     max_uni_bytes: usize,
 ) -> Result<UniHeader, UniHeaderError> {
-    let mut prefix = [0u8; 3];
+    let mut prefix = [0u8; 4];
     recv.read_exact(&mut prefix)
         .await
         .map_err(|_| UniHeaderError::Io)?;
-    if prefix[0] != UNI_WIRE_VERSION {
+    let [ver, flags, t0, t1] = prefix;
+    if ver != UNI_WIRE_VERSION || flags != UNI_FLAGS_NONE {
         return Err(UniHeaderError::Invalid);
     }
-    let topic_len = u16::from_le_bytes([prefix[1], prefix[2]]) as usize;
+    let topic_len = u16::from_le_bytes([t0, t1]) as usize;
     let topic = read_topic(recv, topic_len)
         .await
         .map_err(|_| UniHeaderError::Invalid)?;
