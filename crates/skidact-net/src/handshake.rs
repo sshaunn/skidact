@@ -84,7 +84,9 @@ pub(crate) async fn client_handshake(
                 if ver != HANDSHAKE_VER {
                     return Err(NetError::proto("unsupported handshake ack version"));
                 }
-                read_ack_tlvs(&mut r0, tlv_count).await?;
+                read_tlvs(&mut r0, tlv_count as usize, 3, false)
+                    .await
+                    .map_err(|(_, e)| e)?;
                 match code {
                     ACK_OK => Ok(()),
                     ACK_EXPIRED => Err(NetError::auth_kind(AuthErrorKind::Expired)),
@@ -107,38 +109,56 @@ pub(crate) async fn client_handshake(
     .map_err(|_| NetError::new(NetErrorKind::Timeout))?
 }
 
-async fn read_ack_tlvs(r0: &mut RecvStream, tlv_count: u8) -> Result<(), NetError> {
-    let count = tlv_count as usize;
+async fn read_tlvs(
+    r0: &mut RecvStream,
+    count: usize,
+    init_bytes: usize,
+    accept_ticket: bool,
+) -> Result<Option<Vec<u8>>, (u8, NetError)> {
     if count > MAX_HANDSHAKE_TLVS {
-        return Err(NetError::proto("invalid handshake ack TLV count"));
+        return Err(rej_proto("invalid handshake TLV count"));
     }
-    let mut total_bytes = 3usize;
+    let mut total_bytes = init_bytes;
     let mut seen_tags = [0u16; MAX_HANDSHAKE_TLVS];
     let mut seen_len = 0usize;
+    let mut ticket_buf: Option<Vec<u8>> = None;
+
     for _ in 0..count {
         let mut tlv_hdr = [0u8; 4];
-        r0.read_exact(&mut tlv_hdr)
-            .await
-            .map_err(NetError::transport)?;
+        read_exact_rej(r0, &mut tlv_hdr).await?;
         let tag = u16::from_le_bytes([tlv_hdr[0], tlv_hdr[1]]);
         let len = u16::from_le_bytes([tlv_hdr[2], tlv_hdr[3]]) as usize;
         total_bytes = total_bytes
             .checked_add(4 + len)
             .filter(|&n| n <= MAX_HANDSHAKE_BYTES)
-            .ok_or_else(|| NetError::proto("handshake ack exceeds max bytes"))?;
+            .ok_or_else(|| rej_proto("handshake exceeds max bytes"))?;
         if seen_tags.get(..seen_len).is_some_and(|s| s.contains(&tag)) {
-            return Err(NetError::proto("duplicate handshake ack TLV tag"));
+            return Err(rej_proto("duplicate handshake TLV tag"));
         }
         if let Some(slot) = seen_tags.get_mut(seen_len) {
             *slot = tag;
             seen_len += 1;
         }
-        if (tag & CRITICAL_TAG_BIT) != 0 {
-            return Err(NetError::proto("unsupported critical handshake ack TLV"));
+        if accept_ticket && tag == TAG_TICKET {
+            if len == 0 || len > MAX_TICKET_BYTES {
+                return Err(rej_proto("invalid handshake ticket length"));
+            }
+            let mut buf = vec![0u8; len];
+            read_exact_rej(r0, &mut buf).await?;
+            ticket_buf = Some(buf);
+        } else if (tag & CRITICAL_TAG_BIT) != 0 {
+            return Err((
+                ACK_UNSUPPORTED_CRITICAL_TLV,
+                NetError::with_detail(NetErrorKind::Protocol, "unsupported critical handshake TLV"),
+            ));
+        } else {
+            skip_bounded_bytes(r0, len)
+                .await
+                .map_err(|e| (ACK_REJECTED, e))?;
         }
-        skip_bounded_bytes(r0, len).await?;
     }
-    Ok(())
+
+    Ok(ticket_buf)
 }
 
 fn map_read_err(conn: &Connection, e: impl std::fmt::Display) -> NetError {
@@ -177,50 +197,12 @@ async fn read_handshake_ticket(r0: &mut RecvStream) -> Result<Vec<u8>, (u8, NetE
         ));
     }
     let count = hdr[1] as usize;
-    if count == 0 || count > MAX_HANDSHAKE_TLVS {
+    if count == 0 {
         return Err(rej_proto("invalid handshake TLV count"));
     }
-    let mut total_bytes = 2usize;
-    let mut seen_tags = [0u16; MAX_HANDSHAKE_TLVS];
-    let mut seen_len = 0usize;
-    let mut ticket_buf: Option<Vec<u8>> = None;
-
-    for _ in 0..count {
-        let mut tlv_hdr = [0u8; 4];
-        read_exact_rej(r0, &mut tlv_hdr).await?;
-        let tag = u16::from_le_bytes([tlv_hdr[0], tlv_hdr[1]]);
-        let len = u16::from_le_bytes([tlv_hdr[2], tlv_hdr[3]]) as usize;
-        total_bytes = total_bytes
-            .checked_add(4 + len)
-            .filter(|&n| n <= MAX_HANDSHAKE_BYTES)
-            .ok_or_else(|| rej_proto("handshake exceeds max bytes"))?;
-        if seen_tags.get(..seen_len).is_some_and(|s| s.contains(&tag)) {
-            return Err(rej_proto("duplicate handshake TLV tag"));
-        }
-        if let Some(slot) = seen_tags.get_mut(seen_len) {
-            *slot = tag;
-            seen_len += 1;
-        }
-        if tag == TAG_TICKET {
-            if len == 0 || len > MAX_TICKET_BYTES {
-                return Err(rej_proto("invalid handshake ticket length"));
-            }
-            let mut buf = vec![0u8; len];
-            read_exact_rej(r0, &mut buf).await?;
-            ticket_buf = Some(buf);
-        } else if (tag & CRITICAL_TAG_BIT) != 0 {
-            return Err((
-                ACK_UNSUPPORTED_CRITICAL_TLV,
-                NetError::with_detail(NetErrorKind::Protocol, "unsupported critical handshake TLV"),
-            ));
-        } else {
-            skip_bounded_bytes(r0, len)
-                .await
-                .map_err(|e| (ACK_REJECTED, e))?;
-        }
-    }
-
-    ticket_buf.ok_or_else(|| rej_proto("missing ticket TLV"))
+    read_tlvs(r0, count, 2, true)
+        .await?
+        .ok_or_else(|| rej_proto("missing ticket TLV"))
 }
 
 fn verify_handshake_ticket(

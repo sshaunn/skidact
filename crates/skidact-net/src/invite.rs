@@ -6,10 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::NetError;
 pub use crate::peer_addr::PeerAddr;
-use crate::peer_addr::{
-    PeerAddrWire, WIRE_VER, decode_b64_json, encode_addr_parts, encode_b64_json,
-    parse_endpoint_addr,
-};
+use crate::peer_addr::{PeerAddrWire, decode_b64_json, encode_b64_json};
 use skidact_core::auth::{MAX_TICKET_BYTES, NodeId, UnverifiedTicket};
 use skidact_core::{SecretBytes, SecretString};
 
@@ -89,19 +86,14 @@ impl Invite {
         &self,
         allow_private_relays: bool,
     ) -> Result<SecretString, NetError> {
-        let (node_id, relays, addrs) = encode_addr_parts(&self.addr.0, allow_private_relays)?;
         let raw_ticket = self.ticket.expose_bytes();
         if raw_ticket.len() > MAX_TICKET_BYTES {
             return Err(NetError::proto("invite field too large"));
         }
         let _ = UnverifiedTicket::decode(raw_ticket)?;
+        let wire = PeerAddrWire::from_endpoint_addr(&self.addr.0, allow_private_relays)?;
         let wire = InviteWire {
-            addr: PeerAddrWire {
-                v: WIRE_VER,
-                node_id,
-                relays,
-                addrs,
-            },
+            addr: wire,
             ticket: BASE64URL_NOPAD.encode(raw_ticket),
         };
         encode_b64_json(INVITE_PREFIX, &wire, "invite exceeds max bytes").map(SecretString::new)
@@ -116,15 +108,9 @@ impl Invite {
     /// permitting private relay URLs.
     pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let wire: InviteWire = decode_b64_json(raw, INVITE_PREFIX)?;
-        if wire.addr.v != WIRE_VER {
-            return Err(NetError::proto("bad invite header"));
-        }
-        let addr = parse_endpoint_addr(
-            &wire.addr.node_id,
-            wire.addr.relays,
-            wire.addr.addrs,
-            allow_private_relays,
-        )?;
+        let addr = wire
+            .addr
+            .into_peer_addr(allow_private_relays, "bad invite header")?;
         let ticket = BASE64URL_NOPAD
             .decode(wire.ticket.as_bytes())
             .map_err(|_| NetError::proto("bad invite ticket base64"))?;

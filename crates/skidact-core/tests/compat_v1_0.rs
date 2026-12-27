@@ -115,6 +115,41 @@ fn compat_v1_0_vectors_json_canonical_and_schema_hash() {
         panic!("schema_hash failed");
     };
     assert_eq!(encode_hex(&sh_bytes), sh_expected);
+
+    let ad_vec = &doc["blake3_action_digest"];
+    let ad = skidact_core::canonical::action_digest(
+        &skidact_core::auth::NodeId::from_bytes([0x44u8; 32]),
+        ad_vec["tool"].as_str().unwrap(),
+        &sh_bytes,
+        ad_vec["canon_args"].as_str().unwrap(),
+        ad_vec["approval_id"].as_str().unwrap(),
+    )
+    .unwrap();
+    let ad_hex = encode_hex(&ad);
+    assert_eq!(ad_hex, ad_vec["expected_hex"].as_str().unwrap());
+    assert_eq!(
+        skidact_core::canonical::action_topic(&ad),
+        ad_vec["expected_topic"].as_str().unwrap()
+    );
+
+    let tk_vec = &doc["sktk_v2"];
+    let issuer = skidact_core::auth::NodeKeypair::from_bytes(&[0x11u8; 32]);
+    let subject = skidact_core::auth::NodeKeypair::from_bytes(&[0x22u8; 32]).id();
+    let tid = skidact_core::auth::TicketId::from_bytes([0x33u8; 16]);
+    let raw_tk = skidact_core::auth::UnverifiedTicket::issue(
+        &issuer,
+        subject,
+        tid,
+        tk_vec["issued_at"].as_u64().unwrap(),
+        tk_vec["expires_at"].as_u64().unwrap(),
+        tk_vec["flags"].as_u64().unwrap() as u8,
+        vec!["a.deadbeef".into()],
+    )
+    .unwrap();
+    assert_eq!(
+        encode_hex(raw_tk.expose_bytes()),
+        tk_vec["raw_hex"].as_str().unwrap()
+    );
 }
 
 #[cfg(unix)]

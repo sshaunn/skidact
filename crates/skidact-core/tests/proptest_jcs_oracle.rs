@@ -241,6 +241,8 @@ fn jcs_midpoint_ties_to_even_and_boundaries() {
         ("9.999999999999997e-7", "9.999999999999997e-7"),
         ("5e-7", "5e-7"),
         ("5e-324", "5e-324"),
+        ("5e-323", "5e-323"),
+        ("1e-322", "1e-322"),
         ("2.2250738585072014e-308", "2.2250738585072014e-308"),
     ];
     for (input, expected) in cases {
@@ -248,6 +250,18 @@ fn jcs_midpoint_ties_to_even_and_boundaries() {
             canonicalize_json_str(input).unwrap(),
             expected,
             "for {input}"
+        );
+    }
+    for bits in [
+        0x4370_0000_0000_0029u64,
+        0x437f_ffff_ffff_fffbu64,
+        0x437f_ffff_ffff_fffcu64,
+    ] {
+        let s = format!("{}", f64::from_bits(bits));
+        assert_eq!(
+            canonicalize_json_str(&s).unwrap_err().kind(),
+            StrictJsonErrorKind::UnsafeNumber,
+            "expected UnsafeNumber for {s}"
         );
     }
 }

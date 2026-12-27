@@ -14,6 +14,16 @@ fn fmt_error<K: fmt::Debug>(
 }
 
 macro_rules! impl_net_error {
+    ($name:ident, $kind:ident, $ctor_vis:vis, auth) => {
+        impl_net_error!($name, $kind, $ctor_vis);
+        impl $name {
+            /// Returns the underlying `AuthErrorKind` when this error carries an auth category.
+            #[must_use]
+            pub fn auth_category(&self) -> Option<AuthErrorKind> {
+                self.auth_kind
+            }
+        }
+    };
     ($name:ident, $kind:ident, $ctor_vis:vis) => {
         impl $name {
             /// Returns the coarse error category.
@@ -157,12 +167,6 @@ impl NetError {
         }
     }
 
-    /// Returns the underlying `AuthErrorKind` when `kind() == NetErrorKind::Auth`.
-    #[must_use]
-    pub fn auth_category(&self) -> Option<AuthErrorKind> {
-        self.auth_kind
-    }
-
     /// Returns `true` for transient transport or timeout failures that may succeed on retry.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
@@ -179,7 +183,7 @@ impl NetError {
     }
 }
 
-impl_net_error!(NetError, NetErrorKind, pub);
+impl_net_error!(NetError, NetErrorKind, pub, auth);
 
 impl From<AuthError> for NetError {
     fn from(e: AuthError) -> Self {
@@ -227,11 +231,6 @@ impl RpcCallError {
     }
 
     #[must_use]
-    pub fn auth_category(&self) -> Option<AuthErrorKind> {
-        self.auth_kind
-    }
-
-    #[must_use]
     pub fn is_outcome_unknown(&self) -> bool {
         self.kind == RpcCallErrorKind::OutcomeUnknown
     }
@@ -242,7 +241,7 @@ impl RpcCallError {
     }
 }
 
-impl_net_error!(RpcCallError, RpcCallErrorKind, pub(crate));
+impl_net_error!(RpcCallError, RpcCallErrorKind, pub(crate), auth);
 
 /// Coarse category for [`UniSendError`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

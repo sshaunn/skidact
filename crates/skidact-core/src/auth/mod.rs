@@ -87,9 +87,7 @@ pub(crate) fn take_arr<const N: usize>(buf: &[u8], off: usize) -> Result<[u8; N]
 }
 
 pub(crate) fn take_u8(buf: &[u8], off: usize) -> Result<u8, AuthError> {
-    buf.get(off)
-        .copied()
-        .ok_or_else(|| AuthError::new(AuthErrorKind::BadFormat))
+    take_arr::<1>(buf, off).map(|[b]| b)
 }
 
 #[cfg(unix)]

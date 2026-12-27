@@ -26,10 +26,12 @@ impl<M> Default for StoreState<M> {
 }
 
 impl<M> StoreState<M> {
-    fn is_owned_executing(&self, approval_id: &str, lease_id: u64) -> bool {
-        self.items.get(approval_id).is_some_and(|item| {
+    fn remove_owned_executing(&mut self, approval_id: &str, lease_id: u64) {
+        if self.items.get(approval_id).is_some_and(|item| {
             matches!(item.status, ApprovalStatus::Executing) && item.lease_id == Some(lease_id)
-        })
+        }) {
+            self.items.remove(approval_id);
+        }
     }
 
     fn rollback_executing(
@@ -80,9 +82,7 @@ impl<M> LeaseRollbackGuard<M> {
             let mut g = state
                 .lock()
                 .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
-            if g.is_owned_executing(&self.approval_id, self.lease_id) {
-                g.items.remove(&self.approval_id);
-            }
+            g.remove_owned_executing(&self.approval_id, self.lease_id);
         }
         self.disarmed = true;
         Ok(())
@@ -98,9 +98,7 @@ impl<M> Drop for LeaseRollbackGuard<M> {
             && let Ok(mut g) = state.lock()
         {
             if self.burned {
-                if g.is_owned_executing(&self.approval_id, self.lease_id) {
-                    g.items.remove(&self.approval_id);
-                }
+                g.remove_owned_executing(&self.approval_id, self.lease_id);
             } else {
                 g.rollback_executing(
                     &self.approval_id,
@@ -151,17 +149,14 @@ impl<M: Clone> PendingApprovalStore<M> {
         self.max_entries
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, StoreState<M>>, GateError> {
-        self.state
-            .lock()
-            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))
-    }
-
     fn lock_and_advance_hw(
         &self,
         now_unix_s: u64,
     ) -> Result<MutexGuard<'_, StoreState<M>>, GateError> {
-        let mut g = self.lock()?;
+        let mut g = self
+            .state
+            .lock()
+            .map_err(|_| GateError::new(GateErrorKind::LockPoisoned))?;
         g.high_water_unix_s = g.high_water_unix_s.max(now_unix_s);
         Ok(g)
     }

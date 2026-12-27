@@ -8,8 +8,7 @@ use iroh::{EndpointAddr, TransportAddr};
 use skidact_core::auth::{NodeId, RevocationSet};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
-use crate::error_codes::{CAPACITY_EXCEEDED, REPLACED, REVOKED};
-use crate::rpc::close_on_handshake_err;
+use crate::error_codes::{REPLACED, REVOKED};
 use crate::{NetConfig, NetError, NetErrorKind, PeerSession};
 
 pub(crate) fn is_poisoned_ip(ip: IpAddr) -> bool {
@@ -173,7 +172,8 @@ impl AccessPolicy {
 pub(crate) struct PeerSlotGuard {
     peer_id: NodeId,
     counts: Arc<Mutex<HashMap<NodeId, usize>>>,
-    slot_freed: Option<Arc<Notify>>,
+    slot_freed: Arc<Notify>,
+    permit: Option<OwnedSemaphorePermit>,
     access: Option<AccessPolicy>,
     conn_id: u64,
 }
@@ -203,19 +203,18 @@ impl Drop for PeerSlotGuard {
                 g.remove(&self.peer_id);
             }
         }
-        if let Some(ref notify) = self.slot_freed {
-            notify.notify_waiters();
-        }
+        drop(self.permit.take());
+        self.slot_freed.notify_waiters();
     }
 }
 
 pub(crate) fn acquire_peer_guards(
     peer_sem: &Arc<Semaphore>,
     peer_counts: &Arc<Mutex<HashMap<NodeId, usize>>>,
-    slot_freed: Option<Arc<Notify>>,
+    slot_freed: Arc<Notify>,
     max_per_peer: usize,
     peer_id: NodeId,
-) -> Result<(PeerSlotGuard, OwnedSemaphorePermit), NetError> {
+) -> Result<PeerSlotGuard, NetError> {
     // Acquire semaphore permit first so any failure cannot leak or deadlock peer_counts.
     let permit = Arc::clone(peer_sem)
         .try_acquire_owned()
@@ -229,14 +228,14 @@ pub(crate) fn acquire_peer_guards(
     }
     g.insert(peer_id, cur + 1);
     drop(g);
-    let slot = PeerSlotGuard {
+    Ok(PeerSlotGuard {
         peer_id,
         counts: Arc::clone(peer_counts),
         slot_freed,
+        permit: Some(permit),
         access: None,
         conn_id: 0,
-    };
-    Ok((slot, permit))
+    })
 }
 
 #[derive(Clone)]
@@ -248,71 +247,4 @@ pub(crate) struct AcceptorCtx {
     pub(crate) slot_freed: Arc<Notify>,
     pub(crate) cfg: NetConfig,
     pub(crate) accept_tx: mpsc::Sender<PeerSession>,
-}
-
-pub(crate) async fn accept_replacing_oldest(
-    ctx: AcceptorCtx,
-    peer_id: NodeId,
-    conn: Connection,
-    issuers: &[NodeId],
-) {
-    // SECURITY: authenticate incoming peer BEFORE evicting any existing session.
-    let vt = match crate::handshake::host_handshake(
-        &conn,
-        issuers,
-        peer_id,
-        &ctx.revocations,
-        ctx.cfg.io_timeout(),
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => {
-            close_on_handshake_err(&conn, &e);
-            #[cfg(feature = "tracing")]
-            tracing::debug!(%peer_id, kind = ?e.kind(), "replace-oldest handshake rejected");
-            return;
-        }
-    };
-    if !ctx.access.is_peer_allowed(&peer_id) {
-        conn.close(REVOKED.into(), b"revoked");
-        return;
-    }
-    let evicted = ctx.access.evict_oldest_conn(&peer_id);
-    let wait_cap = ctx.cfg.io_timeout().min(std::time::Duration::from_secs(2));
-    let deadline = tokio::time::Instant::now() + wait_cap;
-    loop {
-        let notified = ctx.slot_freed.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if let Ok((mut slot, permit)) = acquire_peer_guards(
-            &ctx.peer_sem,
-            &ctx.peer_counts,
-            Some(Arc::clone(&ctx.slot_freed)),
-            ctx.cfg.max_per_peer(),
-            peer_id,
-        ) {
-            if !slot.attach_or_reject(&ctx.access, &conn) {
-                return;
-            }
-            let sess = PeerSession::start_host_verified(
-                ctx.revocations,
-                ctx.cfg,
-                peer_id,
-                vt,
-                conn,
-                permit,
-                slot,
-            );
-            let _ = ctx.accept_tx.send(sess).await;
-            return;
-        }
-        if !evicted
-            || tokio::time::Instant::now() >= deadline
-            || tokio::time::timeout_at(deadline, notified).await.is_err()
-        {
-            conn.close(CAPACITY_EXCEEDED.into(), b"capacity");
-            return;
-        }
-    }
 }

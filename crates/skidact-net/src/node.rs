@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 
 use crate::node_accept::{MAX_PENDING_HANDSHAKES, run_acceptor};
 use crate::node_access::{AcceptorCtx, AccessPolicy, acquire_peer_guards, sanitize_addr};
-use crate::rpc_state::{SessionGuards, ShutdownBarrier};
+use crate::rpc_state::ShutdownBarrier;
 use crate::{Invite, NetConfig, NetError, NetErrorKind, PeerAddr, PeerSession, TransportMode};
 
 const SKIDACT_ALPN: &[u8] = b"skidact/net/3";
@@ -226,10 +226,10 @@ impl NetNode {
         if !self.access.is_peer_allowed(&peer_id) {
             return Err(NetError::new(NetErrorKind::UnauthorizedPeer));
         }
-        let (mut slot, permit) = acquire_peer_guards(
+        let mut slot = acquire_peer_guards(
             &self.peer_sem,
             &self.peer_counts,
-            Some(Arc::clone(&self.slot_freed)),
+            Arc::clone(&self.slot_freed),
             self.cfg.max_per_peer(),
             peer_id,
         )?;
@@ -256,7 +256,7 @@ impl NetNode {
             peer_id,
             conn,
             local_ticket,
-            SessionGuards { permit, slot },
+            slot,
         )
         .await
     }

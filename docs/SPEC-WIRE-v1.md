@@ -1,6 +1,6 @@
 # Skidact Wire & Persistence Format Specification (v1)
 
-Status: Normative for `skidact-core` `1.0.0-rc.4` and `skidact-net` `1.0.0-rc.4`.
+Status: Normative for `skidact-core` `1.0.0-rc.5` and `skidact-net` `1.0.0-rc.5`.
 
 All multi-byte integers in binary formats are **little-endian** unless explicitly noted.
 

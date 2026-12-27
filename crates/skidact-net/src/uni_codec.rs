@@ -1,7 +1,7 @@
 use iroh::endpoint::{RecvStream, SendStream, WriteError};
 use skidact_core::SharedBytes;
 
-use crate::codec::{read_bounded_bytes, read_topic, write_framed_stream};
+use crate::codec::{read_bounded_bytes, read_topic, write_framed_stream, write_topic_prefix};
 
 pub(crate) const UNI_WIRE_VERSION: u8 = 1;
 pub(crate) const UNI_FLAGS_NONE: u8 = 0;
@@ -45,16 +45,13 @@ pub(crate) async fn write_uni_frame(
     payload: SharedBytes,
 ) -> Result<(), UniWriteError> {
     let topic_b = topic.as_bytes();
-    let topic_len =
+    let _ =
         u16::try_from(topic_b.len()).map_err(|_| UniWriteError::Other("topic too long".into()))?;
     let payload_len = u32::try_from(payload.len())
         .map_err(|_| UniWriteError::Other("payload too large".into()))?;
 
-    let mut hdr = Vec::with_capacity(1 + 1 + 2 + topic_b.len() + 8 + 4);
-    hdr.push(UNI_WIRE_VERSION);
-    hdr.push(UNI_FLAGS_NONE);
-    hdr.extend_from_slice(&topic_len.to_le_bytes());
-    hdr.extend_from_slice(topic_b);
+    let mut hdr = Vec::with_capacity(4 + topic_b.len() + 8 + 4);
+    write_topic_prefix(&mut hdr, UNI_WIRE_VERSION, UNI_FLAGS_NONE, topic_b);
     hdr.extend_from_slice(&seq.to_le_bytes());
     hdr.extend_from_slice(&payload_len.to_le_bytes());
 

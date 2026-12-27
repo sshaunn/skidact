@@ -3,6 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use skidact_core::auth::NodeId;
 use skidact_core::{SecretBytes, SharedBytes};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
@@ -178,6 +179,12 @@ impl PeerLink {
     #[must_use]
     pub fn state(&self) -> LinkState {
         self.state_rx.borrow().clone()
+    }
+
+    /// Returns the currently connected peer's `NodeId`, or `None` when disconnected.
+    #[must_use]
+    pub fn peer_id(&self) -> Option<NodeId> {
+        self.active_session().map(|s| s.peer_id())
     }
 
     #[must_use]

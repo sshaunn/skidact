@@ -6,6 +6,10 @@ fn err(msg: &str) -> StrictJsonError {
     StrictJsonError::with_detail(StrictJsonErrorKind::InvalidJson, msg.into())
 }
 
+fn unsafe_num() -> StrictJsonError {
+    StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber)
+}
+
 fn has_nonzero_significand(text: &str) -> bool {
     text.bytes()
         .take_while(|&b| b != b'e' && b != b'E')
@@ -220,15 +224,13 @@ impl<'a> Parser<'a> {
             .get(start..self.pos)
             .ok_or_else(|| err("number slice"))?;
         if is_float {
-            let f: f64 = text
-                .parse()
-                .map_err(|_| StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber))?;
+            let f: f64 = text.parse().map_err(|_| unsafe_num())?;
             if !f.is_finite() || f.abs() > MAX_SAFE_INT as f64 {
-                return Err(StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber));
+                return Err(unsafe_num());
             }
             if f == 0.0 {
                 if has_nonzero_significand(text) {
-                    return Err(StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber));
+                    return Err(unsafe_num());
                 }
                 return Ok(JsonVal::Int(0));
             }
@@ -237,11 +239,9 @@ impl<'a> Parser<'a> {
             }
             Ok(JsonVal::Float(f))
         } else {
-            let i: i64 = text
-                .parse()
-                .map_err(|_| StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber))?;
+            let i: i64 = text.parse().map_err(|_| unsafe_num())?;
             if !(-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&i) {
-                return Err(StrictJsonError::new(StrictJsonErrorKind::UnsafeNumber));
+                return Err(unsafe_num());
             }
             Ok(JsonVal::Int(i))
         }

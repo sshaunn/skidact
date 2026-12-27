@@ -37,7 +37,7 @@
    - **普通载荷 vs 秘密载荷物理隔离**：普通大载荷收发双向统一使用 `skidact-core::SharedBytes`（零三方依赖，内部三态 `Static` / `Slice(Arc<[u8]>)` / `Owner(Arc<dyn AsRef<[u8]> + Send + Sync>)` + `Range<usize>`，`From<Vec<u8>>` 走 `Owner` 零拷贝，`len() == as_slice().len()`，`try_slice -> Option` 零 panic，`Debug` 仅印长度摘要；`skidact-net` 内部直连 `bytes = "1"` 零拷贝桥接 `write_chunk`/`read_datagram`）；秘密载荷一律使用独占、非 `Copy`、Drop 自动清零、常量时间 `PartialEq`、脱敏 `Debug`、无 `Display`/无 `serde` 的 `SecretBytes`/`SecretString`。
 2. **铁律 2 [最小正交 Trait、分层错误与全链路脱敏]**：
    - 公开 Trait 严格二选一：**Sealed** 或 **最小正交 Open SPI**（`dyn`-compatible、`Arc`/`Box`/`&T` blanket impl、用可扩展 Request/Event 替代堆方法、禁止静默丢参默认实现与破坏 `dyn` 的裸 `async fn`、`1.x` 新增方法必带默认实现）。
-   - **分层错误**：宽错误（`AuthError`/`GateError`/`StrictJsonError`/`NetError`/`OsError`）采用不透明 `struct + #[non_exhaustive] ErrorKind (Copy + Eq + Hash) + Error::source() + 谓词`，不承诺 `Clone`/`PartialEq`/`serde`（跨状态通道广播如 `LinkState::Terminal` 包 `Arc<NetError>`）；强语义小分支错误（`RpcCallError`/`UniSendError`）保留轻量 `#[non_exhaustive] pub enum`。
+   - **分层错误**：宽错误（`AuthError`/`GateError`/`StrictJsonError`/`NetError`/`OsError`）与强语义小分支错误（`RpcCallError`/`UniSendError`）均采用不透明 `struct + #[non_exhaustive] *Kind (Copy + Eq + Hash) + Error::source() + 谓词`，不承诺 `Clone`/`PartialEq`/`serde`（跨状态通道广播如 `LinkState::Terminal` 包 `Arc<NetError>`；`RpcCallError`/`UniSendError` 搭配轻量 `#[non_exhaustive] pub enum RpcCallErrorKind` / `UniSendErrorKind`）。
    - `Debug`/`Display` 均严禁输出密钥/票据/Token/隐私剪贴板/敏感窗口标题，且声明 `Display` 文案不属于 SemVer 契约；安全谓词与纯构造/clamp 必标 `#[must_use]`。
 3. **铁律 3 [零三方依赖泄漏、特性可加与可观测性]**：
    - 公共签名与公共 Trait 实现零 `tokio`/`iroh`/`zeroize`/`serde_json`/`cidre` 泄漏；核心密码学与规范化免疫 Cargo feature unification（`skidact-core::canonical` 零 `serde_json` 依赖，纯 `&str` 接口）。

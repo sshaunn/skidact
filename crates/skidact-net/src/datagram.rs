@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use skidact_core::SharedBytes;
 use skidact_core::auth::{MAX_TOPIC_LEN, validate_topic_name};
 
-use crate::codec::from_bytes;
+use crate::codec::{from_bytes, write_topic_prefix};
 use crate::datagram_rx::DatagramQueue;
 use crate::rpc::{PeerSession, SessionState};
 use crate::uni_demux::{CloseDemuxOnDrop, TopicDemux};
@@ -25,21 +25,16 @@ fn encode_datagram(topic: &str, payload: &[u8], max_wire: usize) -> Result<Vec<u
         ));
     }
     let topic_b = topic.as_bytes();
-    let topic_len = u16::try_from(topic_b.len())
+    let _ = u16::try_from(topic_b.len())
         .map_err(|_| UniSendError::with_detail(UniSendErrorKind::NotSent, "topic too long"))?;
-    let total = 1usize
-        .saturating_add(1)
-        .saturating_add(2)
+    let total = 4usize
         .saturating_add(topic_b.len())
         .saturating_add(payload.len());
     if total > max_wire {
         return Err(UniSendError::new(UniSendErrorKind::PayloadTooLarge));
     }
     let mut out = Vec::with_capacity(total);
-    out.push(DGRAM_WIRE_VERSION);
-    out.push(DGRAM_FLAGS_NONE);
-    out.extend_from_slice(&topic_len.to_le_bytes());
-    out.extend_from_slice(topic_b);
+    write_topic_prefix(&mut out, DGRAM_WIRE_VERSION, DGRAM_FLAGS_NONE, topic_b);
     out.extend_from_slice(payload);
     Ok(out)
 }
@@ -65,6 +60,14 @@ fn decode_datagram(raw: bytes::Bytes) -> Option<(String, SharedBytes)> {
     Some((topic, payload))
 }
 
+fn datagram_payload_limit(mtu: Option<usize>, topic: &str) -> Option<usize> {
+    if !validate_topic_name(topic) {
+        return None;
+    }
+    let header = 4usize.saturating_add(topic.len());
+    mtu.and_then(|m| m.checked_sub(header))
+}
+
 impl PeerSession {
     /// Returns the peer's maximum raw QUIC datagram payload size, if datagrams are enabled.
     pub fn max_datagram_size(&self) -> Option<usize> {
@@ -73,17 +76,7 @@ impl PeerSession {
 
     /// Returns the maximum application payload size for a datagram sent on `topic`.
     pub fn max_datagram_payload_size(&self, topic: &str) -> Option<usize> {
-        if !validate_topic_name(topic) {
-            return None;
-        }
-        let header = 1usize
-            .saturating_add(1)
-            .saturating_add(2)
-            .saturating_add(topic.len());
-        self.state
-            .conn
-            .max_datagram_size()
-            .map(|mtu| mtu.saturating_sub(header))
+        datagram_payload_limit(self.state.conn.max_datagram_size(), topic)
     }
 
     /// Sends one unreliable QUIC datagram (RFC 9221) on `topic`.
@@ -164,4 +157,18 @@ async fn accept_datagrams(st: Arc<SessionState>) {
         }
     }
     st.dgram_demux.close_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mtu_smaller_than_header_returns_none() {
+        // Header for "topic.a" (len 7) is 4 + 7 = 11 bytes.
+        assert_eq!(datagram_payload_limit(Some(10), "topic.a"), None);
+        assert_eq!(datagram_payload_limit(Some(11), "topic.a"), Some(0));
+        assert_eq!(datagram_payload_limit(Some(20), "topic.a"), Some(9));
+        assert_eq!(datagram_payload_limit(None, "topic.a"), None);
+    }
 }

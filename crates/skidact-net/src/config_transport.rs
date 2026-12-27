@@ -31,6 +31,7 @@ impl fmt::Debug for NetConfig {
             .field("stream_timeout", &self.stream_timeout())
             .field("max_uni_streams", &self.max_uni_streams())
             .field("max_uni_bytes", &self.max_uni_bytes())
+            .field("max_uni_queue_bytes", &self.max_uni_queue_bytes())
             .field("uni_send_bytes_budget", &self.uni_send_bytes_budget())
             .field("datagram_buffer_bytes", &self.datagram_buffer_bytes())
             .field(

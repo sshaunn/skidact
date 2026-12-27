@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::Connection;
 use skidact_core::auth::{NodeId, RevocationSet, TicketId, VerifiedTicket};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::DisconnectReason;
@@ -12,7 +12,6 @@ use crate::NetConfig;
 use crate::codec::now_unix_s;
 use crate::datagram::DatagramDemux;
 use crate::error_codes::{EXPIRED, REVOKED};
-use crate::node_access::PeerSlotGuard;
 use crate::rpc::PeerSession;
 use crate::uni_demux::UniDemux;
 
@@ -64,11 +63,6 @@ impl ShutdownBarrier {
         let mut rx = self.done_rx.clone();
         let _ = rx.wait_for(|&done| done).await;
     }
-}
-
-pub(crate) struct SessionGuards {
-    pub(crate) permit: OwnedSemaphorePermit,
-    pub(crate) slot: PeerSlotGuard,
 }
 
 pub(crate) struct SessionState {

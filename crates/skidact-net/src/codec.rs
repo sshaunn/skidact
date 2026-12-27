@@ -1,7 +1,7 @@
 use iroh::endpoint::{Connection, RecvStream, SendStream, WriteError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{OwnedSemaphorePermit, watch};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::DisconnectReason;
@@ -41,7 +41,6 @@ pub(crate) async fn watch_session_ttl(
     revocations: Arc<RevocationSet>,
     mut shutdown_rx: watch::Receiver<bool>,
     closed_tx: watch::Sender<Option<DisconnectReason>>,
-    _permit: OwnedSemaphorePermit,
     _slot: PeerSlotGuard,
 ) {
     let (ticket_id, exp_unix_s) = ticket_meta;
@@ -140,6 +139,13 @@ pub(crate) async fn read_topic(recv: &mut RecvStream, len: usize) -> Result<Stri
     Ok(topic)
 }
 
+pub(crate) fn write_topic_prefix(buf: &mut Vec<u8>, ver: u8, flags: u8, topic_b: &[u8]) {
+    buf.push(ver);
+    buf.push(flags);
+    buf.extend_from_slice(&(topic_b.len() as u16).to_le_bytes());
+    buf.extend_from_slice(topic_b);
+}
+
 pub(crate) async fn write_request(
     send: &mut SendStream,
     service: &str,
@@ -147,10 +153,7 @@ pub(crate) async fn write_request(
 ) -> Result<(), String> {
     let svc_b = service.as_bytes();
     let mut hdr = Vec::with_capacity(4 + svc_b.len() + 4);
-    hdr.push(RPC_VER);
-    hdr.push(RPC_FLAGS_NONE);
-    hdr.extend_from_slice(&(svc_b.len() as u16).to_le_bytes());
-    hdr.extend_from_slice(svc_b);
+    write_topic_prefix(&mut hdr, RPC_VER, RPC_FLAGS_NONE, svc_b);
     hdr.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     write_framed_stream(send, &hdr, payload)
         .await

@@ -355,14 +355,15 @@ impl core::panic::unwind_safe::UnwindSafe for skidact_net::NetConfig
 pub struct skidact_net::NetError
 impl skidact_net::NetError
 pub fn skidact_net::NetError::auth_category(&self) -> core::option::Option<skidact_core::auth::error::AuthErrorKind>
-pub fn skidact_net::NetError::is_auth(&self) -> bool
-pub fn skidact_net::NetError::is_retryable(&self) -> bool
-pub fn skidact_net::NetError::new(skidact_net::NetErrorKind) -> Self
 impl skidact_net::NetError
 pub fn skidact_net::NetError::detail(&self) -> core::option::Option<&str>
 pub fn skidact_net::NetError::kind(&self) -> skidact_net::NetErrorKind
 pub fn skidact_net::NetError::with_detail(skidact_net::NetErrorKind, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn skidact_net::NetError::with_source(skidact_net::NetErrorKind, impl core::convert::Into<alloc::string::String>, impl core::error::Error + core::marker::Send + core::marker::Sync + 'static) -> Self
+impl skidact_net::NetError
+pub fn skidact_net::NetError::is_auth(&self) -> bool
+pub fn skidact_net::NetError::is_retryable(&self) -> bool
+pub fn skidact_net::NetError::new(skidact_net::NetErrorKind) -> Self
 impl core::convert::From<skidact_core::auth::error::AuthError> for skidact_net::NetError
 pub fn skidact_net::NetError::from(skidact_core::auth::error::AuthError) -> Self
 impl core::error::Error for skidact_net::NetError
@@ -445,6 +446,7 @@ pub async fn skidact_net::PeerLink::dial_with_refresh<F, Fut>(alloc::rcs::arc::A
 pub fn skidact_net::PeerLink::max_datagram_payload_size(&self, &str) -> core::option::Option<usize>
 pub fn skidact_net::PeerLink::max_datagram_size(&self) -> core::option::Option<usize>
 pub fn skidact_net::PeerLink::path_rtt(&self) -> core::option::Option<core::time::Duration>
+pub fn skidact_net::PeerLink::peer_id(&self) -> core::option::Option<skidact_core::auth::keypair::NodeId>
 pub fn skidact_net::PeerLink::send_datagram(&self, &str, &[u8]) -> core::result::Result<(), skidact_net::UniSendError>
 pub async fn skidact_net::PeerLink::send_uni(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>) -> core::result::Result<(), skidact_net::UniSendError>
 pub async fn skidact_net::PeerLink::send_uni_with_priority(&self, &str, impl core::convert::Into<skidact_core::bytes::SharedBytes>, i32) -> core::result::Result<(), skidact_net::UniSendError>
@@ -521,11 +523,12 @@ impl core::panic::unwind_safe::UnwindSafe for skidact_net::PeerSession
 pub struct skidact_net::RpcCallError
 impl skidact_net::RpcCallError
 pub fn skidact_net::RpcCallError::auth_category(&self) -> core::option::Option<skidact_core::auth::error::AuthErrorKind>
-pub fn skidact_net::RpcCallError::is_not_sent(&self) -> bool
-pub fn skidact_net::RpcCallError::is_outcome_unknown(&self) -> bool
 impl skidact_net::RpcCallError
 pub fn skidact_net::RpcCallError::detail(&self) -> core::option::Option<&str>
 pub fn skidact_net::RpcCallError::kind(&self) -> skidact_net::RpcCallErrorKind
+impl skidact_net::RpcCallError
+pub fn skidact_net::RpcCallError::is_not_sent(&self) -> bool
+pub fn skidact_net::RpcCallError::is_outcome_unknown(&self) -> bool
 impl core::error::Error for skidact_net::RpcCallError
 pub fn skidact_net::RpcCallError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
 impl core::fmt::Debug for skidact_net::RpcCallError

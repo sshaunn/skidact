@@ -16,6 +16,12 @@ use crate::error_codes::{
     BAD_REQUEST, PAYLOAD_TOO_LARGE, RATE_LIMITED, REVOKED, TIMEOUT_OR_CANCEL,
 };
 use crate::rpc::{PeerSession, SessionState, UNI_PRIORITY};
+use crate::uni_codec::{
+    UniHeaderError, UniWriteError, read_uni_header, read_uni_payload, write_uni_frame,
+};
+use crate::uni_demux::CloseDemuxOnDrop;
+
+pub use crate::uni_queue::{UniBackpressure, UniFrame, UniReceiver};
 
 fn map_try_acquire<T>(res: Result<T, TryAcquireError>) -> Result<T, UniSendError> {
     res.map_err(|e| match e {
@@ -34,19 +40,16 @@ async fn acquire_or_closed<T, E>(
         r = fut => r.map_err(|_| UniSendError::new(UniSendErrorKind::Closed)),
     }
 }
-use crate::uni_codec::{
-    UniHeaderError, UniWriteError, read_uni_header, read_uni_payload, write_uni_frame,
-};
-use crate::uni_demux::CloseDemuxOnDrop;
 
-pub use crate::uni_queue::{UniBackpressure, UniFrame, UniReceiver};
-
-struct ResetOnDrop(Option<SendStream>);
+struct ResetOnDrop {
+    send: SendStream,
+    completed: bool,
+}
 
 impl Drop for ResetOnDrop {
     fn drop(&mut self) {
-        if let Some(mut s) = self.0.take() {
-            let _ = s.reset(TIMEOUT_OR_CANCEL.into());
+        if !self.completed {
+            let _ = self.send.reset(TIMEOUT_OR_CANCEL.into());
         }
     }
 }
@@ -99,22 +102,22 @@ async fn send_uni_with_permits(
         Err(_) => return Err(UniSendError::new(UniSendErrorKind::Timeout)),
     };
     let _ = send.set_priority(priority);
-    let mut guard = ResetOnDrop(Some(send));
-    let Some(send_ref) = guard.0.as_mut() else {
-        return Err(UniSendError::new(UniSendErrorKind::Closed));
+    let mut guard = ResetOnDrop {
+        send,
+        completed: false,
     };
     match timeout(
         st.cfg.stream_timeout(),
-        write_uni_frame(send_ref, topic, seq, payload),
+        write_uni_frame(&mut guard.send, topic, seq, payload),
     )
     .await
     {
         Ok(Ok(())) => {
-            guard.0 = None;
+            guard.completed = true;
             Ok(())
         }
         Ok(Err(UniWriteError::Stopped(code))) => {
-            guard.0 = None;
+            guard.completed = true;
             let kind = match code {
                 REVOKED => UniSendErrorKind::UnauthorizedTopic,
                 RATE_LIMITED => UniSendErrorKind::QueueFull,

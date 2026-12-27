@@ -11,7 +11,7 @@ use crate::{NetError, NetErrorKind};
 
 pub(crate) const WIRE_VER: u8 = 2;
 pub(crate) const MAX_INVITE_BYTES: usize = 8192;
-const MAX_RELAYS: usize = 4;
+pub(crate) const MAX_RELAYS: usize = 4;
 const MAX_IPS: usize = 16;
 const MAX_RELAY_URL_LEN: usize = 256;
 const ADDR_PREFIX: &str = "skaddr2_";
@@ -28,7 +28,33 @@ pub(crate) struct PeerAddrWire {
     pub(crate) addrs: Vec<String>,
 }
 
-pub(crate) fn encode_addr_parts(
+impl PeerAddrWire {
+    pub(crate) fn from_endpoint_addr(
+        addr: &EndpointAddr,
+        allow_private_relays: bool,
+    ) -> Result<Self, NetError> {
+        let (node_id, relays, addrs) = encode_addr_parts(addr, allow_private_relays)?;
+        Ok(Self {
+            v: WIRE_VER,
+            node_id,
+            relays,
+            addrs,
+        })
+    }
+
+    pub(crate) fn into_peer_addr(
+        self,
+        allow_private_relays: bool,
+        bad_ver_msg: &str,
+    ) -> Result<PeerAddr, NetError> {
+        if self.v != WIRE_VER {
+            return Err(NetError::proto(bad_ver_msg));
+        }
+        parse_endpoint_addr(&self.node_id, self.relays, self.addrs, allow_private_relays)
+    }
+}
+
+fn encode_addr_parts(
     addr: &EndpointAddr,
     allow_private_relays: bool,
 ) -> Result<(String, Vec<String>, Vec<String>), NetError> {
@@ -115,7 +141,7 @@ pub(crate) fn build_endpoint_addr(
     )))
 }
 
-pub(crate) fn parse_endpoint_addr(
+fn parse_endpoint_addr(
     node_id_hex: &str,
     relays: Vec<String>,
     raw_addrs: Vec<String>,
@@ -164,13 +190,7 @@ impl PeerAddr {
     }
 
     pub fn encode_with_options(&self, allow_private_relays: bool) -> Result<String, NetError> {
-        let (node_id, relays, addrs) = encode_addr_parts(&self.0, allow_private_relays)?;
-        let wire = PeerAddrWire {
-            v: WIRE_VER,
-            node_id,
-            relays,
-            addrs,
-        };
+        let wire = PeerAddrWire::from_endpoint_addr(&self.0, allow_private_relays)?;
         encode_b64_json(ADDR_PREFIX, &wire, "peer addr exceeds max bytes")
     }
 
@@ -181,9 +201,6 @@ impl PeerAddr {
 
     pub fn decode_with_options(raw: &str, allow_private_relays: bool) -> Result<Self, NetError> {
         let wire: PeerAddrWire = decode_b64_json(raw, ADDR_PREFIX)?;
-        if wire.v != WIRE_VER {
-            return Err(NetError::proto("bad peer addr header"));
-        }
-        parse_endpoint_addr(&wire.node_id, wire.relays, wire.addrs, allow_private_relays)
+        wire.into_peer_addr(allow_private_relays, "bad peer addr header")
     }
 }

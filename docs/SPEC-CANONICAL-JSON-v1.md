@@ -1,6 +1,6 @@
 # Skidact Canonical JSON v1 & Action Digest Specification
 
-Status: Normative for `skidact-core` `1.0.0-rc.3` (`feature = "canonical"`).
+Status: Normative for `skidact-core` `1.0.0-rc.5` (`feature = "canonical"`).
 
 `Skidact Canonical JSON v1` is a strict profile of **RFC 8785 (JCS)** designed for deterministic cross-language hashing and capability binding.
 

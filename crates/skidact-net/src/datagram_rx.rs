@@ -22,6 +22,19 @@ pub(crate) struct FrameQueueInner<T, E = ()> {
     pub(crate) ext: E,
 }
 
+impl<T: QueuedSize, E> FrameQueueInner<T, E> {
+    pub(crate) fn pop_front(&mut self) -> Option<T> {
+        let frame = self.buf.pop_front()?;
+        self.queued_bytes = self.queued_bytes.saturating_sub(frame.byte_len());
+        Some(frame)
+    }
+
+    pub(crate) fn push_back(&mut self, frame: T) {
+        self.queued_bytes = self.queued_bytes.saturating_add(frame.byte_len());
+        self.buf.push_back(frame);
+    }
+}
+
 pub(crate) struct FrameQueue<T, E = ()> {
     inner: Mutex<FrameQueueInner<T, E>>,
     capacity: usize,
@@ -126,8 +139,7 @@ impl<T: QueuedSize, E> FrameQueue<T, E> {
                 let Ok(mut g) = self.inner.lock() else {
                     return None;
                 };
-                if let Some(frame) = g.buf.pop_front() {
-                    g.queued_bytes = g.queued_bytes.saturating_sub(frame.byte_len());
+                if let Some(frame) = g.pop_front() {
                     return Some(frame);
                 }
                 if g.closed {
@@ -139,10 +151,7 @@ impl<T: QueuedSize, E> FrameQueue<T, E> {
     }
 
     pub(crate) fn try_recv(&self) -> Option<T> {
-        let mut g = self.inner.lock().ok()?;
-        let frame = g.buf.pop_front()?;
-        g.queued_bytes = g.queued_bytes.saturating_sub(frame.byte_len());
-        Some(frame)
+        self.inner.lock().ok()?.pop_front()
     }
 }
 
@@ -150,13 +159,10 @@ impl<T: QueuedSize> FrameQueue<T, ()> {
     pub(crate) fn push_drop_oldest(&self, frame: T) -> bool {
         self.push_with(|g, cap, _, dropped| {
             if g.buf.len() >= cap {
-                if let Some(old) = g.buf.pop_front() {
-                    g.queued_bytes = g.queued_bytes.saturating_sub(old.byte_len());
-                }
+                let _ = g.pop_front();
                 dropped.fetch_add(1, Ordering::Relaxed);
             }
-            g.queued_bytes = g.queued_bytes.saturating_add(frame.byte_len());
-            g.buf.push_back(frame);
+            g.push_back(frame);
             Some(true)
         })
     }

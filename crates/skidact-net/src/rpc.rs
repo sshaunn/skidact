@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -16,9 +16,9 @@ use crate::codec::{
 use crate::config::MAX_RPC_BYTES;
 use crate::datagram::DatagramDemux;
 use crate::error_codes::handshake_close_code;
-use crate::handshake::{client_handshake, host_handshake};
+use crate::handshake::client_handshake;
 use crate::node_access::PeerSlotGuard;
-use crate::rpc_state::{SessionGuards, ShutdownBarrier};
+use crate::rpc_state::ShutdownBarrier;
 pub(crate) use crate::rpc_state::{SessionState, TicketCheck};
 use crate::uni_demux::{DemuxQueue, TopicDemux, UniDemux};
 use crate::{NetConfig, NetError, RpcCallError, RpcCallErrorKind};
@@ -78,7 +78,7 @@ impl PeerSession {
         peer_id: NodeId,
         conn: Connection,
         local_ticket: SecretBytes,
-        guards: SessionGuards,
+        slot: PeerSlotGuard,
     ) -> Result<Self, NetError> {
         if let Err(e) = client_handshake(&conn, &local_ticket, cfg.io_timeout()).await {
             close_on_handshake_err(&conn, &e);
@@ -103,34 +103,6 @@ impl PeerSession {
             peer_id,
             (None, local_vt),
             conn,
-            guards,
-        ))
-    }
-
-    pub(crate) async fn start_host(
-        revocations: Arc<RevocationSet>,
-        cfg: NetConfig,
-        issuers: &[NodeId],
-        peer_id: NodeId,
-        conn: Connection,
-        permit: OwnedSemaphorePermit,
-        slot: PeerSlotGuard,
-    ) -> Result<Self, NetError> {
-        let vt = match host_handshake(&conn, issuers, peer_id, &revocations, cfg.io_timeout()).await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                close_on_handshake_err(&conn, &e);
-                return Err(e);
-            }
-        };
-        Ok(Self::start_host_verified(
-            revocations,
-            cfg,
-            peer_id,
-            vt,
-            conn,
-            permit,
             slot,
         ))
     }
@@ -141,17 +113,9 @@ impl PeerSession {
         peer_id: NodeId,
         vt: VerifiedTicket,
         conn: Connection,
-        permit: OwnedSemaphorePermit,
         slot: PeerSlotGuard,
     ) -> Self {
-        Self::spawn_lifecycle(
-            revocations,
-            cfg,
-            peer_id,
-            (Some(vt), None),
-            conn,
-            SessionGuards { permit, slot },
-        )
+        Self::spawn_lifecycle(revocations, cfg, peer_id, (Some(vt), None), conn, slot)
     }
 
     fn spawn_lifecycle(
@@ -160,7 +124,7 @@ impl PeerSession {
         peer_id: NodeId,
         tickets: (Option<VerifiedTicket>, Option<VerifiedTicket>),
         conn: Connection,
-        guards: SessionGuards,
+        slot: PeerSlotGuard,
     ) -> Self {
         let (peer_vt, local_vt) = tickets;
         let (closed_tx, closed_rx) = watch::channel(None);
@@ -195,8 +159,7 @@ impl PeerSession {
             revocations,
             shutdown_rx,
             closed_tx,
-            guards.permit,
-            guards.slot,
+            slot,
         ));
         Self {
             state,

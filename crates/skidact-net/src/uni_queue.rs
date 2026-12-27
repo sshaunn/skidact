@@ -158,25 +158,19 @@ impl UniQueue {
                         g.ext.max_seen.insert(frame.topic.clone(), frame.seq);
                     }
                     while g.buf.len() >= cap || g.queued_bytes.saturating_add(flen) > max_bytes {
-                        if let Some(old) = g.buf.pop_front() {
-                            g.queued_bytes = g.queued_bytes.saturating_sub(old.byte_len());
-                        }
+                        let _ = g.pop_front();
                         dropped.fetch_add(1, Ordering::Relaxed);
                     }
-                    g.queued_bytes = g.queued_bytes.saturating_add(flen);
-                    g.buf.push_back(frame);
-                    Some(true)
                 }
                 UniBackpressure::DropNewest { .. } => {
                     if g.buf.len() >= cap || g.queued_bytes.saturating_add(flen) > max_bytes {
                         dropped.fetch_add(1, Ordering::Relaxed);
                         return None;
                     }
-                    g.queued_bytes = g.queued_bytes.saturating_add(flen);
-                    g.buf.push_back(frame);
-                    Some(true)
                 }
             }
+            g.push_back(frame);
+            Some(true)
         })
     }
 

@@ -106,7 +106,10 @@ impl NetConfig {
 
     #[must_use]
     pub fn with_relay_urls(mut self, relay_urls: Vec<String>) -> Self {
-        self.relay_urls = relay_urls;
+        self.relay_urls = relay_urls
+            .into_iter()
+            .take(crate::peer_addr::MAX_RELAYS)
+            .collect();
         self
     }
 

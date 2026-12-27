@@ -189,9 +189,37 @@ def verify_vectors(compat_dir: pathlib.Path) -> None:
                 f"expected {item['error']} for {item['input']!r}, got {got!r}"
             )
 
-    # 2. Schema hash hex format check (64 lowercase hex chars)
+    # 2. Schema hash & action digest hex format checks
     sh_hex = data["blake3_schema_hash"]["expected_hex"]
     assert re.fullmatch(r"[0-9a-f]{64}", sh_hex), f"invalid hex: {sh_hex}"
+
+    ad = data["blake3_action_digest"]
+    assert re.fullmatch(r"[0-9a-f]{64}", ad["peer_hex"])
+    assert re.fullmatch(r"[0-9a-f]{64}", ad["schema_hash_hex"])
+    assert re.fullmatch(r"[0-9a-f]{64}", ad["expected_hex"])
+    assert ad["expected_topic"] == f"a.{ad['expected_hex']}"
+
+    # 2b. SKTK v2 binary layout check
+    tk = data["sktk_v2"]
+    tk_bytes = bytes.fromhex(tk["raw_hex"])
+    assert tk_bytes[:4] == tk["magic"].encode("ascii")
+    assert tk_bytes[4] == tk["version"] == 2
+    assert tk_bytes[5] == tk["flags"]
+    assert tk_bytes[6:8] == b"\x00\x00"
+    assert tk_bytes[8:40].hex() == tk["issuer_pub_hex"]
+    assert tk_bytes[40:72].hex() == tk["subject_pub_hex"]
+    assert tk_bytes[72:88].hex() == tk["ticket_id_hex"]
+    issued_at, expires_at, topic_count = struct.unpack("<QQB", tk_bytes[88:105])
+    assert issued_at == tk["issued_at"]
+    assert expires_at == tk["expires_at"]
+    assert topic_count == len(tk["topics"])
+    off = 105
+    for topic in tk["topics"]:
+        tlen = tk_bytes[off]
+        off += 1
+        assert tk_bytes[off : off + tlen].decode("utf-8") == topic
+        off += tlen
+    assert len(tk_bytes) - off == 64, "SKTK v2 must end with 64-byte Ed25519 signature"
 
     # 3. Binary fixtures & CRC32C checks
     fixtures = data["fixtures"]
@@ -230,6 +258,22 @@ def verify_vectors(compat_dir: pathlib.Path) -> None:
     assert re.fullmatch(r"[0-9a-f]{64}", addr_obj["node_id"])
     assert isinstance(addr_obj["relays"], list) and len(addr_obj["relays"]) <= 4
     assert isinstance(addr_obj["addrs"], list) and len(addr_obj["addrs"]) <= 16
+
+    # 5. skinv2_ base64url-nopad format check
+    skinv2 = data["formats"]["skinv2_sample"]
+    assert skinv2.startswith("skinv2_")
+    inv_b64 = skinv2[len("skinv2_") :]
+    assert "=" not in inv_b64, "base64url must be unpadded"
+    inv_padded = inv_b64 + ("=" * ((4 - len(inv_b64) % 4) % 4))
+    inv_obj = json.loads(base64.urlsafe_b64decode(inv_padded).decode("utf-8"))
+    assert inv_obj["v"] == 2
+    assert re.fullmatch(r"[0-9a-f]{64}", inv_obj["node_id"])
+    assert isinstance(inv_obj["relays"], list) and len(inv_obj["relays"]) <= 4
+    assert isinstance(inv_obj["addrs"], list) and len(inv_obj["addrs"]) <= 16
+    tk_b64 = inv_obj["ticket"]
+    assert "=" not in tk_b64, "ticket base64url must be unpadded"
+    tk_padded = tk_b64 + ("=" * ((4 - len(tk_b64) % 4) % 4))
+    assert base64.urlsafe_b64decode(tk_padded) == tk_bytes
 
     print("verify_vectors.py: all checks passed")
 

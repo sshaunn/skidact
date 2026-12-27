@@ -747,3 +747,173 @@ async fn p2_13_uni_payload_exceeding_queue_max_bytes_rejected_before_read() {
         h.close().await;
     }
 }
+
+#[tokio::test]
+async fn p2_6_replacement_at_max_peers_1_wakes_immediately() {
+    let a_kp = NodeKeypair::generate().unwrap();
+    let b_kp = NodeKeypair::generate().unwrap();
+    let a = Arc::new(
+        NetNode::bind(
+            &a_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(a_kp.id())
+                .with_ticket_issuer(b_kp.id())
+                .with_allow_peers(vec![b_kp.id()])
+                .with_max_peers(1)
+                .with_max_per_peer(1)
+                .with_replace_oldest_on_peer_limit(true)
+                .with_io_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap(),
+    );
+    let b = Arc::new(
+        NetNode::bind(
+            &b_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(a_kp.id())
+                .with_allow_peers(vec![a_kp.id()])
+                .with_max_per_peer(2),
+        )
+        .await
+        .unwrap(),
+    );
+
+    let t_now = now_s();
+    let ticket_a_to_b = UnverifiedTicket::issue(
+        &a_kp,
+        a_kp.id(),
+        random_ticket_id().unwrap(),
+        t_now.saturating_sub(5),
+        t_now + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let b_addr = b.peer_addr();
+    let (b_accept, a_out) = tokio::join!(b.accept_peer(), a.connect_peer(&b_addr, ticket_a_to_b));
+    let b_accept = b_accept.unwrap();
+    let a_out = a_out.unwrap();
+
+    // A's global max_peers=1 permit and max_per_peer=1 slot are both held by `a_out`.
+    // B dials A; A must evict `a_out`, drop its Semaphore permit before notify_waiters(),
+    // and wake `accept_replacing_oldest` immediately (< 250ms, not 2s stall).
+    let ticket_b_to_a = UnverifiedTicket::issue(
+        &b_kp,
+        b_kp.id(),
+        random_ticket_id().unwrap(),
+        t_now.saturating_sub(5),
+        t_now + 60,
+        0,
+        vec!["mcp".into()],
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let a_addr = a.peer_addr();
+    let (a_in, b_out) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(a.accept_peer(), b.connect_peer(&a_addr, ticket_b_to_a))
+    })
+    .await
+    .expect("join a_in/b_out timed out");
+    let elapsed = started.elapsed();
+    let a_in = a_in.unwrap();
+    let b_out = b_out.unwrap();
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "replacement at max_peers=1 took {elapsed:?}, expected < 250ms"
+    );
+
+    a_in.serve(|_p, _s, body| async move { Ok(body) });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), b_out.call("mcp", b"ok".to_vec()))
+            .await
+            .expect("call timed out")
+            .unwrap()
+            .as_slice(),
+        b"ok"
+    );
+
+    for sess in [a_out, b_accept, a_in, b_out] {
+        tokio::time::timeout(Duration::from_secs(2), sess.shutdown())
+            .await
+            .expect("sess shutdown");
+    }
+    if let Ok(n) = Arc::try_unwrap(a) {
+        tokio::time::timeout(Duration::from_secs(2), n.close())
+            .await
+            .expect("a close");
+    }
+    if let Ok(n) = Arc::try_unwrap(b) {
+        tokio::time::timeout(Duration::from_secs(2), n.close())
+            .await
+            .expect("b close");
+    }
+}
+
+#[tokio::test]
+async fn peer_link_peer_id_tracks_connection_state() {
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let host = Arc::new(
+        NetNode::bind(
+            &host_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_ticket_issuer(host_kp.id())
+                .with_allow_peers(vec![client_kp.id()]),
+        )
+        .await
+        .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(
+            &client_kp,
+            Arc::new(RevocationSet::new()),
+            NetConfig::default()
+                .with_transport_mode(TransportMode::DirectAndRelay)
+                .with_allow_peers(vec![host_kp.id()]),
+        )
+        .await
+        .unwrap(),
+    );
+    let inv_s = host
+        .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+        .unwrap();
+    let inv = Invite::decode(inv_s.expose_str()).unwrap();
+    let accept_task = tokio::spawn({
+        let host = Arc::clone(&host);
+        async move { host.accept_peer().await.unwrap() }
+    });
+    let link = PeerLink::dial_invite(Arc::clone(&client), &inv)
+        .await
+        .unwrap();
+    let hsess = accept_task.await.unwrap();
+    assert_eq!(link.peer_id(), Some(host_kp.id()));
+
+    link.shutdown().await;
+    // After shutdown completes, dial_loop clears session_tx to None.
+    assert_eq!(link.peer_id(), None);
+
+    hsess.shutdown().await;
+    drop(hsess);
+    if let Ok(n) = Arc::try_unwrap(host) {
+        n.close().await;
+    }
+    if let Ok(n) = Arc::try_unwrap(client) {
+        n.close().await;
+    }
+}
+
+#[test]
+fn relay_urls_capped_at_max_relays() {
+    let urls: Vec<String> = (0..6)
+        .map(|i| format!("https://relay{i}.example.com"))
+        .collect();
+    let cfg = NetConfig::default().with_relay_urls(urls);
+    assert_eq!(cfg.relay_urls().len(), 4);
+}

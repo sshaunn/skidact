@@ -77,8 +77,7 @@ fn rop_sticky(g: u128, cp: u64, shift: i32) -> u64 {
     let s64 = (shift - 64) as u32;
     let quot = (p1 >> s64) as u64;
     let sticky_hi = (p1 & ((1u128 << s64) - 1)) != 0;
-    let sticky_lo = (p0 as u64) != 0;
-    quot | u64::from(sticky_hi || sticky_lo)
+    quot | u64::from(sticky_hi)
 }
 
 fn count_digits(mut v: u64) -> i32 {
@@ -127,7 +126,7 @@ pub(super) fn schubfach_f64(v: f64) -> (u64, i32) {
 
     let s = vb >> 2;
     let (mut digits, mut k_out) = 'pick: {
-        if s >= 100 {
+        if s >= 10 {
             let sp10 = 10 * (s / 10);
             let tp10 = sp10 + 10;
             let upin = (sp10 << 2) >= lower;
@@ -173,6 +172,20 @@ mod tests {
         assert_eq!(fmt(-0.0), "0");
         assert_eq!(fmt(0.0), "0");
         assert_eq!(fmt(5e-324), "5e-324");
+        assert_eq!(fmt(5e-323), "5e-323");
+        assert_eq!(fmt(1e-322), "1e-322");
+        assert_eq!(
+            fmt(f64::from_bits(0x4370_0000_0000_0029)),
+            "72057594037928590"
+        );
+        assert_eq!(
+            fmt(f64::from_bits(0x437f_ffff_ffff_fffb)),
+            "144115188075855790"
+        );
+        assert_eq!(
+            fmt(f64::from_bits(0x437f_ffff_ffff_fffc)),
+            "144115188075855800"
+        );
         assert_eq!(fmt(f64::MIN_POSITIVE), "2.2250738585072014e-308");
         assert_eq!(fmt(1e-6), "0.000001");
         assert_eq!(

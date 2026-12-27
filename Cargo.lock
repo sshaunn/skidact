@@ -3326,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-core"
-version = "1.0.0-rc.4"
+version = "1.0.0-rc.5"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -3339,7 +3339,7 @@ dependencies = [
 
 [[package]]
 name = "skidact-net"
-version = "1.0.0-rc.4"
+version = "1.0.0-rc.5"
 dependencies = [
  "bytes",
  "data-encoding",
