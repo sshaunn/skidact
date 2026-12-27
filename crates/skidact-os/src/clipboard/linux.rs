@@ -12,8 +12,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use crate::clipboard::linux_x11::{
-    Atoms, TransferMap, clear_transfers, create_hidden_window, owner_loop, parse_targets_formats,
-    read_owner_tag, read_x11_selection,
+    Atoms, OwnerLoopCtx, TransferMap, clear_transfers, create_hidden_window, owner_loop,
+    parse_targets_formats, read_owner_tag, read_x11_selection,
 };
 use crate::clipboard::{
     Clipboard, ClipboardEntry, ClipboardFormats, ClipboardRead, ClipboardRevision,
@@ -67,7 +67,18 @@ impl Inner {
         let (to, ts) = (we_own.clone(), stop.clone());
         let thread = std::thread::Builder::new()
             .name("skidact-x11-clipboard".into())
-            .spawn(move || owner_loop(tc, owner_win, atoms, te, tt, tr, to, ts))
+            .spawn(move || {
+                owner_loop(OwnerLoopCtx {
+                    conn: tc,
+                    owner_win,
+                    atoms,
+                    entries: te,
+                    transfers: tt,
+                    revision: tr,
+                    we_own: to,
+                    stop: ts,
+                });
+            })
             .map_err(|e| OsError::action_failed(format!("spawn clipboard thread: {e}")))?;
 
         Ok(Self {

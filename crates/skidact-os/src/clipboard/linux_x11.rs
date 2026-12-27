@@ -109,16 +109,28 @@ pub(crate) fn create_hidden_window(conn: &RustConnection, root: u32) -> Result<u
     Ok(win)
 }
 
-pub(crate) fn owner_loop(
-    conn: Arc<RustConnection>,
-    owner_win: u32,
-    atoms: Atoms,
-    entries: Arc<Mutex<Vec<ClipboardEntry>>>,
-    transfers: Arc<Mutex<TransferMap>>,
-    revision: Arc<AtomicU64>,
-    we_own: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
-) {
+pub(crate) struct OwnerLoopCtx {
+    pub(crate) conn: Arc<RustConnection>,
+    pub(crate) owner_win: u32,
+    pub(crate) atoms: Atoms,
+    pub(crate) entries: Arc<Mutex<Vec<ClipboardEntry>>>,
+    pub(crate) transfers: Arc<Mutex<TransferMap>>,
+    pub(crate) revision: Arc<AtomicU64>,
+    pub(crate) we_own: Arc<AtomicBool>,
+    pub(crate) stop: Arc<AtomicBool>,
+}
+
+pub(crate) fn owner_loop(ctx: OwnerLoopCtx) {
+    let OwnerLoopCtx {
+        conn,
+        owner_win,
+        atoms,
+        entries,
+        transfers,
+        revision,
+        we_own,
+        stop,
+    } = ctx;
     while !stop.load(Ordering::Acquire) {
         let Ok(ev) = conn.wait_for_event() else { break };
         let now = Instant::now();
