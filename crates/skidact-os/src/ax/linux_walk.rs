@@ -9,7 +9,7 @@ use super::linux_atspi::{
     STATE_SELECTED, STATE_SENSITIVE, get_children, has_state, proxy, read_actions, read_extents,
     read_prop_str,
 };
-use crate::CoordinateSpace;
+use super::linux_atspi_win::atspi_bounds_and_space;
 use crate::ax::linux_actions::handle_perform;
 use crate::ax::linux_win::{find_window_root, focused_app_pid_impl, list_windows_impl};
 use crate::ax::worker::AxBackend;
@@ -19,6 +19,7 @@ use crate::ax::{
     sanitize_text, walk_and_snapshot,
 };
 use crate::error::OsError;
+use crate::{CoordUnit, CoordinateSpace};
 
 const WALK_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -51,6 +52,11 @@ impl AxBackend for LinuxAxBackend {
         call_cancel: &AtomicBool,
     ) -> Result<AxSnapshot, OsError> {
         let (conn, (bus, path)) = with_reconnect(&mut self.state, |c| find_window_root(c, window))?;
+        let coord_space = if window.parse_atspi().is_some() {
+            atspi_bounds_and_space(&conn, &bus, &path, window).1
+        } else {
+            CoordinateSpace::virtual_physical()
+        };
         Ok(snap_root(
             &mut self.state,
             &conn,
@@ -58,6 +64,7 @@ impl AxBackend for LinuxAxBackend {
             (&bus, &path),
             bounds,
             (filter, false),
+            coord_space,
             call_cancel,
         ))
     }
@@ -69,6 +76,11 @@ impl AxBackend for LinuxAxBackend {
         call_cancel: &AtomicBool,
     ) -> Result<AxSnapshot, OsError> {
         let (conn, bus, path, window) = resolve_and_verify_handle(&mut self.state, handle)?;
+        let coord_space = if window.parse_atspi().is_some() {
+            CoordinateSpace::window(window.clone(), CoordUnit::LogicalPoints)
+        } else {
+            CoordinateSpace::virtual_physical()
+        };
         Ok(snap_root(
             &mut self.state,
             &conn,
@@ -76,6 +88,7 @@ impl AxBackend for LinuxAxBackend {
             (&bus, &path),
             bounds,
             (None, true),
+            coord_space,
             call_cancel,
         ))
     }
@@ -288,6 +301,7 @@ fn snap_root(
     (bus, path): (&str, &str),
     bounds: AxBounds,
     (filter, merge): (Option<&AxFilter>, bool),
+    coord_space: CoordinateSpace,
     call_cancel: &AtomicBool,
 ) -> AxSnapshot {
     let cancel = Arc::clone(&state.inner.cancel);
@@ -298,7 +312,7 @@ fn snap_root(
         &mut state.inner.epoch,
         &state.inner.config,
     )
-    .with_coordinate_space(CoordinateSpace::virtual_physical())
+    .with_coordinate_space(coord_space)
     .with_abort(Instant::now() + WALK_DEADLINE, &cancel, call_cancel);
     walk_and_snapshot(
         &LinuxWalkBackend { conn },

@@ -117,8 +117,8 @@ jobs:
           print(f"Validated CycloneDX SBOM ({len(parsed['components'])} components) at {out_path}")
           PY
       - run: make deny
-      - name: Install headless X11, AT-SPI2, and GTK3 runtime packages
-        run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0 python3-tk
+      - name: Install headless X11, Wayland, AT-SPI2, and GTK3 runtime packages
+        run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0 python3-tk weston
       - name: Run headless Linux live-app TCK and workspace coverage
         run: |
           xvfb-run -a dbus-run-session -- bash -c '
@@ -136,6 +136,42 @@ jobs:
             sleep 1
             cargo test -p skidact-os --all-features --test live_linux -- --nocapture
             cargo llvm-cov --workspace --all-features --fail-under-lines 80
+          '
+      - name: Run headless Linux Wayland AT-SPI2 live test (weston)
+        run: |
+          dbus-run-session -- bash -c '
+            set -euo pipefail
+            unset DISPLAY
+            export XDG_RUNTIME_DIR
+            XDG_RUNTIME_DIR="$(mktemp -d)"
+            chmod 700 "$XDG_RUNTIME_DIR"
+            cleanup() {
+              rm -rf "$XDG_RUNTIME_DIR"
+            }
+            trap cleanup EXIT
+            if [ -x /usr/libexec/at-spi-bus-launcher ]; then
+              LAUNCHER=/usr/libexec/at-spi-bus-launcher
+            elif [ -x /usr/lib/at-spi2-core/at-spi-bus-launcher ]; then
+              LAUNCHER=/usr/lib/at-spi2-core/at-spi-bus-launcher
+            else
+              echo "at-spi-bus-launcher not found" >&2
+              exit 1
+            fi
+            "$LAUNCHER" --launch-immediately >/dev/null 2>&1 &
+            weston --backend=headless --width=1024 --height=768 --socket=wayland-0 >/dev/null 2>&1 &
+            for _ in $(seq 1 50); do
+              if [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+                break
+              fi
+              sleep 0.1
+            done
+            if [ ! -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+              echo "weston wayland-0 socket did not appear" >&2
+              exit 1
+            fi
+            export WAYLAND_DISPLAY=wayland-0
+            export GDK_BACKEND=wayland GTK_MODULES=gail:atk-bridge NO_AT_BRIDGE=0 SKIDACT_REQUIRE_LIVE_WAYLAND=1
+            cargo test -p skidact-os --all-features --test live_linux live_linux_wayland_atspi_window_and_snapshot -- --nocapture
           '
       - run: cargo llvm-cov --manifest-path adapters/skidact-mcp/Cargo.toml --fail-under-lines 80
 

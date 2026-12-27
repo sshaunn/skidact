@@ -5,6 +5,8 @@ mod linux_actions;
 #[cfg(target_os = "linux")]
 mod linux_atspi;
 #[cfg(target_os = "linux")]
+mod linux_atspi_win;
+#[cfg(target_os = "linux")]
 mod linux_walk;
 #[cfg(target_os = "linux")]
 mod linux_win;

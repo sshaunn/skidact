@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, MapState};
 use x11rb::rust_connection::RustConnection;
 use zbus::blocking::Connection;
@@ -8,6 +9,7 @@ use super::linux_atspi::{
     ATSPI_REGISTRY_BUS, ATSPI_ROOT_PATH, IFACE_ACCESSIBLE, bus_pid, get_children, read_extents,
     read_prop_str,
 };
+use super::linux_atspi_win::{focused_app_pid_atspi, list_windows_atspi, lookup_atspi_window};
 use crate::CoordinateSpace;
 use crate::ax::sanitize::sanitize_text;
 use crate::ax::{WindowBounds, WindowId, WindowInfo};
@@ -41,8 +43,38 @@ impl X11Atoms {
     }
 }
 
+fn is_xwayland(conn: &RustConnection, root: u32) -> bool {
+    let has_ext = conn
+        .query_extension(b"XWAYLAND")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.present);
+    if has_ext {
+        return true;
+    }
+    conn.randr_get_screen_resources_current(root)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|res| {
+            res.outputs.into_iter().any(|output| {
+                conn.randr_get_output_info(output, res.config_timestamp)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .is_some_and(|info| info.name.starts_with(b"XWAYLAND"))
+            })
+        })
+}
+
+fn connect_non_xwayland_x11() -> Option<(RustConnection, u32)> {
+    let (conn, _, root) = connect_x11_root().ok()?;
+    (!is_xwayland(&conn, root)).then_some((conn, root))
+}
+
 pub(crate) fn list_windows_impl(pid_filter: Option<u32>) -> Result<Vec<WindowInfo>, OsError> {
-    let (conn, _, root) = connect_x11_root()?;
+    let Some((conn, root)) = connect_non_xwayland_x11() else {
+        let atspi = crate::platform::connect_atspi()?;
+        return list_windows_atspi(&atspi, pid_filter);
+    };
     let atoms = X11Atoms::intern(&conn)?;
     let candidate_wins = enumerate_candidate_windows(&conn, root, atoms.client_list)?;
 
@@ -105,7 +137,10 @@ pub(crate) fn lookup_x11_window(pid: i32, xwin: u32) -> Result<Option<X11WindowM
 }
 
 pub(crate) fn focused_app_pid_impl() -> Result<Option<u32>, OsError> {
-    let (conn, _, root) = connect_x11_root()?;
+    let Some((conn, root)) = connect_non_xwayland_x11() else {
+        let atspi = crate::platform::connect_atspi()?;
+        return focused_app_pid_atspi(&atspi);
+    };
     let atom_active = intern_atom(&conn, b"_NET_ACTIVE_WINDOW")?;
     let atom_pid = intern_atom(&conn, b"_NET_WM_PID")?;
     let active = conn
@@ -272,8 +307,9 @@ pub(crate) fn find_window_root(
     conn: &Connection,
     window: &WindowId,
 ) -> Result<(String, String), OsError> {
-    if let Some((bus, path)) = window.parse_atspi() {
-        return Ok((bus.to_string(), path.to_string()));
+    if window.parse_atspi().is_some() {
+        let (bus, path, _) = lookup_atspi_window(conn, window)?;
+        return Ok((bus, path));
     }
     let (pid, xwin) = window.parse_x11().ok_or_else(OsError::window_not_found)?;
     if pid <= 0 || xwin == 0 {

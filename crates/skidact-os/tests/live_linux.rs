@@ -18,6 +18,11 @@ use std::sync::Mutex;
 ))]
 static LIVE_LOCK: Mutex<()> = Mutex::new(());
 
+#[cfg(feature = "ax")]
+fn require_live_wayland_env() -> bool {
+    std::env::var("SKIDACT_REQUIRE_LIVE_WAYLAND").as_deref() == Ok("1")
+}
+
 #[cfg(any(feature = "ax", feature = "foreground-input", feature = "capture"))]
 fn require_live_env() -> bool {
     std::env::var("SKIDACT_REQUIRE_LIVE_LINUX").as_deref() == Ok("1")
@@ -109,15 +114,46 @@ except Exception:
     root.mainloop()
 "#;
 
-    pub fn spawn_passive_window() -> Option<(ChildGuard, i32)> {
-        let mut child = Command::new("python3")
-            .arg("-c")
-            .arg(PY_APP)
+    const PY_GTK_WAYLAND_APP: &str = r#"
+import sys
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+win = Gtk.Window(title="Skidact Live Wayland Fixture")
+win.set_default_size(360, 220)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+win.add(box)
+
+lbl = Gtk.Label(label="Skidact Wayland Label")
+box.pack_start(lbl, False, False, 0)
+
+pwd = Gtk.Entry()
+pwd.set_visibility(False)
+pwd.set_text("super-secret-pass")
+box.pack_start(pwd, False, False, 0)
+
+btn = Gtk.Button(label="Skidact Wayland Button")
+btn.connect("clicked", lambda *_: sys.stdout.write("BUTTON_CLICKED\n") and sys.stdout.flush())
+box.pack_start(btn, False, False, 0)
+
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+GLib.idle_add(lambda: (sys.stdout.write("READY\n"), sys.stdout.flush(), False)[2])
+Gtk.main()
+"#;
+
+    fn spawn_python_fixture(script: &str, wayland_only: bool) -> Option<(ChildGuard, i32)> {
+        let mut cmd = Command::new("python3");
+        cmd.arg("-c")
+            .arg(script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        if wayland_only {
+            cmd.env("GDK_BACKEND", "wayland").env_remove("DISPLAY");
+        }
+        let mut child = cmd.spawn().ok()?;
         let pid = i32::try_from(child.id()).ok()?;
         let stdout = child.stdout.take()?;
         let (tx, rx) = mpsc::channel();
@@ -139,6 +175,15 @@ except Exception:
         }
         Some((ChildGuard { child }, pid))
     }
+
+    pub fn spawn_passive_window() -> Option<(ChildGuard, i32)> {
+        spawn_python_fixture(PY_APP, false)
+    }
+
+    #[cfg(feature = "ax")]
+    pub fn spawn_wayland_gtk_window() -> Option<(ChildGuard, i32)> {
+        spawn_python_fixture(PY_GTK_WAYLAND_APP, true)
+    }
 }
 
 #[cfg(feature = "ax")]
@@ -148,7 +193,11 @@ mod ax_e2e {
 
     use skidact_os::ax::{AxAction, AxBounds, AxFilter, AxNode, AxRole, BackgroundAx, NativeAx};
 
-    use super::{LIVE_LOCK, linux_fixture::spawn_passive_window, require_live_env};
+    use super::{
+        LIVE_LOCK,
+        linux_fixture::{spawn_passive_window, spawn_wayland_gtk_window},
+        require_live_env, require_live_wayland_env,
+    };
 
     fn find_node(node: &AxNode, role: AxRole) -> Option<&AxNode> {
         if *node.role() == role {
@@ -268,6 +317,93 @@ mod ax_e2e {
         for j in joiners {
             j.join().expect("shutdown join");
         }
+    }
+
+    #[test]
+    fn live_linux_wayland_atspi_window_and_snapshot() {
+        let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            if require_live_wayland_env() {
+                panic!("WAYLAND_DISPLAY not set for Wayland AT-SPI2 live test");
+            }
+            return;
+        }
+        let ax = Arc::new(NativeAx::new().expect("NativeAx::new"));
+        if !ax.is_trusted() {
+            if require_live_wayland_env() {
+                panic!("AT-SPI2 not available on Wayland");
+            }
+            ax.shutdown();
+            return;
+        }
+        let Some((_child, pid)) = spawn_wayland_gtk_window() else {
+            if require_live_wayland_env() {
+                panic!("failed to spawn GTK3 Wayland fixture window");
+            }
+            ax.shutdown();
+            return;
+        };
+
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let pid_u32 = u32::try_from(pid).expect("pid u32");
+        let mut windows = Vec::new();
+        for _ in 0..30 {
+            windows = ax.list_windows(Some(pid_u32)).expect("list_windows");
+            if !windows.is_empty() {
+                break;
+            }
+            let _ = rx.recv_timeout(Duration::from_millis(100));
+        }
+        assert!(
+            !windows.is_empty(),
+            "expected Wayland GTK3 fixture window in list_windows"
+        );
+        let wid = windows[0].id().clone();
+        assert!(
+            wid.as_str().starts_with("atspi:"),
+            "expected atspi: WindowId on Wayland, got {}",
+            wid
+        );
+
+        let mut snap = None;
+        for attempt in 0..20 {
+            let s = ax.snapshot(&wid, AxBounds::default()).expect("snapshot");
+            let ready = find_node(s.root(), AxRole::Button).is_some();
+            snap = Some(s);
+            if ready {
+                break;
+            }
+            if attempt + 1 < 20 {
+                let _ = rx.recv_timeout(Duration::from_millis(100));
+            }
+        }
+        let snap = snap.expect("snapshot");
+        assert!(!contains_plaintext(snap.root(), "super-secret-pass"));
+
+        let btn = find_node(snap.root(), AxRole::Button).unwrap_or_else(|| {
+            panic!(
+                "expected Button node in Wayland fixture; root: {:#?}",
+                snap.root()
+            )
+        });
+        ax.perform(btn.handle(), AxAction::Press)
+            .expect("AxAction::Press on Wayland Button");
+
+        let bad_wid: skidact_os::WindowId = "atspi::1.999999:/org/a11y/atspi/accessible/999999"
+            .parse()
+            .expect("valid atspi WindowId");
+        let bad_err = ax
+            .snapshot(&bad_wid, AxBounds::default())
+            .expect_err("nonexistent atspi WindowId must fail");
+        assert_eq!(
+            bad_err.kind(),
+            skidact_os::error::OsErrorKind::WindowNotFound
+        );
+
+        let _ = ax
+            .focused_app_pid()
+            .expect("focused_app_pid on Wayland must not error");
+        ax.shutdown();
     }
 }
 
