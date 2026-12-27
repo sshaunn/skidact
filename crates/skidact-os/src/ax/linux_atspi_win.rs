@@ -18,13 +18,17 @@ fn read_extents_coord(
     conn: &Connection,
     bus: &str,
     path: &str,
-    coord_type: u32,
+    coord: u32,
 ) -> Option<WindowBounds> {
-    let p = proxy(conn, bus, path, IFACE_COMPONENT)?;
-    let (x, y, w, h): (i32, i32, i32, i32) = p.call("GetExtents", &(coord_type,)).ok()?;
-    let width = u32::try_from(w.max(0)).ok()?;
-    let height = u32::try_from(h.max(0)).ok()?;
-    Some(WindowBounds::new(x, y, width, height))
+    let (x, y, w, h): (i32, i32, i32, i32) = proxy(conn, bus, path, IFACE_COMPONENT)?
+        .call("GetExtents", &(coord,))
+        .ok()?;
+    Some(WindowBounds::new(
+        x,
+        y,
+        u32::try_from(w.max(0)).ok()?,
+        u32::try_from(h.max(0)).ok()?,
+    ))
 }
 
 pub(crate) fn atspi_bounds_and_space(
@@ -33,6 +37,7 @@ pub(crate) fn atspi_bounds_and_space(
     path: &str,
     wid: &WindowId,
 ) -> (WindowBounds, CoordinateSpace) {
+    let win_space = || CoordinateSpace::window(wid.clone(), CoordUnit::LogicalPoints);
     if let Some(b) = read_extents_coord(conn, bus, path, COORD_TYPE_SCREEN)
         && b.width() > 0
         && b.height() > 0
@@ -40,16 +45,13 @@ pub(crate) fn atspi_bounds_and_space(
         let space = if b.x() != 0 || b.y() != 0 {
             CoordinateSpace::virtual_logical()
         } else {
-            CoordinateSpace::window(wid.clone(), CoordUnit::LogicalPoints)
+            win_space()
         };
         return (b, space);
     }
     let bounds = read_extents_coord(conn, bus, path, COORD_TYPE_WINDOW)
         .unwrap_or_else(|| WindowBounds::new(0, 0, 0, 0));
-    (
-        bounds,
-        CoordinateSpace::window(wid.clone(), CoordUnit::LogicalPoints),
-    )
+    (bounds, win_space())
 }
 
 fn read_app_name(conn: &Connection, bus: &str, path: &str) -> String {
@@ -59,22 +61,14 @@ fn read_app_name(conn: &Connection, bus: &str, path: &str) -> String {
 }
 
 fn read_parent_app_name(conn: &Connection, bus: &str, path: &str) -> String {
-    let Some(acc) = proxy(conn, bus, path, IFACE_ACCESSIBLE) else {
-        return String::new();
-    };
-    let Ok((parent_bus, parent_path)) = acc.get_property::<(String, OwnedObjectPath)>("Parent")
+    let Some((pbus, ppath)) = proxy(conn, bus, path, IFACE_ACCESSIBLE)
+        .and_then(|acc| acc.get_property::<(String, OwnedObjectPath)>("Parent").ok())
+        .filter(|(_, p)| p.as_str() != "/org/a11y/atspi/null")
     else {
         return String::new();
     };
-    if parent_path.as_str() == "/org/a11y/atspi/null" {
-        return String::new();
-    }
-    let target_bus = if parent_bus.is_empty() {
-        bus
-    } else {
-        parent_bus.as_str()
-    };
-    read_app_name(conn, target_bus, parent_path.as_str())
+    let target = if pbus.is_empty() { bus } else { pbus.as_str() };
+    read_app_name(conn, target, ppath.as_str())
 }
 
 pub(crate) fn list_windows_atspi(

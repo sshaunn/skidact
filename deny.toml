@@ -3,7 +3,12 @@ all-features = true
 
 [advisories]
 version = 2
-ignore = []
+ignore = [
+    # skidact-os pins Rust 1.88 MSRV (verified in CI); zbus 6.x requires Rust 1.89.
+    # skidact-os only connects as a client to the local per-user AT-SPI2 session bus
+    # (never a privileged system-bus service) and reconnects on Connection::is_closed().
+    "RUSTSEC-2026-0724",
+]
 
 [licenses]
 version = 2

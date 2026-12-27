@@ -60,11 +60,10 @@ impl AxBackend for LinuxAxBackend {
         Ok(snap_root(
             &mut self.state,
             &conn,
-            window.clone(),
+            (window.clone(), coord_space),
             (&bus, &path),
             bounds,
             (filter, false),
-            coord_space,
             call_cancel,
         ))
     }
@@ -84,11 +83,10 @@ impl AxBackend for LinuxAxBackend {
         Ok(snap_root(
             &mut self.state,
             &conn,
-            window,
+            (window, coord_space),
             (&bus, &path),
             bounds,
             (None, true),
-            coord_space,
             call_cancel,
         ))
     }
@@ -297,11 +295,10 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
 fn snap_root(
     state: &mut LinuxWorkerState,
     conn: &Connection,
-    window: WindowId,
+    (window, coord_space): (WindowId, CoordinateSpace),
     (bus, path): (&str, &str),
     bounds: AxBounds,
     (filter, merge): (Option<&AxFilter>, bool),
-    coord_space: CoordinateSpace,
     call_cancel: &AtomicBool,
 ) -> AxSnapshot {
     let cancel = Arc::clone(&state.inner.cancel);
