@@ -40,6 +40,47 @@ impl core::marker::Unpin for skidact_os::ax::AxAction
 impl core::marker::UnsafeUnpin for skidact_os::ax::AxAction
 impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxAction
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxAction
+#[non_exhaustive] pub enum skidact_os::ax::AxActionKind
+pub skidact_os::ax::AxActionKind::Cancel
+pub skidact_os::ax::AxActionKind::Confirm
+pub skidact_os::ax::AxActionKind::Custom(alloc::string::String)
+pub skidact_os::ax::AxActionKind::Decrement
+pub skidact_os::ax::AxActionKind::Increment
+pub skidact_os::ax::AxActionKind::Pick
+pub skidact_os::ax::AxActionKind::Press
+pub skidact_os::ax::AxActionKind::ScrollToVisible
+pub skidact_os::ax::AxActionKind::SetBool
+pub skidact_os::ax::AxActionKind::SetFloat
+pub skidact_os::ax::AxActionKind::SetInt
+pub skidact_os::ax::AxActionKind::SetPosition
+pub skidact_os::ax::AxActionKind::SetSize
+pub skidact_os::ax::AxActionKind::SetValue
+pub skidact_os::ax::AxActionKind::ShowMenu
+impl skidact_os::ax::AxActionKind
+pub fn skidact_os::ax::AxActionKind::from_platform_action(&str) -> Self
+impl core::clone::Clone for skidact_os::ax::AxActionKind
+pub fn skidact_os::ax::AxActionKind::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::ax::AxActionKind
+impl core::cmp::PartialEq for skidact_os::ax::AxActionKind
+pub fn skidact_os::ax::AxActionKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::ax::AxActionKind
+pub fn skidact_os::ax::AxActionKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::ax::AxActionKind
+pub fn skidact_os::ax::AxActionKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for skidact_os::ax::AxActionKind
+impl serde_core::ser::Serialize for skidact_os::ax::AxActionKind
+pub fn skidact_os::ax::AxActionKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::ax::AxActionKind
+pub fn skidact_os::ax::AxActionKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::ax::AxActionKind
+impl core::marker::Freeze for skidact_os::ax::AxActionKind
+impl core::marker::Move for skidact_os::ax::AxActionKind
+impl core::marker::Send for skidact_os::ax::AxActionKind
+impl core::marker::Sync for skidact_os::ax::AxActionKind
+impl core::marker::Unpin for skidact_os::ax::AxActionKind
+impl core::marker::UnsafeUnpin for skidact_os::ax::AxActionKind
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxActionKind
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxActionKind
 #[non_exhaustive] pub enum skidact_os::ax::AxRole
 pub skidact_os::ax::AxRole::Button
 pub skidact_os::ax::AxRole::Cell
@@ -119,7 +160,7 @@ impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxValue
 pub struct skidact_os::ax::AxBounds
 impl skidact_os::ax::AxBounds
 pub fn skidact_os::ax::AxBounds::clamp(self) -> Self
-pub fn skidact_os::ax::AxBounds::clamp_with_config(self, skidact_os::ax::AxConfig) -> Self
+pub fn skidact_os::ax::AxBounds::clamp_with_config(self, &skidact_os::ax::AxConfig) -> Self
 pub const fn skidact_os::ax::AxBounds::max_depth(&self) -> usize
 pub const fn skidact_os::ax::AxBounds::max_nodes(&self) -> usize
 pub const fn skidact_os::ax::AxBounds::max_text_bytes(&self) -> usize
@@ -136,7 +177,6 @@ impl core::default::Default for skidact_os::ax::AxBounds
 pub fn skidact_os::ax::AxBounds::default() -> Self
 impl core::fmt::Debug for skidact_os::ax::AxBounds
 pub fn skidact_os::ax::AxBounds::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for skidact_os::ax::AxBounds
 impl core::marker::StructuralPartialEq for skidact_os::ax::AxBounds
 impl serde_core::ser::Serialize for skidact_os::ax::AxBounds
 pub fn skidact_os::ax::AxBounds::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
@@ -168,7 +208,6 @@ impl core::default::Default for skidact_os::ax::AxConfig
 pub fn skidact_os::ax::AxConfig::default() -> Self
 impl core::fmt::Debug for skidact_os::ax::AxConfig
 pub fn skidact_os::ax::AxConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for skidact_os::ax::AxConfig
 impl core::marker::StructuralPartialEq for skidact_os::ax::AxConfig
 impl serde_core::ser::Serialize for skidact_os::ax::AxConfig
 pub fn skidact_os::ax::AxConfig::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
@@ -185,9 +224,12 @@ impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxConfig
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxConfig
 pub struct skidact_os::ax::AxFilter
 impl skidact_os::ax::AxFilter
+pub fn skidact_os::ax::AxFilter::actions(&self) -> &[skidact_os::ax::AxActionKind]
 pub const fn skidact_os::ax::AxFilter::interactive_only(&self) -> bool
 pub fn skidact_os::ax::AxFilter::new() -> Self
 pub fn skidact_os::ax::AxFilter::roles(&self) -> &[skidact_os::ax::AxRole]
+pub fn skidact_os::ax::AxFilter::with_action(self, skidact_os::ax::AxActionKind) -> Self
+pub fn skidact_os::ax::AxFilter::with_actions(self, impl core::iter::traits::collect::IntoIterator<Item = skidact_os::ax::AxActionKind>) -> Self
 pub const fn skidact_os::ax::AxFilter::with_interactive_only(self, bool) -> Self
 pub fn skidact_os::ax::AxFilter::with_role(self, skidact_os::ax::AxRole) -> Self
 pub fn skidact_os::ax::AxFilter::with_roles(self, impl core::iter::traits::collect::IntoIterator<Item = skidact_os::ax::AxRole>) -> Self
@@ -216,25 +258,25 @@ impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxFilter
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxFilter
 pub struct skidact_os::ax::AxNode
 impl skidact_os::ax::AxNode
-pub fn skidact_os::ax::AxNode::actions(&self) -> &[alloc::string::String]
+pub fn skidact_os::ax::AxNode::actions(&self) -> &[skidact_os::ax::AxActionKind]
 pub const fn skidact_os::ax::AxNode::bounds(&self) -> core::option::Option<skidact_os::ax::WindowBounds>
-pub fn skidact_os::ax::AxNode::canonical_role(&self) -> skidact_os::ax::AxRole
 pub fn skidact_os::ax::AxNode::children(&self) -> &[skidact_os::ax::AxNode]
 pub const fn skidact_os::ax::AxNode::enabled(&self) -> core::option::Option<bool>
 pub const fn skidact_os::ax::AxNode::focused(&self) -> core::option::Option<bool>
 pub const fn skidact_os::ax::AxNode::handle(&self) -> &skidact_os::ax::ElementHandle
 pub fn skidact_os::ax::AxNode::help(&self) -> core::option::Option<&str>
 pub fn skidact_os::ax::AxNode::identifier(&self) -> core::option::Option<&str>
-pub fn skidact_os::ax::AxNode::new(skidact_os::ax::ElementHandle, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::new(skidact_os::ax::ElementHandle, skidact_os::ax::AxRole) -> Self
 pub fn skidact_os::ax::AxNode::placeholder(&self) -> core::option::Option<&str>
-pub fn skidact_os::ax::AxNode::role(&self) -> &str
+pub fn skidact_os::ax::AxNode::raw_role(&self) -> core::option::Option<&str>
+pub const fn skidact_os::ax::AxNode::role(&self) -> &skidact_os::ax::AxRole
 pub const fn skidact_os::ax::AxNode::selected(&self) -> core::option::Option<bool>
 pub fn skidact_os::ax::AxNode::subrole(&self) -> core::option::Option<&str>
 pub fn skidact_os::ax::AxNode::title(&self) -> core::option::Option<&str>
 pub const fn skidact_os::ax::AxNode::typed_value(&self) -> core::option::Option<&skidact_os::ax::AxValue>
 pub fn skidact_os::ax::AxNode::url(&self) -> core::option::Option<&str>
 pub fn skidact_os::ax::AxNode::value(&self) -> core::option::Option<&str>
-pub fn skidact_os::ax::AxNode::with_actions(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::with_actions(self, alloc::vec::Vec<skidact_os::ax::AxActionKind>) -> Self
 pub const fn skidact_os::ax::AxNode::with_bounds(self, core::option::Option<skidact_os::ax::WindowBounds>) -> Self
 pub fn skidact_os::ax::AxNode::with_children(self, alloc::vec::Vec<skidact_os::ax::AxNode>) -> Self
 pub const fn skidact_os::ax::AxNode::with_enabled(self, core::option::Option<bool>) -> Self
@@ -242,6 +284,7 @@ pub const fn skidact_os::ax::AxNode::with_focused(self, core::option::Option<boo
 pub fn skidact_os::ax::AxNode::with_help(self, core::option::Option<alloc::string::String>) -> Self
 pub fn skidact_os::ax::AxNode::with_identifier(self, core::option::Option<alloc::string::String>) -> Self
 pub fn skidact_os::ax::AxNode::with_placeholder(self, core::option::Option<alloc::string::String>) -> Self
+pub fn skidact_os::ax::AxNode::with_raw_role(self, core::option::Option<alloc::string::String>) -> Self
 pub const fn skidact_os::ax::AxNode::with_selected(self, core::option::Option<bool>) -> Self
 pub fn skidact_os::ax::AxNode::with_subrole(self, core::option::Option<alloc::string::String>) -> Self
 pub fn skidact_os::ax::AxNode::with_title(self, core::option::Option<alloc::string::String>) -> Self
@@ -272,12 +315,14 @@ impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::AxNode
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::AxNode
 pub struct skidact_os::ax::AxSnapshot
 impl skidact_os::ax::AxSnapshot
+pub const fn skidact_os::ax::AxSnapshot::coordinate_space(&self) -> &skidact_os::CoordinateSpace
 pub const fn skidact_os::ax::AxSnapshot::epoch(&self) -> u64
 pub fn skidact_os::ax::AxSnapshot::into_root(self) -> skidact_os::ax::AxNode
 pub const fn skidact_os::ax::AxSnapshot::new(skidact_os::WindowId, u64, bool, skidact_os::ax::AxNode) -> Self
 pub const fn skidact_os::ax::AxSnapshot::root(&self) -> &skidact_os::ax::AxNode
 pub const fn skidact_os::ax::AxSnapshot::truncated(&self) -> bool
-pub const fn skidact_os::ax::AxSnapshot::window(&self) -> skidact_os::WindowId
+pub const fn skidact_os::ax::AxSnapshot::window(&self) -> &skidact_os::WindowId
+pub fn skidact_os::ax::AxSnapshot::with_coordinate_space(self, skidact_os::CoordinateSpace) -> Self
 impl core::clone::Clone for skidact_os::ax::AxSnapshot
 pub fn skidact_os::ax::AxSnapshot::clone(&self) -> Self
 impl core::cmp::PartialEq for skidact_os::ax::AxSnapshot
@@ -349,12 +394,12 @@ pub fn skidact_os::ax::NativeAx::fmt(&self, &mut core::fmt::Formatter<'_>) -> co
 impl core::ops::drop::Drop for skidact_os::ax::NativeAx
 pub fn skidact_os::ax::NativeAx::drop(&mut self)
 impl skidact_os::ax::BackgroundAx for skidact_os::ax::NativeAx
-pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::is_trusted(&self) -> bool
-pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 impl core::marker::Forget for skidact_os::ax::NativeAx
 impl !core::marker::Freeze for skidact_os::ax::NativeAx
@@ -365,28 +410,34 @@ impl core::marker::Unpin for skidact_os::ax::NativeAx
 impl core::marker::UnsafeUnpin for skidact_os::ax::NativeAx
 impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::NativeAx
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::NativeAx
-pub struct skidact_os::ax::WindowId
+pub struct skidact_os::ax::WindowId(_)
 impl skidact_os::WindowId
-pub const fn skidact_os::WindowId::new(i32, u64) -> Self
-pub const fn skidact_os::WindowId::os_window_id(&self) -> u64
-pub const fn skidact_os::WindowId::pid(&self) -> i32
+pub fn skidact_os::WindowId::as_str(&self) -> &str
 impl core::clone::Clone for skidact_os::WindowId
 pub fn skidact_os::WindowId::clone(&self) -> Self
 impl core::cmp::Eq for skidact_os::WindowId
+impl core::cmp::Ord for skidact_os::WindowId
+pub fn skidact_os::WindowId::cmp(&self, &Self) -> core::cmp::Ordering
 impl core::cmp::PartialEq for skidact_os::WindowId
 pub fn skidact_os::WindowId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_os::WindowId
+pub fn skidact_os::WindowId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::convert::From<skidact_os::WindowId> for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::from(skidact_os::WindowId) -> Self
 impl core::fmt::Debug for skidact_os::WindowId
 pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::WindowId
+pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for skidact_os::WindowId
 pub fn skidact_os::WindowId::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for skidact_os::WindowId
 impl core::marker::StructuralPartialEq for skidact_os::WindowId
+impl core::str::traits::FromStr for skidact_os::WindowId
+pub type skidact_os::WindowId::Err = skidact_os::error::OsError
+pub fn skidact_os::WindowId::from_str(&str) -> core::result::Result<Self, Self::Err>
 impl serde_core::ser::Serialize for skidact_os::WindowId
-pub fn skidact_os::WindowId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub fn skidact_os::WindowId::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for skidact_os::WindowId
-pub fn skidact_os::WindowId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn skidact_os::WindowId::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Forget for skidact_os::WindowId
 impl core::marker::Freeze for skidact_os::WindowId
 impl core::marker::Move for skidact_os::WindowId
@@ -400,9 +451,13 @@ pub struct skidact_os::ax::WindowInfo
 impl skidact_os::ax::WindowInfo
 pub fn skidact_os::ax::WindowInfo::app_name(&self) -> &str
 pub const fn skidact_os::ax::WindowInfo::bounds(&self) -> skidact_os::ax::WindowBounds
-pub const fn skidact_os::ax::WindowInfo::id(&self) -> skidact_os::WindowId
+pub const fn skidact_os::ax::WindowInfo::coordinate_space(&self) -> &skidact_os::CoordinateSpace
+pub const fn skidact_os::ax::WindowInfo::id(&self) -> &skidact_os::WindowId
 pub fn skidact_os::ax::WindowInfo::new(skidact_os::WindowId, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, skidact_os::ax::WindowBounds) -> Self
+pub const fn skidact_os::ax::WindowInfo::pid(&self) -> core::option::Option<u32>
 pub fn skidact_os::ax::WindowInfo::title(&self) -> &str
+pub fn skidact_os::ax::WindowInfo::with_coordinate_space(self, skidact_os::CoordinateSpace) -> Self
+pub const fn skidact_os::ax::WindowInfo::with_pid(self, core::option::Option<u32>) -> Self
 impl core::clone::Clone for skidact_os::ax::WindowInfo
 pub fn skidact_os::ax::WindowInfo::clone(&self) -> Self
 impl core::cmp::Eq for skidact_os::ax::WindowInfo
@@ -427,71 +482,72 @@ impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::WindowInfo
 pub const skidact_os::ax::MAX_HANDLES: usize
 pub const skidact_os::ax::MAX_HANDLES_PER_WINDOW: usize
 pub trait skidact_os::ax::BackgroundAx: core::marker::Send + core::marker::Sync
-pub fn skidact_os::ax::BackgroundAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn skidact_os::ax::BackgroundAx::is_trusted(&self) -> bool
-pub fn skidact_os::ax::BackgroundAx::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn skidact_os::ax::BackgroundAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn skidact_os::ax::BackgroundAx::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn skidact_os::ax::BackgroundAx::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::BackgroundAx::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn skidact_os::ax::BackgroundAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 impl skidact_os::ax::BackgroundAx for skidact_os::ax::NativeAx
-pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::is_trusted(&self) -> bool
-pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 impl skidact_os::ax::BackgroundAx for skidact_os::mock::MockOs
-pub fn skidact_os::mock::MockOs::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn skidact_os::mock::MockOs::is_trusted(&self) -> bool
-pub fn skidact_os::mock::MockOs::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn skidact_os::mock::MockOs::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn skidact_os::mock::MockOs::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn skidact_os::mock::MockOs::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn skidact_os::mock::MockOs::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 impl<T: skidact_os::ax::BackgroundAx + ?core::marker::Sized> skidact_os::ax::BackgroundAx for &T
-pub fn &T::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn &T::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn &T::is_trusted(&self) -> bool
-pub fn &T::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn &T::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn &T::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn &T::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn &T::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn &T::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn &T::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn &T::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 impl<T: skidact_os::ax::BackgroundAx + ?core::marker::Sized> skidact_os::ax::BackgroundAx for alloc::boxed::Box<T>
-pub fn alloc::boxed::Box<T>::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn alloc::boxed::Box<T>::is_trusted(&self) -> bool
-pub fn alloc::boxed::Box<T>::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn alloc::boxed::Box<T>::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn alloc::boxed::Box<T>::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn alloc::boxed::Box<T>::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn alloc::boxed::Box<T>::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn alloc::boxed::Box<T>::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 impl<T: skidact_os::ax::BackgroundAx + ?core::marker::Sized> skidact_os::ax::BackgroundAx for alloc::rcs::arc::Arc<T>
-pub fn alloc::rcs::arc::Arc<T>::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn alloc::rcs::arc::Arc<T>::is_trusted(&self) -> bool
-pub fn alloc::rcs::arc::Arc<T>::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn alloc::rcs::arc::Arc<T>::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn alloc::rcs::arc::Arc<T>::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn alloc::rcs::arc::Arc<T>::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn alloc::rcs::arc::Arc<T>::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn alloc::rcs::arc::Arc<T>::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn skidact_os::ax::sanitize_text(&str, &str, usize) -> alloc::string::String
 pub type skidact_os::ax::WindowBounds = skidact_os::Rect
 pub mod skidact_os::capture
 #[non_exhaustive] pub enum skidact_os::capture::CaptureTarget
-pub skidact_os::capture::CaptureTarget::Display(skidact_os::capture::DisplayId)
+pub skidact_os::capture::CaptureTarget::Display(skidact_os::DisplayId)
 pub skidact_os::capture::CaptureTarget::Window(skidact_os::WindowId)
 impl core::clone::Clone for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::clone(&self) -> Self
 impl core::cmp::Eq for skidact_os::capture::CaptureTarget
 impl core::cmp::PartialEq for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::eq(&self, &Self) -> bool
+impl core::convert::From<skidact_os::DisplayId> for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::from(skidact_os::DisplayId) -> Self
 impl core::convert::From<skidact_os::WindowId> for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::from(skidact_os::WindowId) -> Self
 impl core::fmt::Debug for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for skidact_os::capture::CaptureTarget
 impl core::marker::StructuralPartialEq for skidact_os::capture::CaptureTarget
 impl serde_core::ser::Serialize for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
@@ -585,7 +641,6 @@ impl core::default::Default for skidact_os::capture::CaptureOptions
 pub fn skidact_os::capture::CaptureOptions::default() -> Self
 impl core::fmt::Debug for skidact_os::capture::CaptureOptions
 pub fn skidact_os::capture::CaptureOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for skidact_os::capture::CaptureOptions
 impl core::marker::StructuralPartialEq for skidact_os::capture::CaptureOptions
 impl serde_core::ser::Serialize for skidact_os::capture::CaptureOptions
 pub fn skidact_os::capture::CaptureOptions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
@@ -601,46 +656,55 @@ impl core::marker::UnsafeUnpin for skidact_os::capture::CaptureOptions
 impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::CaptureOptions
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::CaptureOptions
 pub struct skidact_os::capture::DisplayId(_)
-impl skidact_os::capture::DisplayId
-pub const fn skidact_os::capture::DisplayId::as_raw(&self) -> u64
-pub const fn skidact_os::capture::DisplayId::from_raw(u64) -> Self
-impl core::clone::Clone for skidact_os::capture::DisplayId
-pub fn skidact_os::capture::DisplayId::clone(&self) -> Self
-impl core::cmp::Eq for skidact_os::capture::DisplayId
-impl core::cmp::PartialEq for skidact_os::capture::DisplayId
-pub fn skidact_os::capture::DisplayId::eq(&self, &Self) -> bool
-impl core::fmt::Debug for skidact_os::capture::DisplayId
-pub fn skidact_os::capture::DisplayId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for skidact_os::capture::DisplayId
-pub fn skidact_os::capture::DisplayId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for skidact_os::capture::DisplayId
-pub fn skidact_os::capture::DisplayId::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for skidact_os::capture::DisplayId
-impl core::marker::StructuralPartialEq for skidact_os::capture::DisplayId
-impl serde_core::ser::Serialize for skidact_os::capture::DisplayId
-pub fn skidact_os::capture::DisplayId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
-impl<'de> serde_core::de::Deserialize<'de> for skidact_os::capture::DisplayId
-pub fn skidact_os::capture::DisplayId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
-impl core::marker::Forget for skidact_os::capture::DisplayId
-impl core::marker::Freeze for skidact_os::capture::DisplayId
-impl core::marker::Move for skidact_os::capture::DisplayId
-impl core::marker::Send for skidact_os::capture::DisplayId
-impl core::marker::Sync for skidact_os::capture::DisplayId
-impl core::marker::Unpin for skidact_os::capture::DisplayId
-impl core::marker::UnsafeUnpin for skidact_os::capture::DisplayId
-impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::DisplayId
-impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::DisplayId
+impl skidact_os::DisplayId
+pub fn skidact_os::DisplayId::as_str(&self) -> &str
+impl core::clone::Clone for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::DisplayId
+impl core::cmp::Ord for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<skidact_os::DisplayId> for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::from(skidact_os::DisplayId) -> Self
+impl core::fmt::Debug for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for skidact_os::DisplayId
+impl core::str::traits::FromStr for skidact_os::DisplayId
+pub type skidact_os::DisplayId::Err = skidact_os::error::OsError
+pub fn skidact_os::DisplayId::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Forget for skidact_os::DisplayId
+impl core::marker::Freeze for skidact_os::DisplayId
+impl core::marker::Move for skidact_os::DisplayId
+impl core::marker::Send for skidact_os::DisplayId
+impl core::marker::Sync for skidact_os::DisplayId
+impl core::marker::Unpin for skidact_os::DisplayId
+impl core::marker::UnsafeUnpin for skidact_os::DisplayId
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::DisplayId
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::DisplayId
 pub struct skidact_os::capture::DisplayInfo
 impl skidact_os::capture::DisplayInfo
-pub const fn skidact_os::capture::DisplayInfo::bounds_points(&self) -> skidact_os::capture::DisplayBounds
+pub const fn skidact_os::capture::DisplayInfo::bounds(&self) -> skidact_os::capture::DisplayBounds
+pub const fn skidact_os::capture::DisplayInfo::coordinate_space(&self) -> &skidact_os::CoordinateSpace
 pub const fn skidact_os::capture::DisplayInfo::height_px(&self) -> u32
-pub const fn skidact_os::capture::DisplayInfo::id(&self) -> skidact_os::capture::DisplayId
+pub const fn skidact_os::capture::DisplayInfo::id(&self) -> &skidact_os::DisplayId
 pub const fn skidact_os::capture::DisplayInfo::is_primary(&self) -> bool
-pub const fn skidact_os::capture::DisplayInfo::new(skidact_os::capture::DisplayId, skidact_os::capture::DisplayBounds, u32, u32, u32, core::option::Option<u32>, bool) -> Self
+pub const fn skidact_os::capture::DisplayInfo::new(skidact_os::DisplayId, skidact_os::capture::DisplayBounds, u32, u32, u32, core::option::Option<u32>, bool) -> Self
 pub const fn skidact_os::capture::DisplayInfo::refresh_hz(&self) -> core::option::Option<u32>
 pub fn skidact_os::capture::DisplayInfo::scale_factor(&self) -> f64
 pub const fn skidact_os::capture::DisplayInfo::scale_factor_milli(&self) -> u32
 pub const fn skidact_os::capture::DisplayInfo::width_px(&self) -> u32
+pub fn skidact_os::capture::DisplayInfo::with_coordinate_space(self, skidact_os::CoordinateSpace) -> Self
 impl core::clone::Clone for skidact_os::capture::DisplayInfo
 pub fn skidact_os::capture::DisplayInfo::clone(&self) -> Self
 impl core::cmp::Eq for skidact_os::capture::DisplayInfo
@@ -690,6 +754,7 @@ impl skidact_os::capture::RawFrame
 pub const fn skidact_os::capture::RawFrame::bytes_per_row(&self) -> u32
 pub const fn skidact_os::capture::RawFrame::color_space(&self) -> skidact_os::capture::ColorSpace
 pub const fn skidact_os::capture::RawFrame::content_rect_points(&self) -> core::option::Option<skidact_os::capture::DisplayBounds>
+pub const fn skidact_os::capture::RawFrame::coordinate_space(&self) -> &skidact_os::CoordinateSpace
 pub const fn skidact_os::capture::RawFrame::data(&self) -> &skidact_core::bytes::SharedBytes
 pub const fn skidact_os::capture::RawFrame::height(&self) -> u32
 pub fn skidact_os::capture::RawFrame::into_data(self) -> skidact_core::bytes::SharedBytes
@@ -699,6 +764,7 @@ pub fn skidact_os::capture::RawFrame::scale_factor(&self) -> f64
 pub const fn skidact_os::capture::RawFrame::scale_factor_milli(&self) -> u32
 pub const fn skidact_os::capture::RawFrame::width(&self) -> u32
 pub const fn skidact_os::capture::RawFrame::with_content_rect_points(self, core::option::Option<skidact_os::capture::DisplayBounds>) -> Self
+pub fn skidact_os::capture::RawFrame::with_coordinate_space(self, skidact_os::CoordinateSpace) -> Self
 pub const fn skidact_os::capture::RawFrame::with_scale_factor_milli(self, u32) -> Self
 impl core::clone::Clone for skidact_os::capture::RawFrame
 pub fn skidact_os::capture::RawFrame::clone(&self) -> Self
@@ -721,28 +787,34 @@ impl core::marker::Unpin for skidact_os::capture::RawFrame
 impl core::marker::UnsafeUnpin for skidact_os::capture::RawFrame
 impl !core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::RawFrame
 impl !core::panic::unwind_safe::UnwindSafe for skidact_os::capture::RawFrame
-pub struct skidact_os::capture::WindowId
+pub struct skidact_os::capture::WindowId(_)
 impl skidact_os::WindowId
-pub const fn skidact_os::WindowId::new(i32, u64) -> Self
-pub const fn skidact_os::WindowId::os_window_id(&self) -> u64
-pub const fn skidact_os::WindowId::pid(&self) -> i32
+pub fn skidact_os::WindowId::as_str(&self) -> &str
 impl core::clone::Clone for skidact_os::WindowId
 pub fn skidact_os::WindowId::clone(&self) -> Self
 impl core::cmp::Eq for skidact_os::WindowId
+impl core::cmp::Ord for skidact_os::WindowId
+pub fn skidact_os::WindowId::cmp(&self, &Self) -> core::cmp::Ordering
 impl core::cmp::PartialEq for skidact_os::WindowId
 pub fn skidact_os::WindowId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_os::WindowId
+pub fn skidact_os::WindowId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::convert::From<skidact_os::WindowId> for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::from(skidact_os::WindowId) -> Self
 impl core::fmt::Debug for skidact_os::WindowId
 pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::WindowId
+pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for skidact_os::WindowId
 pub fn skidact_os::WindowId::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for skidact_os::WindowId
 impl core::marker::StructuralPartialEq for skidact_os::WindowId
+impl core::str::traits::FromStr for skidact_os::WindowId
+pub type skidact_os::WindowId::Err = skidact_os::error::OsError
+pub fn skidact_os::WindowId::from_str(&str) -> core::result::Result<Self, Self::Err>
 impl serde_core::ser::Serialize for skidact_os::WindowId
-pub fn skidact_os::WindowId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub fn skidact_os::WindowId::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for skidact_os::WindowId
-pub fn skidact_os::WindowId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn skidact_os::WindowId::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Forget for skidact_os::WindowId
 impl core::marker::Freeze for skidact_os::WindowId
 impl core::marker::Move for skidact_os::WindowId
@@ -999,7 +1071,6 @@ impl core::default::Default for skidact_os::clipboard::ClipboardWriteOptions
 pub fn skidact_os::clipboard::ClipboardWriteOptions::default() -> Self
 impl core::fmt::Debug for skidact_os::clipboard::ClipboardWriteOptions
 pub fn skidact_os::clipboard::ClipboardWriteOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for skidact_os::clipboard::ClipboardWriteOptions
 impl core::marker::StructuralPartialEq for skidact_os::clipboard::ClipboardWriteOptions
 impl serde_core::ser::Serialize for skidact_os::clipboard::ClipboardWriteOptions
 pub fn skidact_os::clipboard::ClipboardWriteOptions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
@@ -1193,7 +1264,6 @@ impl core::default::Default for skidact_os::doctor::NativeOsDoctor
 pub fn skidact_os::doctor::NativeOsDoctor::default() -> Self
 impl core::fmt::Debug for skidact_os::doctor::NativeOsDoctor
 pub fn skidact_os::doctor::NativeOsDoctor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for skidact_os::doctor::NativeOsDoctor
 impl skidact_os::doctor::OsDoctor for skidact_os::doctor::NativeOsDoctor
 pub fn skidact_os::doctor::NativeOsDoctor::check(&self) -> skidact_os::doctor::DoctorReport
 impl core::marker::Forget for skidact_os::doctor::NativeOsDoctor
@@ -1532,7 +1602,9 @@ impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::input::ScrollUnit
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::input::ScrollUnit
 pub struct skidact_os::input::CursorPosition
 impl skidact_os::input::CursorPosition
+pub const fn skidact_os::input::CursorPosition::coordinate_space(&self) -> &skidact_os::CoordinateSpace
 pub const fn skidact_os::input::CursorPosition::new(f64, f64) -> Self
+pub fn skidact_os::input::CursorPosition::with_coordinate_space(self, skidact_os::CoordinateSpace) -> Self
 pub const fn skidact_os::input::CursorPosition::x(&self) -> f64
 pub const fn skidact_os::input::CursorPosition::y(&self) -> f64
 impl core::clone::Clone for skidact_os::input::CursorPosition
@@ -1541,7 +1613,6 @@ impl core::cmp::PartialEq for skidact_os::input::CursorPosition
 pub fn skidact_os::input::CursorPosition::eq(&self, &Self) -> bool
 impl core::fmt::Debug for skidact_os::input::CursorPosition
 pub fn skidact_os::input::CursorPosition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for skidact_os::input::CursorPosition
 impl core::marker::StructuralPartialEq for skidact_os::input::CursorPosition
 impl serde_core::ser::Serialize for skidact_os::input::CursorPosition
 pub fn skidact_os::input::CursorPosition::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
@@ -1712,7 +1783,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::mock::RecordedAxAct
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::mock::RecordedAxAction
 pub struct skidact_os::mock::MockCapture
 impl skidact_os::mock::MockCapture
-pub fn skidact_os::mock::MockCapture::add_window(&self, i32, u64, u32, u32)
+pub fn skidact_os::mock::MockCapture::add_window(&self, skidact_os::WindowId, u32, u32)
 pub fn skidact_os::mock::MockCapture::new() -> Self
 pub fn skidact_os::mock::MockCapture::set_displays(&self, alloc::vec::Vec<skidact_os::capture::DisplayInfo>)
 pub fn skidact_os::mock::MockCapture::set_fault(&self, core::option::Option<skidact_os::error::OsError>)
@@ -1806,7 +1877,7 @@ pub fn skidact_os::mock::MockOs::mutate_live_title(&self, &str, core::option::Op
 pub fn skidact_os::mock::MockOs::new() -> Self
 pub fn skidact_os::mock::MockOs::set_doctor_report(&self, skidact_os::doctor::DoctorReport)
 pub fn skidact_os::mock::MockOs::set_fault_flags(&self, bool, bool)
-pub fn skidact_os::mock::MockOs::set_focused_pid(&self, core::option::Option<i32>)
+pub fn skidact_os::mock::MockOs::set_focused_pid(&self, core::option::Option<u32>)
 pub fn skidact_os::mock::MockOs::set_trusted(&self, bool)
 pub fn skidact_os::mock::MockOs::with_ax_config(skidact_os::ax::AxConfig) -> Self
 impl core::clone::Clone for skidact_os::mock::MockOs
@@ -1816,12 +1887,12 @@ pub fn skidact_os::mock::MockOs::default() -> Self
 impl core::fmt::Debug for skidact_os::mock::MockOs
 pub fn skidact_os::mock::MockOs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl skidact_os::ax::BackgroundAx for skidact_os::mock::MockOs
-pub fn skidact_os::mock::MockOs::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn skidact_os::mock::MockOs::is_trusted(&self) -> bool
-pub fn skidact_os::mock::MockOs::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn skidact_os::mock::MockOs::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn skidact_os::mock::MockOs::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn skidact_os::mock::MockOs::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::mock::MockOs::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn skidact_os::mock::MockOs::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 impl skidact_os::doctor::OsDoctor for skidact_os::mock::MockOs
 pub fn skidact_os::mock::MockOs::check(&self) -> skidact_os::doctor::DoctorReport
@@ -1834,6 +1905,8 @@ impl core::marker::Unpin for skidact_os::mock::MockOs
 impl core::marker::UnsafeUnpin for skidact_os::mock::MockOs
 impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::mock::MockOs
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::mock::MockOs
+pub fn skidact_os::mock::display_id(impl core::fmt::Display) -> skidact_os::DisplayId
+pub fn skidact_os::mock::window_id(impl core::fmt::Display) -> skidact_os::WindowId
 pub type skidact_os::mock::RecordedInputEvent = skidact_os::input::InputEvent
 pub mod skidact_os::platform
 pub mod skidact_os::platform::linux
@@ -1898,12 +1971,12 @@ pub fn skidact_os::ax::NativeAx::fmt(&self, &mut core::fmt::Formatter<'_>) -> co
 impl core::ops::drop::Drop for skidact_os::ax::NativeAx
 pub fn skidact_os::ax::NativeAx::drop(&mut self)
 impl skidact_os::ax::BackgroundAx for skidact_os::ax::NativeAx
-pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<i32>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::is_trusted(&self) -> bool
-pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<i32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot(&self, skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
+pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 pub fn skidact_os::ax::NativeAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
 impl core::marker::Forget for skidact_os::ax::NativeAx
 impl !core::marker::Freeze for skidact_os::ax::NativeAx
@@ -1921,7 +1994,6 @@ impl core::default::Default for skidact_os::doctor::NativeOsDoctor
 pub fn skidact_os::doctor::NativeOsDoctor::default() -> Self
 impl core::fmt::Debug for skidact_os::doctor::NativeOsDoctor
 pub fn skidact_os::doctor::NativeOsDoctor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for skidact_os::doctor::NativeOsDoctor
 impl skidact_os::doctor::OsDoctor for skidact_os::doctor::NativeOsDoctor
 pub fn skidact_os::doctor::NativeOsDoctor::check(&self) -> skidact_os::doctor::DoctorReport
 impl core::marker::Forget for skidact_os::doctor::NativeOsDoctor
@@ -1956,6 +2028,133 @@ impl core::marker::Unpin for skidact_os::capture::NativeScreenCapture
 impl core::marker::UnsafeUnpin for skidact_os::capture::NativeScreenCapture
 impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::capture::NativeScreenCapture
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::capture::NativeScreenCapture
+pub fn skidact_os::platform::linux::atspi_window_id(&str, &str) -> skidact_os::WindowId
+pub fn skidact_os::platform::linux::display_id(u32) -> skidact_os::DisplayId
+pub fn skidact_os::platform::linux::window_id(i32, u32) -> skidact_os::WindowId
+pub fn skidact_os::platform::linux::x11_display_id(&skidact_os::DisplayId) -> core::option::Option<u32>
+pub fn skidact_os::platform::linux::x11_window_id(&skidact_os::WindowId) -> core::option::Option<u32>
+#[non_exhaustive] pub enum skidact_os::CoordOrigin
+pub skidact_os::CoordOrigin::Display(skidact_os::DisplayId)
+pub skidact_os::CoordOrigin::VirtualDesktop
+pub skidact_os::CoordOrigin::Window(skidact_os::WindowId)
+impl core::clone::Clone for skidact_os::CoordOrigin
+pub fn skidact_os::CoordOrigin::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::CoordOrigin
+impl core::cmp::PartialEq for skidact_os::CoordOrigin
+pub fn skidact_os::CoordOrigin::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::CoordOrigin
+pub fn skidact_os::CoordOrigin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::CoordOrigin
+pub fn skidact_os::CoordOrigin::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for skidact_os::CoordOrigin
+impl serde_core::ser::Serialize for skidact_os::CoordOrigin
+pub fn skidact_os::CoordOrigin::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::CoordOrigin
+pub fn skidact_os::CoordOrigin::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::CoordOrigin
+impl core::marker::Freeze for skidact_os::CoordOrigin
+impl core::marker::Move for skidact_os::CoordOrigin
+impl core::marker::Send for skidact_os::CoordOrigin
+impl core::marker::Sync for skidact_os::CoordOrigin
+impl core::marker::Unpin for skidact_os::CoordOrigin
+impl core::marker::UnsafeUnpin for skidact_os::CoordOrigin
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::CoordOrigin
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::CoordOrigin
+#[non_exhaustive] pub enum skidact_os::CoordUnit
+pub skidact_os::CoordUnit::LogicalPoints
+pub skidact_os::CoordUnit::PhysicalPixels
+impl core::clone::Clone for skidact_os::CoordUnit
+pub fn skidact_os::CoordUnit::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::CoordUnit
+impl core::cmp::PartialEq for skidact_os::CoordUnit
+pub fn skidact_os::CoordUnit::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::CoordUnit
+pub fn skidact_os::CoordUnit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::CoordUnit
+pub fn skidact_os::CoordUnit::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for skidact_os::CoordUnit
+impl core::marker::StructuralPartialEq for skidact_os::CoordUnit
+impl serde_core::ser::Serialize for skidact_os::CoordUnit
+pub fn skidact_os::CoordUnit::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::CoordUnit
+pub fn skidact_os::CoordUnit::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::CoordUnit
+impl core::marker::Freeze for skidact_os::CoordUnit
+impl core::marker::Move for skidact_os::CoordUnit
+impl core::marker::Send for skidact_os::CoordUnit
+impl core::marker::Sync for skidact_os::CoordUnit
+impl core::marker::Unpin for skidact_os::CoordUnit
+impl core::marker::UnsafeUnpin for skidact_os::CoordUnit
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::CoordUnit
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::CoordUnit
+pub struct skidact_os::CoordinateSpace
+impl skidact_os::CoordinateSpace
+pub const fn skidact_os::CoordinateSpace::display(skidact_os::DisplayId, skidact_os::CoordUnit) -> Self
+pub const fn skidact_os::CoordinateSpace::origin(&self) -> &skidact_os::CoordOrigin
+pub const fn skidact_os::CoordinateSpace::unit(&self) -> skidact_os::CoordUnit
+pub const fn skidact_os::CoordinateSpace::virtual_logical() -> Self
+pub const fn skidact_os::CoordinateSpace::virtual_physical() -> Self
+pub const fn skidact_os::CoordinateSpace::window(skidact_os::WindowId, skidact_os::CoordUnit) -> Self
+impl core::clone::Clone for skidact_os::CoordinateSpace
+pub fn skidact_os::CoordinateSpace::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::CoordinateSpace
+impl core::cmp::PartialEq for skidact_os::CoordinateSpace
+pub fn skidact_os::CoordinateSpace::eq(&self, &Self) -> bool
+impl core::fmt::Debug for skidact_os::CoordinateSpace
+pub fn skidact_os::CoordinateSpace::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::CoordinateSpace
+pub fn skidact_os::CoordinateSpace::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for skidact_os::CoordinateSpace
+impl serde_core::ser::Serialize for skidact_os::CoordinateSpace
+pub fn skidact_os::CoordinateSpace::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::CoordinateSpace
+pub fn skidact_os::CoordinateSpace::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for skidact_os::CoordinateSpace
+impl core::marker::Freeze for skidact_os::CoordinateSpace
+impl core::marker::Move for skidact_os::CoordinateSpace
+impl core::marker::Send for skidact_os::CoordinateSpace
+impl core::marker::Sync for skidact_os::CoordinateSpace
+impl core::marker::Unpin for skidact_os::CoordinateSpace
+impl core::marker::UnsafeUnpin for skidact_os::CoordinateSpace
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::CoordinateSpace
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::CoordinateSpace
+pub struct skidact_os::DisplayId(_)
+impl skidact_os::DisplayId
+pub fn skidact_os::DisplayId::as_str(&self) -> &str
+impl core::clone::Clone for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::clone(&self) -> Self
+impl core::cmp::Eq for skidact_os::DisplayId
+impl core::cmp::Ord for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<skidact_os::DisplayId> for skidact_os::capture::CaptureTarget
+pub fn skidact_os::capture::CaptureTarget::from(skidact_os::DisplayId) -> Self
+impl core::fmt::Debug for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for skidact_os::DisplayId
+impl core::str::traits::FromStr for skidact_os::DisplayId
+pub type skidact_os::DisplayId::Err = skidact_os::error::OsError
+pub fn skidact_os::DisplayId::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for skidact_os::DisplayId
+pub fn skidact_os::DisplayId::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Forget for skidact_os::DisplayId
+impl core::marker::Freeze for skidact_os::DisplayId
+impl core::marker::Move for skidact_os::DisplayId
+impl core::marker::Send for skidact_os::DisplayId
+impl core::marker::Sync for skidact_os::DisplayId
+impl core::marker::Unpin for skidact_os::DisplayId
+impl core::marker::UnsafeUnpin for skidact_os::DisplayId
+impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::DisplayId
+impl core::panic::unwind_safe::UnwindSafe for skidact_os::DisplayId
 pub struct skidact_os::PhysicalSize
 impl skidact_os::PhysicalSize
 pub const fn skidact_os::PhysicalSize::height(&self) -> u32
@@ -2015,28 +2214,34 @@ impl core::marker::Unpin for skidact_os::Rect
 impl core::marker::UnsafeUnpin for skidact_os::Rect
 impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::Rect
 impl core::panic::unwind_safe::UnwindSafe for skidact_os::Rect
-pub struct skidact_os::WindowId
+pub struct skidact_os::WindowId(_)
 impl skidact_os::WindowId
-pub const fn skidact_os::WindowId::new(i32, u64) -> Self
-pub const fn skidact_os::WindowId::os_window_id(&self) -> u64
-pub const fn skidact_os::WindowId::pid(&self) -> i32
+pub fn skidact_os::WindowId::as_str(&self) -> &str
 impl core::clone::Clone for skidact_os::WindowId
 pub fn skidact_os::WindowId::clone(&self) -> Self
 impl core::cmp::Eq for skidact_os::WindowId
+impl core::cmp::Ord for skidact_os::WindowId
+pub fn skidact_os::WindowId::cmp(&self, &Self) -> core::cmp::Ordering
 impl core::cmp::PartialEq for skidact_os::WindowId
 pub fn skidact_os::WindowId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for skidact_os::WindowId
+pub fn skidact_os::WindowId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::convert::From<skidact_os::WindowId> for skidact_os::capture::CaptureTarget
 pub fn skidact_os::capture::CaptureTarget::from(skidact_os::WindowId) -> Self
 impl core::fmt::Debug for skidact_os::WindowId
 pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for skidact_os::WindowId
+pub fn skidact_os::WindowId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for skidact_os::WindowId
 pub fn skidact_os::WindowId::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for skidact_os::WindowId
 impl core::marker::StructuralPartialEq for skidact_os::WindowId
+impl core::str::traits::FromStr for skidact_os::WindowId
+pub type skidact_os::WindowId::Err = skidact_os::error::OsError
+pub fn skidact_os::WindowId::from_str(&str) -> core::result::Result<Self, Self::Err>
 impl serde_core::ser::Serialize for skidact_os::WindowId
-pub fn skidact_os::WindowId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+pub fn skidact_os::WindowId::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for skidact_os::WindowId
-pub fn skidact_os::WindowId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub fn skidact_os::WindowId::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Forget for skidact_os::WindowId
 impl core::marker::Freeze for skidact_os::WindowId
 impl core::marker::Move for skidact_os::WindowId
