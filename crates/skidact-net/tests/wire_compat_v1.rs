@@ -555,7 +555,6 @@ async fn host_ack_tlv_extensibility_and_nonzero_uni_dgram_flags() {
     uni_bad.extend_from_slice(b"hi");
     let mut us = conn.open_uni().await.unwrap();
     us.write_all(&uni_bad).await.unwrap();
-    let _ = us.finish();
     let stop_code = us.stopped().await.unwrap().unwrap();
     assert_eq!(u32::try_from(stop_code.into_inner()).unwrap(), 400);
 

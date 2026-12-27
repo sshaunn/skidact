@@ -723,6 +723,7 @@ fn concurrent_load_or_create_keypair_stress_and_persistent_hardlink_rejected() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn concurrent_load_or_create_keypair_creates_missing_dir_safely() {
     let tmp = TempDir::new("race_mkdir");

@@ -177,7 +177,7 @@ impl ScreenCapture for NativeScreenCapture {
 }
 
 fn x11_screen(conn: &RustConnection, screen_num: usize) -> Result<&Screen, OsError> {
-    conn.setup()
+    x11rb::connection::Connection::setup(conn)
         .roots
         .get(screen_num)
         .ok_or_else(|| OsError::action_failed("missing x11 screen"))

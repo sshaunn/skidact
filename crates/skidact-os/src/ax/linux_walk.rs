@@ -173,7 +173,9 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
     ) -> AxNode {
         let san = |s: &str| sanitize_text(role, s, max_text_bytes);
         let title = raw_title.map(san);
-        let help = read_prop_str(self.conn, bus, path, IFACE_ACCESSIBLE, "Description").map(san);
+        let help = read_prop_str(self.conn, bus, path, IFACE_ACCESSIBLE, "Description")
+            .as_deref()
+            .map(san);
         let states: Vec<u32> = proxy(self.conn, bus, path, IFACE_ACCESSIBLE)
             .and_then(|acc| acc.call("GetState", &()).ok())
             .unwrap_or_default();
@@ -187,6 +189,7 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
                 let n: i32 = p.get_property("CharacterCount").ok()?;
                 (n > 0).then(|| p.call::<_, _, String>("GetText", &(0i32, n.min(4096))).ok())?
             })
+            .as_deref()
             .map(san);
         let typed_value = proxy(self.conn, bus, path, IFACE_VALUE)
             .and_then(|p| p.get_property::<f64>("CurrentValue").ok())
