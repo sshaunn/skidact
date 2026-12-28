@@ -1,6 +1,6 @@
 # Skidact 架构与 LTS 1.x 宪章
 
-> **唯一事实源 (Single Source of Truth)** · 状态：`active` · 基线：`v0.11.1`（约束 `v0.12+` 与 Rolling `1.x` LTS）。
+> **唯一事实源 (Single Source of Truth)** · 状态：`active` · 基线：`v1.0.0-rc.6`（约束 `v0.15+` 与 Rolling `1.x` LTS）。
 > 任何对本宪章原则的修改或临时例外，必须经由 ADR 记录理由、边界与回收期限；`#[allow(...)]` 必须附带 `reason`，生产代码严禁绕过 `forbid` 红线。
 
 ---
@@ -18,7 +18,7 @@
    - **AX 零抢焦点**：`skidact-os` 默认特性禁止包含 `foreground-input`/`capture`/`clipboard`；`src/ax/` 严禁前台激活、抓屏或剪贴板调用。
    - **零名词污染、零 bin、文件有界**：`crates/*/src/**` 严禁出现 `jsonrpc`、`skidact-mcp`、`obsidian`、`lark-cli`、`anyapp`、`fuckuu`、`h264`、`hevc`、`ffmpeg`；严禁 `[[bin]]` 或 `src/main.rs`；生产源码单文件严格 `<= 400` 行。
 4. **零 Panic、禁强退与 FFI 友好**：
-   - 外部输入永不 panic（`unwrap_used`、`expect_used`、`panic`、`indexing_slicing`、`todo`、`unimplemented`、`dbg_macro`、`disallowed_methods` 均为 `forbid`）。
+   - 外部输入永不 panic（`unwrap_used`、`panic`、`indexing_slicing`、`todo`、`unimplemented`、`dbg_macro`、`disallowed_methods` 均为 `forbid`；`expect_used` 根工作区 `deny`、所有公开 crate `lib.rs` 显式 `#![cfg_attr(not(test), forbid(clippy::expect_used))]`）。
    - `clippy.toml` 禁用 `std::process::{exit,abort}`、`std::env::{set_var,remove_var}`、`iroh::endpoint::Builder::proxy_from_env` 及 `sleep`/`File::set_len`/`Read::read_to_{string,end}`/`stdin`（RNG 失败返回 `Err`）。
    - **FFI 友好三条硬标准**：① 禁 `exit/abort`；② 跨线程回调统一 `'static + Send + Sync`；③ 核心状态机与传输句柄提供非泛型具体类型或 `dyn`-compatible 入口。
 5. **零环境隐式权威（Ambient Authority）**：
@@ -78,3 +78,27 @@
 | API 膨胀审计（按需） | 固定日期 `nightly-YYYY-MM-DD` `cargo-public-api` | 不追浮动 `+nightly`，发版前审计公开 API 全景快照 |
 
 4. **明确不做（YAGNI）**：不做 `#![no_std]`、不做多分支 LTS 回溯、不做多 async runtime 抽象、不在 `core` 引入日志。
+
+---
+
+## 第 IV 章：确定性发布冻结宪章（防芝诺冻结悖论）
+
+1. **双轨物理与 CI 解耦（Tokio 1.0 / 0.x 范式）**：
+   - **Train 1（LTS 1.x 冻结轨）**：`skidact-core` + `skidact-net`；冻结期于独立发布节拍推进。
+   - **Train 2（0.x 演进轨）**：`skidact-os` + 非发布适配器 `adapters/skidact-mcp`。
+   - **CI 机械解耦**：`scripts/check_public_api.sh` 支持 `--train1` / `--train2` 分轨校验；`cargo-semver-checks` 仅作用于 Train 1 `1.x` crate（禁止 `--workspace` 混检 `0.x`）；Train 1 的 `llvm-cov`、`cargo deny` 与 `cargo publish --dry-run` 不得受 `skidact-os` 平台波动阻断。
+2. **冻结状态机与 PoC 驱动的 Stop-Ship P0 铁律（Linux `-rc` / Rust Beta 范式）**：
+   - 阶段流转：`Merge Window` → `RC 切分（硬冻结）` → `有界验证` → `Zero-Diff 正式转正`。
+   - 自进入冻结起，Train 1 **严禁**合入新特性、算法重写、无缺陷驱动的「零损耗瘦身/去重」、非 P0 依赖升级或语义微调。
+   - **仅以下 5 类 Stop-Ship P0（必须附带精确 `file:line` 与可复现 PoC）允许打断冻结**：① 安全/密码学/鉴权/SSRF/TLS 降级绕过；② 外部输入触发的 panic/UB/OOM 炸弹或死锁；③ 线协议违背或持久化数据/WAL 损坏；④ 经真实消费者验证的不可逆 `1.0` 公开 API 契约陷阱；⑤ Tier-1 平台可复现编译/MSRV/机械门禁破坏。其余 P1/P2 一律顺延 `1.0.1` / `0.x`。
+3. **Zero-Diff RC 转正铁律**：
+   - 正式版 `X.Y.Z` 相对最终通过验证的 `X.Y.Z-rc.N`，在 `crates/skidact-{core,net}/src/**`、`api-snapshots/{core,net}_all.txt` 与 `compat/**` 上必须 **0 字节 diff**；仅允许改动 `Cargo.toml` 版本号、`Cargo.lock` 与 `CHANGELOG`/发版元数据，并执行 `git diff --exit-code` 机械验签。
+4. **有界红队与 Diff 范围复审协议**：
+   - 冻结期仅允许面向 PoC 级 P0 的有界审计，禁止特性许愿单与微重构建议。
+   - 因 P0 修复切分 `rc.(N+1)` 后，复审严格限定于 **修复 diff + 回归测试 + 全量 CI**，严禁对未改动冻结代码重启开放式扫描。
+5. **外部依赖与工具链漂移分级处置策略**：
+   - **RustSec 漏洞**：`deny.toml` 每一条 `ignore` 必须注明受影响轨道、可达性分析理由及 **<= 90 天复审过期日/ADR**；Train 2（`skidact-os` `0.x`）传递依赖告警不得阻断 Train 1 冻结转正。
+   - **工具链锁定**：CI 必须同时锁定 `nightly-YYYY-MM-DD` 与 `cargo-public-api` 精确版本号，杜绝 rustdoc-JSON 格式漂移。
+   - **CI 基础设施/Runner 排队超时**：归类为基础设施维护，不重开代码冻结、不重置 RC 语义。
+6. **逃逸缺陷永久入清单（SQLite 范式）**：
+   - 每个冻结期发现的 P0 必须附带永久自动化回归用例后方可切分下一 RC。

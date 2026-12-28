@@ -301,6 +301,7 @@ pub fn skidact_net::NetConfig::has_relay_auth_token(&self) -> bool
 pub fn skidact_net::NetConfig::io_timeout(&self) -> core::time::Duration
 pub fn skidact_net::NetConfig::max_peers(&self) -> usize
 pub fn skidact_net::NetConfig::max_per_peer(&self) -> usize
+pub fn skidact_net::NetConfig::max_rpc_bytes(&self) -> usize
 pub fn skidact_net::NetConfig::max_uni_bytes(&self) -> usize
 pub fn skidact_net::NetConfig::max_uni_queue_bytes(&self) -> usize
 pub fn skidact_net::NetConfig::max_uni_streams(&self) -> u32
@@ -322,6 +323,7 @@ pub fn skidact_net::NetConfig::with_datagram_send_buffer_bytes(self, core::optio
 pub fn skidact_net::NetConfig::with_io_timeout(self, core::time::Duration) -> Self
 pub fn skidact_net::NetConfig::with_max_peers(self, usize) -> Self
 pub fn skidact_net::NetConfig::with_max_per_peer(self, usize) -> Self
+pub fn skidact_net::NetConfig::with_max_rpc_bytes(self, usize) -> Self
 pub fn skidact_net::NetConfig::with_max_uni_bytes(self, usize) -> Self
 pub fn skidact_net::NetConfig::with_max_uni_queue_bytes(self, usize) -> Self
 pub fn skidact_net::NetConfig::with_max_uni_streams(self, u32) -> Self

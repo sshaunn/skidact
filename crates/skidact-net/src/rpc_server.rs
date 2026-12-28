@@ -147,7 +147,13 @@ async fn write_auth_reject_and_close(
     close_code: u32,
     reason: &'static [u8],
 ) -> Result<(), String> {
-    write_response(send, status, SharedBytes::from_static(body)).await?;
+    write_response(
+        send,
+        status,
+        SharedBytes::from_static(body),
+        st.cfg.max_rpc_bytes(),
+    )
+    .await?;
     let _ = timeout(AUTH_CLOSE_DRAIN, send.stopped()).await;
     st.conn.close(close_code.into(), reason);
     Ok(())
@@ -160,14 +166,16 @@ async fn handle_stream(
     mut recv: RecvStream,
 ) {
     let _ = send.set_priority(RPC_PRIORITY);
+    let max_rpc = st.cfg.max_rpc_bytes();
     let res = timeout(st.cfg.stream_timeout(), async {
-        let (service, payload) = match read_request(&mut recv).await {
+        let (service, payload) = match read_request(&mut recv, max_rpc).await {
             Ok(v) => v,
             Err(msg) => {
                 return write_response(
                     &mut send,
                     RPC_STATUS_PROTOCOL_ERROR,
                     SharedBytes::from(msg.into_bytes()),
+                    max_rpc,
                 )
                 .await;
             }
@@ -179,6 +187,7 @@ async fn handle_stream(
                     &mut send,
                     RPC_STATUS_UNAUTHORIZED_SERVICE,
                     SharedBytes::from_static(b"unauthorized"),
+                    max_rpc,
                 )
                 .await;
             }
@@ -214,17 +223,37 @@ async fn handle_stream(
                     &mut send,
                     RPC_STATUS_UNAUTHORIZED_SERVICE,
                     SharedBytes::from_static(b"unauthorized service"),
+                    max_rpc,
                 )
                 .await;
             }
         }
         match handler(st.peer_id, service, payload).await {
-            Ok(out) => write_response(&mut send, RPC_STATUS_OK, out).await,
+            Ok(out) if out.len() > max_rpc => {
+                write_response(
+                    &mut send,
+                    RPC_STATUS_PROTOCOL_ERROR,
+                    SharedBytes::from_static(b"response payload too large"),
+                    max_rpc,
+                )
+                .await
+            }
+            Ok(out) => write_response(&mut send, RPC_STATUS_OK, out, max_rpc).await,
+            Err(err) if err.len() > max_rpc => {
+                write_response(
+                    &mut send,
+                    RPC_STATUS_PROTOCOL_ERROR,
+                    SharedBytes::from_static(b"error detail too large"),
+                    max_rpc,
+                )
+                .await
+            }
             Err(err) => {
                 write_response(
                     &mut send,
                     RPC_STATUS_APP_ERROR,
                     SharedBytes::from(err.into_bytes()),
+                    max_rpc,
                 )
                 .await
             }

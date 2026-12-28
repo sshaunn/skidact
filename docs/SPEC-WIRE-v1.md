@@ -1,6 +1,6 @@
 # Skidact Wire & Persistence Format Specification (v1)
 
-Status: Normative for `skidact-core` `1.0.0-rc.5` and `skidact-net` `1.0.0-rc.5`.
+Status: Normative for `skidact-core` `1.0.0-rc.6` and `skidact-net` `1.0.0-rc.6`.
 
 All multi-byte integers in binary formats are **little-endian** unless explicitly noted.
 
@@ -153,7 +153,7 @@ Every RPC call uses one QUIC bidirectional stream (`<FIN>`-terminated on both si
 | `1` | `1` | `flags` | `0x00` (v1; non-zero MUST be rejected with `PROTOCOL_ERROR`) |
 | `2` | `2` | `service_len` | `u16` LE (`1..=68`) |
 | `4` | `service_len` | `service` | UTF-8 topic/service name (`A-Z`, `a-z`, `0-9`, `.`, `-`, `_`) |
-| `4 + service_len` | `4` | `payload_len` | `u32` LE (`0..=MAX_RPC_BYTES`, where `MAX_RPC_BYTES = 1_048_576`) |
+| `4 + service_len` | `4` | `payload_len` | `u32` LE (`0..=max_rpc_bytes`, default `1_048_576`, configurable `64 KiB..=16 MiB`) |
 | `8 + service_len` | `payload_len` | `payload` | Raw request body |
 
 ### 6.2 Response Frame (`host -> client`)
@@ -163,7 +163,7 @@ Every RPC call uses one QUIC bidirectional stream (`<FIN>`-terminated on both si
 | `0` | `1` | `version` | `0x01` |
 | `1` | `1` | `status` | Response status code (`0..=5`) |
 | `2` | `1` | `flags` | `0x00` (v1; non-zero MUST be rejected as protocol error) |
-| `3` | `4` | `payload_len` | `u32` LE (`0..=MAX_RPC_BYTES`) |
+| `3` | `4` | `payload_len` | `u32` LE (`0..=max_rpc_bytes`, default `1_048_576`, configurable `64 KiB..=16 MiB`) |
 | `7` | `payload_len` | `payload` | Raw response body or UTF-8 error detail |
 
 Response `status` codes:

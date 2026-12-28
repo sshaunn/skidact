@@ -29,7 +29,7 @@ serde = ["dep:serde"]
 test-util = []
 
 [dependencies]
-skidact-core = { path = "../skidact-core", version = "1.0.0-rc.5", optional = true }
+skidact-core = { path = "../skidact-core", version = "1.0.0-rc.6", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

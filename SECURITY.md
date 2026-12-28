@@ -4,9 +4,9 @@
 
 | Crate | Version | Supported |
 | --- | --- | --- |
-| `skidact-core` | `1.0.0-rc.3` | Yes |
-| `skidact-net` | `1.0.0-rc.3` | Yes |
-| `skidact-os` | `0.14.0` | Yes |
+| `skidact-core` | `1.0.0-rc.6` | Yes |
+| `skidact-net` | `1.0.0-rc.6` | Yes |
+| `skidact-os` | `0.15.0` | Yes |
 
 ## Security Architecture Highlights
 

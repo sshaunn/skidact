@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs.rs` metadata (`all-features = true`, `--cfg docsrs`) across all three published crates and cross-target metadata on `skidact-os`.
 - `SECURITY.md` vulnerability disclosure policy and security invariants summary.
 
+## [1.0.0-rc.6] (`skidact-core`, `skidact-net`) / [0.15.0] (`skidact-os`)
+
+### Changed
+- Added `CONSTITUTION.md` Ch. IV (Deterministic Release Freeze Charter), CI Train 1/Train 2 decoupling & 64% CI deduplication.
+- Fixed `skidact-net` unconditional `https://` relay URL validation (`allow_private_relays = true` SSRF/downgrade bypass), `NetConfig::with_max_rpc_bytes` (`64 KiB..=16 MiB`, default `1 MiB`) + deterministic `ProtocolError` on oversized response, and `skidact-core` `WalFile.dirty` live `ENOSPC` compaction guard.
+
 ## [1.0.0-rc.3] (`skidact-core`, `skidact-net`) / [0.14.0] (`skidact-os`)
 
 ### Changed

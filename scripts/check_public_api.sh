@@ -40,18 +40,30 @@ check_snapshot() {
     fi
 }
 
-check_snapshot "core_all.txt" -p skidact-core --all-features
-check_snapshot "net_all.txt" -p skidact-net --all-features
+MODE="${1:-all}"
 
-if [[ "$(uname -s)" == "Darwin" ]]; then
-    check_snapshot "os_all.txt" -p skidact-os --all-features
-    check_snapshot "os_default.txt" -p skidact-os
-elif [[ "$(uname -s)" == "Linux" ]]; then
-    check_snapshot "os_linux_all.txt" -p skidact-os --all-features
-    check_snapshot "os_linux_default.txt" -p skidact-os
-else
-    echo "Skipping os_*.txt on $(uname -s) (platform-specific OS bindings verified in verify-macos and verify-linux)."
-fi
+check_train1() {
+    check_snapshot "core_all.txt" -p skidact-core --all-features
+    check_snapshot "net_all.txt" -p skidact-net --all-features
+}
+
+check_train2() {
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        check_snapshot "os_all.txt" -p skidact-os --all-features
+        check_snapshot "os_default.txt" -p skidact-os
+    elif [[ "$(uname -s)" == "Linux" ]]; then
+        check_snapshot "os_linux_all.txt" -p skidact-os --all-features
+        check_snapshot "os_linux_default.txt" -p skidact-os
+    else
+        echo "Skipping os_*.txt on $(uname -s) (platform-specific OS bindings verified in verify-macos and verify-linux)."
+    fi
+}
+
+case "$MODE" in
+    --train1) check_train1 ;;
+    --train2) check_train2 ;;
+    *) check_train1; check_train2 ;;
+esac
 
 if [[ "$DRIFT" -ne 0 ]]; then
     echo "Public API check FAILED. Update snapshots intentionally if SemVer-approved." >&2

@@ -5,9 +5,12 @@ use iroh::RelayUrl;
 use crate::node_access::is_poisoned_ip;
 use crate::{NetError, NetErrorKind};
 
-pub(crate) fn validate_relay_url_safe(url: &RelayUrl) -> Result<(), NetError> {
+pub(crate) fn validate_relay_url(url: &RelayUrl, allow_private: bool) -> Result<(), NetError> {
     if url.scheme() != "https" {
         return Err(NetError::new(NetErrorKind::InvalidRelayUrl));
+    }
+    if allow_private {
+        return Ok(());
     }
     let host = url
         .host_str()

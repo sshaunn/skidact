@@ -5,7 +5,6 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::DisconnectReason;
-use crate::config::MAX_RPC_BYTES;
 use crate::error_codes::{EXPIRED, REVOKED, TIMEOUT_OR_CANCEL, close_reason};
 use crate::node_access::PeerSlotGuard;
 use skidact_core::SharedBytes;
@@ -160,7 +159,10 @@ pub(crate) async fn write_request(
         .map_err(|e| e.to_string())
 }
 
-pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, SharedBytes), String> {
+pub(crate) async fn read_request(
+    recv: &mut RecvStream,
+    max_rpc_bytes: usize,
+) -> Result<(String, SharedBytes), String> {
     let mut pre = [0u8; 4];
     recv.read_exact(&mut pre).await.map_err(|e| e.to_string())?;
     if pre[0] != RPC_VER {
@@ -178,7 +180,7 @@ pub(crate) async fn read_request(recv: &mut RecvStream) -> Result<(String, Share
         .await
         .map_err(|e| e.to_string())?;
     let plen = u32::from_le_bytes(plen_b) as usize;
-    if plen > MAX_RPC_BYTES {
+    if plen > max_rpc_bytes {
         return Err("request payload too large".into());
     }
     let pbuf = read_bounded_bytes(recv, plen, READ_CHUNK_BYTES, 4096).await?;
@@ -189,8 +191,9 @@ pub(crate) async fn write_response(
     send: &mut SendStream,
     status: u8,
     payload: SharedBytes,
+    max_rpc_bytes: usize,
 ) -> Result<(), String> {
-    if payload.len() > MAX_RPC_BYTES {
+    if payload.len() > max_rpc_bytes {
         return Err("response payload too large".into());
     }
     let mut hdr = [0u8; 7];
@@ -203,7 +206,10 @@ pub(crate) async fn write_response(
         .map_err(|e| e.to_string())
 }
 
-pub(crate) async fn read_response(recv: &mut RecvStream) -> Result<(u8, SharedBytes), String> {
+pub(crate) async fn read_response(
+    recv: &mut RecvStream,
+    max_rpc_bytes: usize,
+) -> Result<(u8, SharedBytes), String> {
     let mut hdr = [0u8; 7];
     recv.read_exact(&mut hdr).await.map_err(|e| e.to_string())?;
     if hdr[0] != RPC_VER {
@@ -214,7 +220,7 @@ pub(crate) async fn read_response(recv: &mut RecvStream) -> Result<(u8, SharedBy
     }
     let status = hdr[1];
     let plen = u32::from_le_bytes([hdr[3], hdr[4], hdr[5], hdr[6]]) as usize;
-    if plen > MAX_RPC_BYTES {
+    if plen > max_rpc_bytes {
         return Err("response payload too large".into());
     }
     let pbuf = read_bounded_bytes(recv, plen, READ_CHUNK_BYTES, 4096).await?;

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use skidact_core::auth::NodeId;
 
 use crate::node_access::sanitize_addr;
-use crate::ssrf::validate_relay_url_safe;
+use crate::ssrf::validate_relay_url;
 use crate::{NetError, NetErrorKind};
 
 pub(crate) const WIRE_VER: u8 = 2;
@@ -59,10 +59,8 @@ fn encode_addr_parts(
     allow_private_relays: bool,
 ) -> Result<(String, Vec<String>, Vec<String>), NetError> {
     let clean = sanitize_addr(addr.clone());
-    if !allow_private_relays {
-        for url in clean.relay_urls() {
-            validate_relay_url_safe(url)?;
-        }
+    for url in clean.relay_urls() {
+        validate_relay_url(url, allow_private_relays)?;
     }
     let relays: Vec<String> = clean.relay_urls().map(ToString::to_string).collect();
     let addrs: Vec<String> = clean.ip_addrs().map(ToString::to_string).collect();
@@ -130,9 +128,7 @@ pub(crate) fn build_endpoint_addr(
         let url: RelayUrl = raw_url
             .parse()
             .map_err(|_| NetError::new(NetErrorKind::InvalidRelayUrl))?;
-        if !allow_private_relays {
-            validate_relay_url_safe(&url)?;
-        }
+        validate_relay_url(&url, allow_private_relays)?;
         addrs.push(TransportAddr::Relay(url));
     }
     addrs.extend(direct_addrs.into_iter().map(TransportAddr::Ip));

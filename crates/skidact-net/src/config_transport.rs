@@ -32,6 +32,7 @@ impl fmt::Debug for NetConfig {
             .field("max_uni_streams", &self.max_uni_streams())
             .field("max_uni_bytes", &self.max_uni_bytes())
             .field("max_uni_queue_bytes", &self.max_uni_queue_bytes())
+            .field("max_rpc_bytes", &self.max_rpc_bytes())
             .field("uni_send_bytes_budget", &self.uni_send_bytes_budget())
             .field("datagram_buffer_bytes", &self.datagram_buffer_bytes())
             .field(
@@ -68,12 +69,7 @@ impl NetConfig {
             let url: RelayUrl = raw
                 .parse()
                 .map_err(|_| NetError::new(NetErrorKind::InvalidRelayUrl))?;
-            if url.scheme() != "https" {
-                return Err(NetError::new(NetErrorKind::InvalidRelayUrl));
-            }
-            if !self.allow_private_relays() {
-                crate::ssrf::validate_relay_url_safe(&url)?;
-            }
+            crate::ssrf::validate_relay_url(&url, self.allow_private_relays())?;
             let mut relay_cfg = RelayConfig::from(url);
             relay_cfg.auth_token = auth_token.clone();
             cfgs.push(relay_cfg);

@@ -133,6 +133,7 @@ impl RevocationSet {
                     path,
                     file,
                     wal_records,
+                    dirty: false,
                 }),
             }),
         })
@@ -267,7 +268,7 @@ impl RevocationSet {
             let needs_compact = guard
                 .wal
                 .as_ref()
-                .is_some_and(|w| w.wal_records >= self.capacity.saturating_mul(2));
+                .is_some_and(|w| w.dirty || w.wal_records >= self.capacity.saturating_mul(2));
             let live_entries = needs_compact.then(|| {
                 guard
                     .entries
@@ -280,8 +281,11 @@ impl RevocationSet {
                 if let Some(entries) = live_entries {
                     wal.file = rewrite_wal_file(&wal.path, eff_now, &entries)?;
                     wal.wal_records = entries.len();
+                    wal.dirty = false;
                 }
+                wal.dirty = true;
                 write_wal_rec(wal, &ticket_id, exp_unix_s, eff_now)?;
+                wal.dirty = false;
                 wal.wal_records += 1;
             }
         }
@@ -319,5 +323,42 @@ mod tests {
                 .kind(),
             AuthErrorKind::LockPoisoned
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wal_dirty_flag_triggers_compaction_after_partial_write() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("skidact-wal-dirty-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let wal_path = dir.join("rev.wal");
+        let t1 = TicketId::from_bytes([1u8; 16]);
+        let t2 = TicketId::from_bytes([2u8; 16]);
+
+        let rev = RevocationSet::with_wal_at(&wal_path, 100).unwrap();
+        rev.revoke(t1, 500, 100).unwrap();
+        {
+            let mut g = rev.state.lock().unwrap();
+            let wal = g.wal.as_mut().unwrap();
+            wal.file.write_all(&[0xAA; 8]).unwrap();
+            wal.file.sync_all().unwrap();
+            wal.dirty = true;
+        }
+        // Next live write must compact away the 8 torn bytes before appending t2.
+        rev.revoke(t2, 500, 101).unwrap();
+        drop(rev);
+
+        let reopened = RevocationSet::with_wal_at(&wal_path, 102).unwrap();
+        assert!(reopened.is_revoked(&t1));
+        assert!(reopened.is_revoked(&t2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

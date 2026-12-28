@@ -20,6 +20,7 @@ pub(crate) struct WalFile {
     pub(crate) path: PathBuf,
     pub(crate) file: File,
     pub(crate) wal_records: usize,
+    pub(crate) dirty: bool,
 }
 
 pub(crate) type WalEntries = HashMap<TicketId, u64>;

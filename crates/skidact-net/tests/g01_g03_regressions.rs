@@ -6,10 +6,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
-use skidact_core::SecretBytes;
 use skidact_core::auth::{
     AuthErrorKind, FLAG_ONE_TIME, NodeKeypair, RevocationSet, UnverifiedTicket, random_ticket_id,
 };
+use skidact_core::{SecretBytes, SharedBytes};
 use skidact_net::{
     Invite, NetConfig, NetErrorKind, NetNode, PeerAddr, PeerLink, RpcCallErrorKind, TransportMode,
     UniBackpressure, UniSendErrorKind,
@@ -916,4 +916,110 @@ fn relay_urls_capped_at_max_relays() {
         .collect();
     let cfg = NetConfig::default().with_relay_urls(urls);
     assert_eq!(cfg.relay_urls().len(), 4);
+}
+
+#[tokio::test]
+async fn http_relay_rejected_even_with_allow_private_and_connect_peer_enforces_policy() {
+    let kp = NodeKeypair::generate().unwrap();
+    let host_kp = NodeKeypair::generate().unwrap();
+    assert_eq!(
+        PeerAddr::from_parts(host_kp.id(), vec!["http://127.0.0.1/".into()], vec![], true,)
+            .unwrap_err()
+            .kind(),
+        NetErrorKind::InvalidRelayUrl
+    );
+    let priv_addr = PeerAddr::from_parts(
+        host_kp.id(),
+        vec!["https://127.0.0.1/".into()],
+        vec![],
+        true,
+    )
+    .unwrap();
+    let encoded = priv_addr.encode_with_options(true).unwrap();
+    let decoded = PeerAddr::decode_with_options(&encoded, true).unwrap();
+
+    // Node bound with allow_private_relays = false must reject a PeerAddr carrying a private relay.
+    let node = NetNode::bind(
+        &kp,
+        Arc::new(RevocationSet::new()),
+        NetConfig::default().with_allow_peers(vec![host_kp.id()]),
+    )
+    .await
+    .unwrap();
+    let ticket = SecretBytes::from(vec![0u8; 32]);
+    let err = node.connect_peer(&decoded, ticket).await.unwrap_err();
+    assert_eq!(err.kind(), NetErrorKind::InvalidRelayUrl);
+    node.close().await;
+}
+
+#[tokio::test]
+async fn max_rpc_bytes_config_clamping_2mib_ok_and_oversized_protocol_error() {
+    assert_eq!(NetConfig::default().max_rpc_bytes(), 1024 * 1024);
+    assert_eq!(
+        NetConfig::default().with_max_rpc_bytes(1).max_rpc_bytes(),
+        64 * 1024
+    );
+    assert_eq!(
+        NetConfig::default()
+            .with_max_rpc_bytes(usize::MAX)
+            .max_rpc_bytes(),
+        16 * 1024 * 1024
+    );
+
+    let host_kp = NodeKeypair::generate().unwrap();
+    let client_kp = NodeKeypair::generate().unwrap();
+    let host_cfg = NetConfig::default()
+        .with_transport_mode(TransportMode::DirectAndRelay)
+        .with_ticket_issuer(host_kp.id())
+        .with_allow_peers(vec![client_kp.id()])
+        .with_max_rpc_bytes(4 * 1024 * 1024);
+    let client_cfg = NetConfig::default()
+        .with_transport_mode(TransportMode::DirectAndRelay)
+        .with_allow_peers(vec![host_kp.id()])
+        .with_max_rpc_bytes(4 * 1024 * 1024);
+
+    let host = Arc::new(
+        NetNode::bind(&host_kp, Arc::new(RevocationSet::new()), host_cfg)
+            .await
+            .unwrap(),
+    );
+    let client = Arc::new(
+        NetNode::bind(&client_kp, Arc::new(RevocationSet::new()), client_cfg)
+            .await
+            .unwrap(),
+    );
+    let inv_s = host
+        .mint_invite(&host_kp, client_kp.id(), 60, vec!["mcp".into()])
+        .unwrap();
+    let inv = Invite::decode(inv_s.expose_str()).unwrap();
+    let accept_task = tokio::spawn({
+        let host = Arc::clone(&host);
+        async move { host.accept_peer().await.unwrap() }
+    });
+    let csess = client.connect_invite(&inv).await.unwrap();
+    let hsess = accept_task.await.unwrap();
+    hsess.serve(|_, _, req| async move {
+        if req.as_slice() == b"big" {
+            Ok(SharedBytes::from(vec![0x42u8; 2 * 1024 * 1024]))
+        } else {
+            Ok(SharedBytes::from(vec![0x43u8; 5 * 1024 * 1024]))
+        }
+    });
+
+    let ok = csess.call("mcp", b"big".to_vec()).await.unwrap();
+    assert_eq!(ok.len(), 2 * 1024 * 1024);
+
+    let err = csess.call("mcp", b"too_big".to_vec()).await.unwrap_err();
+    assert_eq!(err.kind(), RpcCallErrorKind::ProtocolError);
+
+    csess.shutdown().await;
+    hsess.shutdown().await;
+    drop(csess);
+    drop(hsess);
+    if let Ok(n) = Arc::try_unwrap(host) {
+        n.close().await;
+    }
+    if let Ok(n) = Arc::try_unwrap(client) {
+        n.close().await;
+    }
 }

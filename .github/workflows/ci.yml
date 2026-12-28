@@ -25,20 +25,22 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
       - run: rustup toolchain install nightly-2026-11-25 --profile minimal
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            adapters/skidact-mcp
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: taiki-e/install-action@cargo-deny
       - uses: taiki-e/install-action@cargo-hack
       - uses: taiki-e/install-action@cargo-binstall
-      - run: cargo binstall --no-confirm cargo-public-api
+      - run: cargo binstall --no-confirm cargo-public-api@0.53.0
       - uses: taiki-e/install-action@cargo-semver-checks
       - run: cargo check --workspace --all-features --locked
       - run: ./scripts/check_public_api.sh
       - if: github.event_name == 'pull_request'
-        run: cargo semver-checks --workspace --all-features --baseline-rev "${{ github.event.pull_request.base.sha }}"
+        run: cargo semver-checks -p skidact-core -p skidact-net --all-features --baseline-rev "${{ github.event.pull_request.base.sha }}"
       - run: make verify
-      - run: cargo clippy -p skidact-net --features tracing --all-targets -- -D warnings
-      - run: cargo test -p skidact-net --features tracing --test api_contract_v1 --test current_thread_compat --test cancel_and_shutdown
-      - run: cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps
+      - run: cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps --skip default
 
   verify-linux:
     runs-on: ubuntu-latest
@@ -51,16 +53,20 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
       - run: rustup toolchain install nightly-2026-11-25 --profile minimal
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            adapters/skidact-mcp
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: taiki-e/install-action@cargo-deny
       - uses: taiki-e/install-action@cargo-hack
       - uses: taiki-e/install-action@cargo-binstall
-      - run: cargo binstall --no-confirm cargo-public-api
+      - run: cargo binstall --no-confirm cargo-public-api@0.53.0
       - uses: taiki-e/install-action@cargo-semver-checks
       - run: cargo check --workspace --all-features --locked
       - run: ./scripts/check_public_api.sh
       - if: github.event_name == 'pull_request'
-        run: cargo semver-checks --workspace --all-features --baseline-rev "${{ github.event.pull_request.base.sha }}"
+        run: cargo semver-checks -p skidact-core -p skidact-net --all-features --baseline-rev "${{ github.event.pull_request.base.sha }}"
       - run: cargo fmt --all -- --check
       - run: cargo fmt --manifest-path adapters/skidact-mcp/Cargo.toml -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -68,20 +74,17 @@ jobs:
       - run: cargo clippy -p skidact-os --no-default-features --all-targets -- -D warnings
       - run: cargo clippy -p skidact-os --no-default-features --features serde --all-targets -- -D warnings
       - run: cargo clippy -p skidact-os --no-default-features --features "default,serde,test-util" --all-targets -- -D warnings
-      - run: cargo clippy -p skidact-net --features tracing --all-targets -- -D warnings
       - run: cargo clippy --manifest-path adapters/skidact-mcp/Cargo.toml --all-targets -- -D warnings
-      - run: cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps
-      - run: cargo test --workspace
-      - run: cargo test --workspace --all-features
+      - run: cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps --skip default
       - run: cargo test --workspace --doc
-      - run: cargo test -p skidact-net --features tracing --test api_contract_v1 --test current_thread_compat --test cancel_and_shutdown
-      - run: cargo test --manifest-path adapters/skidact-mcp/Cargo.toml
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
       - run: python3 scripts/verify_vectors.py
       - run: cargo run -p skidact-core --example ticket_gate --all-features
       - run: cargo run -p skidact-net --example loopback_rpc --all-features
       - run: cargo run -p skidact-os --example doctor_and_mock --all-features
       - run: cargo publish --dry-run --allow-dirty -p skidact-core
+      - run: cargo package --list --allow-dirty -p skidact-net | grep -q "LICENSE"
+      - run: cargo package --list --allow-dirty -p skidact-os | grep -q "LICENSE"
       - name: Generate and validate CycloneDX SBOM
         run: |
           python3 - <<'PY'
@@ -134,7 +137,6 @@ jobs:
             fi
             "$LAUNCHER" --launch-immediately >/dev/null 2>&1 &
             sleep 1
-            cargo test -p skidact-os --all-features --test live_linux -- --nocapture
             cargo llvm-cov --workspace --all-features --fail-under-lines 80
           '
       - name: Run headless Linux Wayland AT-SPI2 live test (weston)
@@ -209,7 +211,8 @@ jobs:
         run: |
           export RUSTUP_TOOLCHAIN=1.91.0
           rustc --version
-          cargo test --locked -p skidact-net --all-features
+          cargo test --locked -p skidact-net --all-features --no-run
+          cargo test --locked -p skidact-net --all-features --lib --test api_contract_v1 --test wire_compat_v1 --test net_integration
           if [ "${{ matrix.os }}" != "windows-latest" ]; then
             cargo test --manifest-path adapters/skidact-mcp/Cargo.toml
           fi

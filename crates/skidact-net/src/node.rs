@@ -226,6 +226,9 @@ impl NetNode {
         if !self.access.is_peer_allowed(&peer_id) {
             return Err(NetError::new(NetErrorKind::UnauthorizedPeer));
         }
+        for url in addr.0.relay_urls() {
+            crate::ssrf::validate_relay_url(url, self.cfg.allow_private_relays())?;
+        }
         let mut slot = acquire_peer_guards(
             &self.peer_sem,
             &self.peer_counts,

@@ -7,7 +7,9 @@ use crate::error::{CongestionControl, TransportMode};
 
 pub(crate) const MAX_PEERS: usize = 64;
 pub(crate) const MAX_CONCURRENT_STREAMS: u32 = 64;
-pub(crate) const MAX_RPC_BYTES: usize = 1024 * 1024;
+pub(crate) const DEFAULT_MAX_RPC_BYTES: usize = 1024 * 1024;
+const MIN_RPC_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_ALLOWED_RPC_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const DEFAULT_MAX_UNI_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_ALLOWED_UNI_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const DEFAULT_MAX_UNI_QUEUE_BYTES: usize = 16 * 1024 * 1024;
@@ -41,6 +43,7 @@ pub struct NetConfig {
     max_uni_streams: u32,
     max_uni_bytes: usize,
     max_uni_queue_bytes: usize,
+    max_rpc_bytes: usize,
     uni_send_bytes_budget: Option<usize>,
     datagram_buffer_bytes: Option<usize>,
     datagram_send_buffer_bytes: Option<usize>,
@@ -69,6 +72,7 @@ impl Default for NetConfig {
             max_uni_streams: 0,
             max_uni_bytes: DEFAULT_MAX_UNI_BYTES,
             max_uni_queue_bytes: DEFAULT_MAX_UNI_QUEUE_BYTES,
+            max_rpc_bytes: DEFAULT_MAX_RPC_BYTES,
             uni_send_bytes_budget: None,
             datagram_buffer_bytes: Some(1024 * 1024),
             datagram_send_buffer_bytes: None,
@@ -170,6 +174,12 @@ impl NetConfig {
     #[must_use]
     pub fn with_max_uni_queue_bytes(mut self, bytes: usize) -> Self {
         self.max_uni_queue_bytes = bytes.clamp(MIN_UNI_QUEUE_BYTES, MAX_UNI_QUEUE_BYTES);
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_rpc_bytes(mut self, bytes: usize) -> Self {
+        self.max_rpc_bytes = bytes.clamp(MIN_RPC_BYTES, MAX_ALLOWED_RPC_BYTES);
         self
     }
 
@@ -315,6 +325,11 @@ impl NetConfig {
     #[must_use]
     pub fn max_uni_queue_bytes(&self) -> usize {
         self.max_uni_queue_bytes
+    }
+
+    #[must_use]
+    pub fn max_rpc_bytes(&self) -> usize {
+        self.max_rpc_bytes
     }
 
     #[must_use]

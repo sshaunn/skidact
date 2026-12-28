@@ -35,10 +35,7 @@ deny:
 	$(CARGO) deny --config deny.toml --manifest-path adapters/skidact-mcp/Cargo.toml check
 
 verify-fast: dev
-	$(CARGO) test --workspace
-	$(CARGO) test --workspace --all-features
 	$(CARGO) test --workspace --doc
-	$(CARGO) test --manifest-path adapters/skidact-mcp/Cargo.toml
 
 verify: verify-fast deny
 	$(CARGO) llvm-cov --workspace --all-features --fail-under-lines 80

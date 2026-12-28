@@ -13,7 +13,6 @@ use crate::codec::{
     RPC_STATUS_PROTOCOL_ERROR, RPC_STATUS_UNAUTHORIZED_SERVICE, abort_stream, now_unix_s,
     read_response, watch_session_ttl, write_request,
 };
-use crate::config::MAX_RPC_BYTES;
 use crate::datagram::DatagramDemux;
 use crate::error_codes::handshake_close_code;
 use crate::handshake::client_handshake;
@@ -207,8 +206,9 @@ impl PeerSession {
         if !validate_topic_name(service) {
             return Err(not_sent("invalid service name"));
         }
-        if payload.len() > MAX_RPC_BYTES {
-            return Err(not_sent("payload exceeds MAX_RPC_BYTES"));
+        let max_rpc = self.state.cfg.max_rpc_bytes();
+        if payload.len() > max_rpc {
+            return Err(not_sent("payload exceeds max_rpc_bytes"));
         }
         if let Some(reason) = *self.state.closed_rx.borrow() {
             return Err(not_sent(&format!("session closed: {reason:?}")));
@@ -233,7 +233,7 @@ impl PeerSession {
         };
         let res = timeout(self.state.cfg.stream_timeout(), async {
             write_request(&mut guard.send, service, payload).await?;
-            read_response(&mut guard.recv).await
+            read_response(&mut guard.recv, max_rpc).await
         })
         .await;
         match res {
