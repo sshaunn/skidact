@@ -92,7 +92,6 @@ pub(crate) fn connect_atspi() -> Result<zbus::Connection, crate::error::OsError>
     }
     zbus::block_on(
         zbus::connection::Builder::address(addr.as_str())
-            .map_err(|_| crate::error::OsError::not_trusted())?
             .method_timeout(TIMEOUT)
             .build(),
     )

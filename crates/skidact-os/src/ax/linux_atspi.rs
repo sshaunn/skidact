@@ -1,4 +1,4 @@
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 use zbus::{Connection, Proxy, block_on};
 
 use crate::ax::WindowBounds;

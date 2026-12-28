@@ -14,7 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs.rs` metadata (`all-features = true`, `--cfg docsrs`) across all three published crates and cross-target metadata on `skidact-os`.
 - `SECURITY.md` vulnerability disclosure policy and security invariants summary.
 
-## [1.0.0-rc.6] (`skidact-core`, `skidact-net`) / [0.15.0] (`skidact-os`)
+## [0.16.0] (`skidact-os`, `skidact-mcp`)
+
+### Changed
+- Migrated `skidact-os` Linux AT-SPI2 backend from `zbus 4.4` to `zbus 6.9` (`zbus::block_on`), bumped `skidact-os` MSRV to `1.91`, and cleared `deny.toml` advisory ignores (`ignore = []`).
+- Optimized Linux Wayland AT-SPI2 window verification (`verify_atspi_window`) and deduplicated Linux/macOS/test helpers (`R1`–`R5`, `T1-7`).
+- Removed redundant `Default` on `LinuxInputBackend`/`StubInputBackend` (`M5`), added RFC 4648 canonical base64 padding-bit check (`M6`), removed deprecated `ScreenCapture::list_displays` (`M7`), removed `MockClipboard::current_formats` & redundant `platform::*` aliases (`M8`), and removed duplicate stub test (`M9`).
+
+## [1.0.0-rc.6] (`skidact-core`, `skidact-net`)
 
 ### Changed
 - Added `CONSTITUTION.md` Ch. IV (Deterministic Release Freeze Charter), CI Train 1/Train 2 decoupling & 64% CI deduplication.

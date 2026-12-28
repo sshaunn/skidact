@@ -91,6 +91,20 @@ stub_unsup! {
 }
 
 #[cfg(feature = "capture")]
+impl Default for StubScreenCapture {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "clipboard")]
+impl Default for StubClipboard {
+    fn default() -> Self {
+        Self::general()
+    }
+}
+
+#[cfg(feature = "capture")]
 impl ScreenCapture for StubScreenCapture {
     stub_unsup! {
         bool is_permitted = false;

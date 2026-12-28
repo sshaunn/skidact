@@ -141,7 +141,9 @@ impl fmt::Debug for LinuxInputBackend {
 impl LinuxInputBackend {
     #[must_use]
     pub fn new(_consent: &ForegroundFocusConsent) -> Self {
-        Self::default()
+        Self {
+            pool: Arc::new(X11Pool::new(PooledInput::connect, "input connection")),
+        }
     }
 
     fn send_mouse_btn(

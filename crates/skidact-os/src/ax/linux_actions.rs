@@ -52,8 +52,8 @@ pub(crate) fn handle_perform(
         AxAction::Increment | AxAction::Decrement => {
             let p = proxy(&conn, &bus, &path, IFACE_VALUE)
                 .ok_or_else(|| OsError::action_failed("Value interface unavailable"))?;
-            let cur: f64 = p.get_property("CurrentValue").unwrap_or(0.0);
-            let inc: f64 = p.get_property("MinimumIncrement").unwrap_or(1.0);
+            let cur: f64 = block_on(p.get_property("CurrentValue")).unwrap_or(0.0);
+            let inc: f64 = block_on(p.get_property("MinimumIncrement")).unwrap_or(1.0);
             let step = if inc.is_finite() && inc > 0.0 {
                 inc
             } else {
@@ -64,13 +64,13 @@ pub(crate) fn handle_perform(
             } else {
                 cur - step
             };
-            p.set_property("CurrentValue", next)
+            block_on(p.set_property("CurrentValue", next))
                 .map_err(|e| act_err("set CurrentValue", e))
         }
         AxAction::SetBool(desired) => {
             let acc =
                 proxy(&conn, &bus, &path, IFACE_ACCESSIBLE).ok_or_else(OsError::stale_handle)?;
-            let states: Vec<u32> = acc.call("GetState", &()).unwrap_or_default();
+            let states: Vec<u32> = block_on(acc.call("GetState", &())).unwrap_or_default();
             if has_state(&states, STATE_CHECKED) != desired {
                 do_named_action(&conn, &bus, &path, &["click", "toggle", "press"])
             } else {
