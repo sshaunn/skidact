@@ -59,11 +59,6 @@ impl MockClipboard {
     pub fn current_utis(&self) -> Vec<String> {
         self.collect_strings(|e| mime_to_uti(e.mime()))
     }
-
-    #[must_use]
-    pub fn current_formats(&self) -> Vec<String> {
-        self.collect_strings(|e| e.mime().to_string())
-    }
 }
 
 mock_lock!(

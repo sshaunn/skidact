@@ -1,5 +1,5 @@
-use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::OwnedObjectPath;
+use zbus::{Connection, Proxy, block_on};
 
 use crate::ax::WindowBounds;
 
@@ -30,29 +30,27 @@ pub(crate) fn proxy<'a>(
     path: &'a str,
     iface: &'a str,
 ) -> Option<Proxy<'a>> {
-    Proxy::new(conn, bus, path, iface).ok()
+    block_on(Proxy::new(conn, bus, path, iface)).ok()
 }
 
 pub(crate) fn bus_pid(conn: &Connection, bus_name: &str) -> Option<i32> {
     const DBUS: &str = "org.freedesktop.DBus";
     let p = proxy(conn, DBUS, "/org/freedesktop/DBus", DBUS)?;
-    i32::try_from(
-        p.call::<_, _, u32>("GetConnectionUnixProcessID", &(bus_name,))
-            .ok()?,
-    )
-    .ok()
+    i32::try_from(block_on(p.call::<_, _, u32>("GetConnectionUnixProcessID", &(bus_name,))).ok()?)
+        .ok()
 }
 
 pub(crate) fn get_children(conn: &Connection, bus: &str, path: &str) -> Vec<(String, String)> {
     let Some(p) = proxy(conn, bus, path, IFACE_ACCESSIBLE) else {
         return Vec::new();
     };
-    let mut raw: Vec<(String, OwnedObjectPath)> = p.call("GetChildren", &()).unwrap_or_default();
+    let mut raw: Vec<(String, OwnedObjectPath)> =
+        block_on(p.call("GetChildren", &())).unwrap_or_default();
     if raw.is_empty()
-        && let Ok(n) = p.get_property::<i32>("ChildCount")
+        && let Ok(n) = block_on(p.get_property::<i32>("ChildCount"))
     {
         raw = (0..n.clamp(0, 4096))
-            .filter_map(|i| p.call("GetChildAtIndex", &(i,)).ok())
+            .filter_map(|i| block_on(p.call("GetChildAtIndex", &(i,))).ok())
             .collect();
     }
     raw.into_iter()
@@ -66,24 +64,36 @@ pub(crate) fn get_children(conn: &Connection, bus: &str, path: &str) -> Vec<(Str
         .collect()
 }
 
-pub(crate) fn read_extents(conn: &Connection, bus: &str, path: &str) -> Option<WindowBounds> {
+pub(crate) fn read_extents_coord(
+    conn: &Connection,
+    bus: &str,
+    path: &str,
+    coord: u32,
+) -> Option<WindowBounds> {
     let p = proxy(conn, bus, path, IFACE_COMPONENT)?;
-    let (x, y, w, h): (i32, i32, i32, i32) = p.call("GetExtents", &(0u32,)).ok()?;
-    let width = u32::try_from(w.max(0)).ok()?;
-    let height = u32::try_from(h.max(0)).ok()?;
-    Some(WindowBounds::new(x, y, width, height))
+    let (x, y, w, h): (i32, i32, i32, i32) = block_on(p.call("GetExtents", &(coord,))).ok()?;
+    Some(WindowBounds::new(
+        x,
+        y,
+        u32::try_from(w.max(0)).ok()?,
+        u32::try_from(h.max(0)).ok()?,
+    ))
+}
+
+pub(crate) fn read_extents(conn: &Connection, bus: &str, path: &str) -> Option<WindowBounds> {
+    read_extents_coord(conn, bus, path, 0)
 }
 
 pub(crate) fn read_actions(conn: &Connection, bus: &str, path: &str) -> Vec<String> {
     let Some(p) = proxy(conn, bus, path, IFACE_ACTION) else {
         return Vec::new();
     };
-    let Ok(count): Result<i32, _> = p.get_property("NActions") else {
+    let Ok(count): Result<i32, _> = block_on(p.get_property("NActions")) else {
         return Vec::new();
     };
     (0..count.clamp(0, 32))
         .filter_map(|i| {
-            p.call::<_, _, String>("GetName", &(i,))
+            block_on(p.call::<_, _, String>("GetName", &(i,)))
                 .ok()
                 .filter(|s| !s.is_empty())
         })
@@ -97,8 +107,8 @@ pub(crate) fn read_prop_str(
     iface: &str,
     prop: &str,
 ) -> Option<String> {
-    proxy(conn, bus, path, iface)?
-        .get_property::<String>(prop)
+    let p = proxy(conn, bus, path, iface)?;
+    block_on(p.get_property::<String>(prop))
         .ok()
         .filter(|s| !s.is_empty())
 }

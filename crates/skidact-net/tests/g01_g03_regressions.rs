@@ -758,8 +758,7 @@ async fn p2_6_replacement_at_max_peers_1_wakes_immediately() {
             Arc::new(RevocationSet::new()),
             NetConfig::default()
                 .with_transport_mode(TransportMode::DirectAndRelay)
-                .with_ticket_issuer(a_kp.id())
-                .with_ticket_issuer(b_kp.id())
+                .with_ticket_issuers(vec![a_kp.id(), b_kp.id()])
                 .with_allow_peers(vec![b_kp.id()])
                 .with_max_peers(1)
                 .with_max_per_peer(1)
@@ -950,6 +949,24 @@ async fn http_relay_rejected_even_with_allow_private_and_connect_peer_enforces_p
     let err = node.connect_peer(&decoded, ticket).await.unwrap_err();
     assert_eq!(err.kind(), NetErrorKind::InvalidRelayUrl);
     node.close().await;
+
+    let empty_addr = PeerAddr::from_parts(kp.id(), vec![], vec![], false).unwrap();
+    assert_eq!(
+        Invite::new(empty_addr, vec![0u8; 32])
+            .encode()
+            .unwrap_err()
+            .kind(),
+        NetErrorKind::Auth
+    );
+    let many_addrs: Vec<SocketAddr> = (1..=17u8)
+        .map(|i| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, i)), 4000))
+        .collect();
+    assert_eq!(
+        PeerAddr::from_parts(kp.id(), vec![], many_addrs, false)
+            .unwrap_err()
+            .kind(),
+        NetErrorKind::Protocol
+    );
 }
 
 #[tokio::test]

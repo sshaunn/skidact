@@ -753,19 +753,23 @@ app.run()
     fn live_macos_capture_display_and_passive_window() {
         let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cap = NativeScreenCapture::new();
+        let displays = cap.active_displays().expect("active_displays");
+        assert!(!displays.is_empty());
         if !cap.is_permitted() {
             if require_live_tcc() {
                 panic!("SKIDACT_REQUIRE_LIVE_TCC=1 set, but ScreenCapture TCC is not granted");
             }
             assert_eq!(
-                cap.list_displays().unwrap_err().kind(),
+                cap.capture(
+                    CaptureTarget::Display(displays[0].id().clone()),
+                    CaptureOptions::default()
+                )
+                .unwrap_err()
+                .kind(),
                 OsErrorKind::PermissionDenied(PermissionKind::ScreenCapture)
             );
             return;
         }
-
-        let displays = cap.list_displays().expect("list_displays");
-        assert!(!displays.is_empty());
         let primary = displays
             .iter()
             .find(|d| d.is_primary())

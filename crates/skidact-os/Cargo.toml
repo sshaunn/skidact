@@ -1,9 +1,9 @@
 [package]
 name = "skidact-os"
-version = "0.15.0"
+version = "0.16.0"
 edition.workspace = true
 license-file = "LICENSE"
-rust-version = "1.88"
+rust-version = "1.91"
 description = "Cross-platform OS automation abstractions (accessibility, screen capture, clipboard, foreground input) with macOS and Linux (X11/AT-SPI2) native backends"
 repository = "https://github.com/sshaunn/skidact"
 readme = "../../README.md"
@@ -37,7 +37,7 @@ cidre = { version = "0.30", default-features = false, features = ["ax", "cg"], o
 core-graphics = { version = "0.25", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"], optional = true }
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"], optional = true }
 x11rb = { version = "0.13", default-features = false, features = ["xtest", "randr"], optional = true }
 
 [dev-dependencies]

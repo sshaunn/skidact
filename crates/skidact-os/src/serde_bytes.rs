@@ -71,6 +71,9 @@ fn decode_base64(s: &str) -> Result<Vec<u8>, &'static str> {
         } else {
             decode_b64_char(c3).ok_or("invalid base64 byte")?
         };
+        if (pad == 2 && (v1 & 0x0f) != 0) || (pad == 1 && (v2 & 0x03) != 0) {
+            return Err("non-canonical base64 padding bits");
+        }
         let n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
         out.push(((n >> 16) & 0xff) as u8);
         if pad < 2 {

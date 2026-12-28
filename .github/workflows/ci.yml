@@ -206,11 +206,11 @@ jobs:
           export RUSTUP_TOOLCHAIN=1.88.0
           rustc --version
           cargo test --locked -p skidact-core --all-features
-          cargo test --locked -p skidact-os --all-features
       - shell: bash
         run: |
           export RUSTUP_TOOLCHAIN=1.91.0
           rustc --version
+          cargo test --locked -p skidact-os --all-features
           cargo test --locked -p skidact-net --all-features --no-run
           cargo test --locked -p skidact-net --all-features --lib --test api_contract_v1 --test wire_compat_v1 --test net_integration
           if [ "${{ matrix.os }}" != "windows-latest" ]; then

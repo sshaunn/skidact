@@ -132,14 +132,6 @@ pub struct LinuxInputBackend {
     pool: Arc<X11Pool<PooledInput>>,
 }
 
-impl Default for LinuxInputBackend {
-    fn default() -> Self {
-        Self {
-            pool: Arc::new(X11Pool::new(PooledInput::connect, "input connection")),
-        }
-    }
-}
-
 impl fmt::Debug for LinuxInputBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LinuxInputBackend").finish_non_exhaustive()

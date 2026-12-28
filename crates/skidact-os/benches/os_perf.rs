@@ -569,8 +569,8 @@ app.run()
         } else {
             let cap = NativeScreenCapture::new();
             let displays = cap
-                .list_displays()
-                .map_err(|e| format!("list_displays: {e}"))?;
+                .active_displays()
+                .map_err(|e| format!("active_displays: {e}"))?;
             let primary = displays
                 .iter()
                 .find(|d| d.is_primary())

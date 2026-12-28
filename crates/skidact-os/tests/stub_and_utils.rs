@@ -66,7 +66,6 @@ mod stub_tests {
             let did: DisplayId = "mock:1".parse().unwrap();
             assert_unsup!(
                 cap.active_displays(),
-                cap.list_displays(),
                 cap.capture(CaptureTarget::Display(did), CaptureOptions::default()),
             );
         }

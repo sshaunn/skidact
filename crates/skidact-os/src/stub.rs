@@ -20,7 +20,7 @@ macro_rules! stub_unsup {
         stub_unsup! { $($rest)* }
     };
     ($(#[$m:meta] pub struct $name:ident; fn $ctor:ident($($arg:ident : $ty:ty),*);)*) => {
-        $(#[$m] #[derive(Debug, Default, Clone)] pub struct $name;
+        $(#[$m] #[derive(Debug, Clone)] pub struct $name;
           #[$m] impl $name { #[must_use] pub fn $ctor($($arg: $ty),*) -> Self { Self } })*
     };
 }
@@ -95,7 +95,6 @@ impl ScreenCapture for StubScreenCapture {
     stub_unsup! {
         bool is_permitted = false;
         fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
-        fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
         fn capture(&self, _t: CaptureTarget, _o: CaptureOptions) -> Result<RawFrame, OsError>;
     }
 }
@@ -141,7 +140,7 @@ mod tests {
             #[cfg(feature = "capture")] {
                 use crate::capture::{CaptureOptions, CaptureTarget, DisplayId, ScreenCapture};
                 let c = super::StubScreenCapture::new(); assert!(!c.is_permitted());
-                for r in [c.active_displays().is_err(), c.list_displays().is_err(), c.capture(CaptureTarget::Display("mock:1".parse::<DisplayId>().unwrap()), CaptureOptions::default()).is_err()] { assert!(r); }
+                for r in [c.active_displays().is_err(), c.capture(CaptureTarget::Display("mock:1".parse::<DisplayId>().unwrap()), CaptureOptions::default()).is_err()] { assert!(r); }
             }
             #[cfg(feature = "clipboard")] {
                 use crate::clipboard::{Clipboard, ClipboardRevision, ClipboardSnapshot, ClipboardWriteOptions};

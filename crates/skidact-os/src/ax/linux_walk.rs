@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use zbus::blocking::Connection;
+use zbus::{Connection, block_on};
 
 use super::linux_atspi::{
     IFACE_ACCESSIBLE, IFACE_TEXT, IFACE_VALUE, STATE_CHECKED, STATE_ENABLED, STATE_FOCUSED,
@@ -172,10 +172,8 @@ pub(crate) fn resolve_and_verify_handle(
         t.max_text_bytes,
     );
     let (conn, cur_role) = with_reconnect(state, |c| {
-        proxy(c, &bus, &path, IFACE_ACCESSIBLE)
-            .ok_or_else(OsError::stale_handle)?
-            .call::<_, _, String>("GetRoleName", &())
-            .map_err(|_| OsError::stale_handle())
+        let p = proxy(c, &bus, &path, IFACE_ACCESSIBLE).ok_or_else(OsError::stale_handle)?;
+        block_on(p.call::<_, _, String>("GetRoleName", &())).map_err(|_| OsError::stale_handle())
     })?;
     if cur_role != exp_role {
         return Err(OsError::stale_handle());
@@ -202,7 +200,7 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
 
     fn role_and_subrole(&self, (bus, path): &(String, String)) -> (String, Option<String>) {
         let role = proxy(self.conn, bus, path, IFACE_ACCESSIBLE)
-            .and_then(|acc| acc.call("GetRoleName", &()).ok())
+            .and_then(|acc| block_on(acc.call("GetRoleName", &())).ok())
             .unwrap_or_else(|| "unknown".to_string());
         (role, None)
     }
@@ -262,7 +260,7 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
             .as_deref()
             .map(san);
         let states: Vec<u32> = proxy(self.conn, bus, path, IFACE_ACCESSIBLE)
-            .and_then(|acc| acc.call("GetState", &()).ok())
+            .and_then(|acc| block_on(acc.call("GetState", &())).ok())
             .unwrap_or_default();
         let enabled =
             Some(has_state(&states, STATE_ENABLED) && has_state(&states, STATE_SENSITIVE));
@@ -271,13 +269,15 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
             Some(has_state(&states, STATE_SELECTED) || has_state(&states, STATE_CHECKED));
         let value = proxy(self.conn, bus, path, IFACE_TEXT)
             .and_then(|p| {
-                let n: i32 = p.get_property("CharacterCount").ok()?;
-                (n > 0).then(|| p.call::<_, _, String>("GetText", &(0i32, n.min(4096))).ok())?
+                let n: i32 = block_on(p.get_property("CharacterCount")).ok()?;
+                (n > 0).then(|| {
+                    block_on(p.call::<_, _, String>("GetText", &(0i32, n.min(4096)))).ok()
+                })?
             })
             .as_deref()
             .map(san);
         let typed_value = proxy(self.conn, bus, path, IFACE_VALUE)
-            .and_then(|p| p.get_property::<f64>("CurrentValue").ok())
+            .and_then(|p| block_on(p.get_property::<f64>("CurrentValue")).ok())
             .filter(|f| f.is_finite())
             .map(AxValue::Float);
 

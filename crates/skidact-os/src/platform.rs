@@ -2,17 +2,8 @@
 
 #[cfg(target_os = "macos")]
 pub mod macos {
-    #[cfg(feature = "doctor")]
-    pub use crate::doctor::NativeOsDoctor;
-
-    #[cfg(feature = "ax")]
-    pub use crate::ax::NativeAx;
-
     #[cfg(feature = "foreground-input")]
     pub use crate::input::macos::MacOsInputBackend;
-
-    #[cfg(feature = "capture")]
-    pub use crate::capture::NativeScreenCapture;
 
     #[cfg(feature = "clipboard")]
     pub use crate::clipboard::macos::MacOsClipboard;
@@ -45,17 +36,8 @@ pub mod macos {
 
 #[cfg(target_os = "linux")]
 pub mod linux {
-    #[cfg(feature = "doctor")]
-    pub use crate::doctor::NativeOsDoctor;
-
-    #[cfg(feature = "ax")]
-    pub use crate::ax::NativeAx;
-
     #[cfg(feature = "foreground-input")]
     pub use crate::input::linux::LinuxInputBackend;
-
-    #[cfg(feature = "capture")]
-    pub use crate::capture::NativeScreenCapture;
 
     #[cfg(feature = "clipboard")]
     pub use crate::clipboard::linux::LinuxClipboard;
@@ -87,26 +69,34 @@ pub mod linux {
 }
 
 #[cfg(all(target_os = "linux", any(feature = "doctor", feature = "ax")))]
-pub(crate) fn connect_atspi() -> Result<zbus::blocking::Connection, crate::error::OsError> {
+pub(crate) fn connect_atspi() -> Result<zbus::Connection, crate::error::OsError> {
     use std::time::Duration;
     const TIMEOUT: Duration = Duration::from_millis(500);
-    let session = zbus::blocking::connection::Builder::session()
-        .map(|b| b.method_timeout(TIMEOUT))
-        .and_then(zbus::blocking::connection::Builder::build)
-        .map_err(|_| crate::error::OsError::not_trusted())?;
-    let proxy =
-        zbus::blocking::Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
-            .map_err(|_| crate::error::OsError::not_trusted())?;
-    let addr: String = proxy
-        .call("GetAddress", &())
+    let session = zbus::block_on(
+        zbus::connection::Builder::session()
+            .method_timeout(TIMEOUT)
+            .build(),
+    )
+    .map_err(|_| crate::error::OsError::not_trusted())?;
+    let proxy = zbus::block_on(zbus::Proxy::new(
+        &session,
+        "org.a11y.Bus",
+        "/org/a11y/bus",
+        "org.a11y.Bus",
+    ))
+    .map_err(|_| crate::error::OsError::not_trusted())?;
+    let addr: String = zbus::block_on(proxy.call("GetAddress", &()))
         .map_err(|_| crate::error::OsError::not_trusted())?;
     if addr.is_empty() {
         return Err(crate::error::OsError::not_trusted());
     }
-    zbus::blocking::connection::Builder::address(addr.as_str())
-        .map(|b| b.method_timeout(TIMEOUT))
-        .and_then(zbus::blocking::connection::Builder::build)
-        .map_err(|_| crate::error::OsError::not_trusted())
+    zbus::block_on(
+        zbus::connection::Builder::address(addr.as_str())
+            .map_err(|_| crate::error::OsError::not_trusted())?
+            .method_timeout(TIMEOUT)
+            .build(),
+    )
+    .map_err(|_| crate::error::OsError::not_trusted())
 }
 
 #[cfg(all(
@@ -148,7 +138,12 @@ pub(crate) mod linux_x11 {
             .atom)
     }
 
-    #[cfg(any(feature = "capture", feature = "foreground-input", feature = "doctor"))]
+    #[cfg(any(
+        feature = "ax",
+        feature = "capture",
+        feature = "foreground-input",
+        feature = "doctor"
+    ))]
     pub(crate) fn query_ext(conn: &RustConnection, name: &[u8]) -> bool {
         use x11rb::protocol::xproto::ConnectionExt as _;
         conn.query_extension(name)
@@ -157,7 +152,7 @@ pub(crate) mod linux_x11 {
             .is_some_and(|r| r.present)
     }
 
-    #[cfg(any(feature = "capture", feature = "doctor"))]
+    #[cfg(any(feature = "ax", feature = "capture", feature = "doctor"))]
     pub(crate) fn is_xwayland(conn: &RustConnection, root: u32) -> bool {
         use x11rb::protocol::randr::ConnectionExt as _;
         if query_ext(conn, b"XWAYLAND") {
@@ -176,6 +171,28 @@ pub(crate) mod linux_x11 {
             })
     }
 
+    #[cfg(any(feature = "ax", feature = "capture"))]
+    fn window_bounds_raw(
+        conn: &RustConnection,
+        root: u32,
+        win: u32,
+    ) -> Result<crate::Rect, Result<x11rb::errors::ConnectionError, x11rb::errors::ReplyError>>
+    {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        let geom = conn.get_geometry(win).map_err(Ok)?.reply().map_err(Err)?;
+        let tr = conn
+            .translate_coordinates(win, root, 0, 0)
+            .map_err(Ok)?
+            .reply()
+            .map_err(Err)?;
+        Ok(crate::Rect::new(
+            i32::from(tr.dst_x),
+            i32::from(tr.dst_y),
+            u32::from(geom.width),
+            u32::from(geom.height),
+        ))
+    }
+
     #[cfg(feature = "ax")]
     pub(crate) fn window_bounds(
         conn: &RustConnection,
@@ -183,27 +200,10 @@ pub(crate) mod linux_x11 {
         win: u32,
     ) -> Result<crate::Rect, OsError> {
         use x11rb::errors::ReplyError;
-        use x11rb::protocol::xproto::ConnectionExt as _;
-        let map_reply = |e: ReplyError| match e {
-            ReplyError::ConnectionError(c) => OsError::from_x11_conn(c),
-            ReplyError::X11Error(_) => OsError::window_not_found(),
-        };
-        let geom = conn
-            .get_geometry(win)
-            .map_err(OsError::from_x11_conn)?
-            .reply()
-            .map_err(map_reply)?;
-        let tr = conn
-            .translate_coordinates(win, root, 0, 0)
-            .map_err(OsError::from_x11_conn)?
-            .reply()
-            .map_err(map_reply)?;
-        Ok(crate::Rect::new(
-            i32::from(tr.dst_x),
-            i32::from(tr.dst_y),
-            u32::from(geom.width),
-            u32::from(geom.height),
-        ))
+        window_bounds_raw(conn, root, win).map_err(|e| match e {
+            Ok(c) | Err(ReplyError::ConnectionError(c)) => OsError::from_x11_conn(c),
+            Err(ReplyError::X11Error(_)) => OsError::window_not_found(),
+        })
     }
 
     #[cfg(feature = "capture")]
@@ -213,22 +213,10 @@ pub(crate) mod linux_x11 {
         win: u32,
     ) -> Result<crate::Rect, X11CallError> {
         use x11rb::errors::ReplyError;
-        use x11rb::protocol::xproto::ConnectionExt as _;
-        let map_reply = |e: ReplyError| match e {
-            ReplyError::ConnectionError(c) => X11CallError::Conn(c),
-            ReplyError::X11Error(_) => X11CallError::Os(OsError::window_not_found()),
-        };
-        let geom = conn.get_geometry(win)?.reply().map_err(map_reply)?;
-        let tr = conn
-            .translate_coordinates(win, root, 0, 0)?
-            .reply()
-            .map_err(map_reply)?;
-        Ok(crate::Rect::new(
-            i32::from(tr.dst_x),
-            i32::from(tr.dst_y),
-            u32::from(geom.width),
-            u32::from(geom.height),
-        ))
+        window_bounds_raw(conn, root, win).map_err(|e| match e {
+            Ok(c) | Err(ReplyError::ConnectionError(c)) => X11CallError::Conn(c),
+            Err(ReplyError::X11Error(_)) => X11CallError::Os(OsError::window_not_found()),
+        })
     }
 
     #[cfg(any(feature = "capture", feature = "foreground-input"))]

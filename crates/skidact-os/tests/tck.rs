@@ -712,7 +712,7 @@ mod capture_tck {
 
         let cap = MockCapture::new();
         assert!(cap.is_permitted());
-        let displays = cap.list_displays().expect("list_displays");
+        let displays = cap.active_displays().expect("active_displays");
         assert_eq!(displays.len(), 1);
         let d = &displays[0];
         assert!(d.is_primary());
@@ -781,10 +781,6 @@ mod capture_tck {
 
         cap.set_permitted(false);
         assert!(!cap.is_permitted());
-        assert_eq!(
-            cap.list_displays().unwrap_err().kind(),
-            OsErrorKind::PermissionDenied(PermissionKind::ScreenCapture)
-        );
         assert_eq!(
             cap.capture(
                 CaptureTarget::Display(d.id().clone()),
@@ -1029,7 +1025,7 @@ mod m4_capture_clipboard_tck {
     #[test]
     fn tck_m4_capture_crop_and_clipboard_uti_and_incomplete_guard() {
         let cap = MockCapture::new();
-        let d = &cap.list_displays().unwrap()[0];
+        let d = &cap.active_displays().unwrap()[0];
         assert_eq!(d.refresh_hz(), Some(60));
 
         let crop = DisplayBounds::new(10, 20, 320, 240);
@@ -1320,8 +1316,14 @@ mod m5_ergonomics_tck {
 
         let cap = MockCapture::new();
         cap.set_permitted(false);
-        assert!(cap.list_displays().is_err());
-        assert!(!cap.active_displays().unwrap().is_empty());
+        let d = &cap.active_displays().unwrap()[0];
+        assert!(
+            cap.capture(
+                skidact_os::capture::CaptureTarget::Display(d.id().clone()),
+                skidact_os::capture::CaptureOptions::default()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1601,7 +1603,7 @@ fn v3_blanket_pointer_impls_and_builders_coverage_closure() {
         assert!(cap.is_permitted());
         let displays = cap.active_displays().unwrap();
         assert!(!displays.is_empty());
-        assert!(!cap.list_displays().unwrap().is_empty());
+        assert!(!cap.active_displays().unwrap().is_empty());
         let target = CaptureTarget::Display(displays[0].id().clone());
         assert!(cap.capture(target, default_opts.clone()).is_ok());
     }

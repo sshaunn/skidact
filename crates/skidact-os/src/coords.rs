@@ -14,26 +14,16 @@ fn validate_token_bounds(s: &str, max_len: usize, label: &str) -> Result<(), OsE
     Ok(())
 }
 
+fn parse_i32_u32_pair(rest: &str) -> Option<(i32, u32)> {
+    let (a, b) = rest.split_once(':')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
 fn validate_window_token(s: &str) -> Result<(), OsError> {
     validate_token_bounds(s, MAX_WINDOW_ID_LEN, "WindowId")?;
-    if let Some(rest) = s.strip_prefix("cg:") {
-        let (pid, wid) = rest
-            .split_once(':')
-            .ok_or_else(|| OsError::invalid_input("invalid cg WindowId"))?;
-        pid.parse::<i32>()
-            .map_err(|_| OsError::invalid_input("invalid cg WindowId pid"))?;
-        wid.parse::<u32>()
-            .map_err(|_| OsError::invalid_input("invalid cg WindowId wid"))?;
-        return Ok(());
-    }
-    if let Some(rest) = s.strip_prefix("x11:") {
-        let (pid, xid) = rest
-            .split_once(':')
-            .ok_or_else(|| OsError::invalid_input("invalid x11 WindowId"))?;
-        pid.parse::<i32>()
-            .map_err(|_| OsError::invalid_input("invalid x11 WindowId pid"))?;
-        xid.parse::<u32>()
-            .map_err(|_| OsError::invalid_input("invalid x11 WindowId xid"))?;
+    if let Some(rest) = s.strip_prefix("cg:").or_else(|| s.strip_prefix("x11:")) {
+        parse_i32_u32_pair(rest)
+            .ok_or_else(|| OsError::invalid_input("invalid numeric WindowId"))?;
         return Ok(());
     }
     if let Some(rest) = s.strip_prefix("atspi:") {

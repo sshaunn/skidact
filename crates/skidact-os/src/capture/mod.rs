@@ -23,7 +23,7 @@ pub use types::{
     DisplayBounds, DisplayInfo, PixelFormat,
 };
 
-use crate::error::{OsError, PermissionKind};
+use crate::error::OsError;
 
 #[cfg(any(target_os = "macos", target_os = "linux", feature = "test-util"))]
 pub(crate) struct CapturePlan {
@@ -126,18 +126,11 @@ pub(crate) fn plan_capture_frame(
 pub trait ScreenCapture: Send + Sync {
     fn is_permitted(&self) -> bool;
     fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
-    fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError> {
-        if !self.is_permitted() {
-            return Err(OsError::permission_denied(PermissionKind::ScreenCapture));
-        }
-        self.active_displays()
-    }
     fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError>;
 }
 
 crate::delegate_ptr_impls!(ScreenCapture {
     fn is_permitted(&self) -> bool;
     fn active_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
-    fn list_displays(&self) -> Result<Vec<DisplayInfo>, OsError>;
     fn capture(&self, target: CaptureTarget, options: CaptureOptions) -> Result<RawFrame, OsError>;
 });

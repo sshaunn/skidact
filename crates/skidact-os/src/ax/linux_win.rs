@@ -1,20 +1,19 @@
 use std::cmp::Reverse;
 
-use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, MapState};
 use x11rb::rust_connection::RustConnection;
-use zbus::blocking::Connection;
+use zbus::Connection;
 
 use super::linux_atspi::{
     ATSPI_REGISTRY_BUS, ATSPI_ROOT_PATH, IFACE_ACCESSIBLE, bus_pid, get_children, read_extents,
     read_prop_str,
 };
-use super::linux_atspi_win::{focused_app_pid_atspi, list_windows_atspi, lookup_atspi_window};
+use super::linux_atspi_win::{focused_app_pid_atspi, list_windows_atspi, verify_atspi_window};
 use crate::CoordinateSpace;
 use crate::ax::sanitize::sanitize_text;
 use crate::ax::{WindowBounds, WindowId, WindowInfo};
 use crate::error::OsError;
-use crate::platform::linux_x11::{connect_x11_root, intern_atom, window_bounds};
+use crate::platform::linux_x11::{connect_x11_root, intern_atom, is_xwayland, window_bounds};
 
 const TREE_FALLBACK_MAX_DEPTH: usize = 3;
 const TREE_FALLBACK_MAX_WINDOWS: usize = 4096;
@@ -41,28 +40,6 @@ impl X11Atoms {
             utf8: intern_atom(conn, b"UTF8_STRING")?,
         })
     }
-}
-
-fn is_xwayland(conn: &RustConnection, root: u32) -> bool {
-    let has_ext = conn
-        .query_extension(b"XWAYLAND")
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .is_some_and(|r| r.present);
-    if has_ext {
-        return true;
-    }
-    conn.randr_get_screen_resources_current(root)
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .is_some_and(|res| {
-            res.outputs.into_iter().any(|output| {
-                conn.randr_get_output_info(output, res.config_timestamp)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                    .is_some_and(|info| info.name.starts_with(b"XWAYLAND"))
-            })
-        })
 }
 
 fn connect_non_xwayland_x11() -> Option<(RustConnection, u32)> {
@@ -308,8 +285,7 @@ pub(crate) fn find_window_root(
     window: &WindowId,
 ) -> Result<(String, String), OsError> {
     if window.parse_atspi().is_some() {
-        let (bus, path, _) = lookup_atspi_window(conn, window)?;
-        return Ok((bus, path));
+        return verify_atspi_window(conn, window);
     }
     let (pid, xwin) = window.parse_x11().ok_or_else(OsError::window_not_found)?;
     if pid <= 0 || xwin == 0 {

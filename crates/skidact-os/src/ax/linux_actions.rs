@@ -1,3 +1,5 @@
+use zbus::{Connection, block_on};
+
 use crate::ax::AxAction;
 use crate::error::OsError;
 
@@ -37,8 +39,7 @@ pub(crate) fn handle_perform(
         AxAction::SetValue(text) => {
             let p = proxy(&conn, &bus, &path, IFACE_EDITABLE_TEXT)
                 .ok_or_else(|| OsError::action_failed("EditableText unavailable"))?;
-            let ok: bool = p
-                .call("SetTextContents", &(text.as_str(),))
+            let ok: bool = block_on(p.call("SetTextContents", &(text.as_str(),)))
                 .map_err(|e| act_err("SetTextContents", e))?;
             if ok {
                 Ok(())
@@ -79,9 +80,8 @@ pub(crate) fn handle_perform(
         AxAction::ScrollToVisible => {
             let p = proxy(&conn, &bus, &path, IFACE_COMPONENT)
                 .ok_or_else(|| OsError::action_failed("Component interface unavailable"))?;
-            let _: bool = p
-                .call("ScrollTo", &(0u32,))
-                .map_err(|e| act_err("ScrollTo", e))?;
+            let _: bool =
+                block_on(p.call("ScrollTo", &(0u32,))).map_err(|e| act_err("ScrollTo", e))?;
             Ok(())
         }
         AxAction::SetPosition { .. } | AxAction::SetSize { .. } => Err(OsError::action_failed(
@@ -90,37 +90,30 @@ pub(crate) fn handle_perform(
     }
 }
 
-fn set_value_prop(
-    conn: &zbus::blocking::Connection,
-    bus: &str,
-    path: &str,
-    val: f64,
-) -> Result<(), OsError> {
+fn set_value_prop(conn: &Connection, bus: &str, path: &str, val: f64) -> Result<(), OsError> {
     let p = proxy(conn, bus, path, IFACE_VALUE)
         .ok_or_else(|| OsError::action_failed("Value interface unavailable"))?;
-    p.set_property("CurrentValue", val)
-        .map_err(|e| act_err("set CurrentValue", e))
+    block_on(p.set_property("CurrentValue", val)).map_err(|e| act_err("set CurrentValue", e))
 }
 
 fn do_named_action(
-    conn: &zbus::blocking::Connection,
+    conn: &Connection,
     bus: &str,
     path: &str,
     candidates: &[&str],
 ) -> Result<(), OsError> {
     let p = proxy(conn, bus, path, IFACE_ACTION)
         .ok_or_else(|| OsError::action_failed("Action interface unavailable"))?;
-    let count: i32 = p.get_property("NActions").unwrap_or(0);
+    let count: i32 = block_on(p.get_property("NActions")).unwrap_or(0);
     if count <= 0 {
         return Err(OsError::action_failed("no actions exposed"));
     }
     for idx in 0..count.clamp(0, 32) {
-        if let Ok(name) = p.call::<_, _, String>("GetName", &(idx,))
+        if let Ok(name) = block_on(p.call::<_, _, String>("GetName", &(idx,)))
             && candidates.iter().any(|c| name.eq_ignore_ascii_case(c))
         {
-            let ok: bool = p
-                .call("DoAction", &(idx,))
-                .map_err(|e| act_err("DoAction", e))?;
+            let ok: bool =
+                block_on(p.call("DoAction", &(idx,))).map_err(|e| act_err("DoAction", e))?;
             return if ok {
                 Ok(())
             } else {

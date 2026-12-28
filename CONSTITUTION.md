@@ -63,7 +63,7 @@
    - 实验性 API 仅走 `--cfg skidact_unstable`（根 `Cargo.toml` 注册 `unexpected_cfgs = { level = "deny", check-cfg = ['cfg(skidact_unstable)'] }`）。
    - 解除 `version.workspace = true` 采用 per-crate 版本与 tag；**拆分冻结**：`skidact-core` 冻结 `1.x` 后全工作区共享 `core 1.x`，`skidact-net` 随后进 `1.0`，`skidact-os` 留 `0.x`（依赖 `core 1.x`）直至经至少 2 个真实 OS 后端实测后再进 `1.0`；`1.0.0` 正式发布前须经 `1.0.0-rc.1` 冷静期实测；`1.0` 前全工作区切至 `edition = "2024"`。
 2. **MSRV 铁律**：
-   - 按 crate 声明 `rust-version`（当前地板：`core`/`os` `1.88`，`net` `1.91`），仅 minor 可升且受限于 `<= max(6 个月前 stable, 上游依赖地板)`；CI 显式传 `RUSTUP_TOOLCHAIN` 并打印 `rustc --version` 防被 `rust-toolchain.toml` 静默覆盖。
+   - 按 crate 声明 `rust-version`（当前地板：`core` `1.88`，`net`/`os` `1.91`），仅 minor 可升且受限于 `<= max(6 个月前 stable, 上游依赖地板)`；CI 显式传 `RUSTUP_TOOLCHAIN` 并打印 `rustc --version` 防被 `rust-toolchain.toml` 静默覆盖。
 3. **机械化门禁矩阵**：
 
 | 门禁检查 | 工具 / 载体 | 守护目标 |
