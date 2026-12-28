@@ -643,50 +643,6 @@ impl !core::panic::unwind_safe::RefUnwindSafe for skidact_os::error::OsError
 impl !core::panic::unwind_safe::UnwindSafe for skidact_os::error::OsError
 pub mod skidact_os::platform
 pub mod skidact_os::platform::linux
-pub struct skidact_os::platform::linux::NativeAx
-impl skidact_os::ax::NativeAx
-pub fn skidact_os::ax::NativeAx::new() -> core::result::Result<Self, skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::shutdown(&self)
-pub fn skidact_os::ax::NativeAx::with_config(skidact_os::ax::AxConfig) -> core::result::Result<Self, skidact_os::error::OsError>
-impl core::fmt::Debug for skidact_os::ax::NativeAx
-pub fn skidact_os::ax::NativeAx::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::ops::drop::Drop for skidact_os::ax::NativeAx
-pub fn skidact_os::ax::NativeAx::drop(&mut self)
-impl skidact_os::ax::BackgroundAx for skidact_os::ax::NativeAx
-pub fn skidact_os::ax::NativeAx::focused_app_pid(&self) -> core::result::Result<core::option::Option<u32>, skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::is_trusted(&self) -> bool
-pub fn skidact_os::ax::NativeAx::list_windows(&self, core::option::Option<u32>) -> core::result::Result<alloc::vec::Vec<skidact_os::ax::WindowInfo>, skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::perform(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxAction) -> core::result::Result<(), skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot_filtered(&self, &skidact_os::WindowId, skidact_os::ax::AxBounds, &skidact_os::ax::AxFilter) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-pub fn skidact_os::ax::NativeAx::snapshot_subtree(&self, &skidact_os::ax::ElementHandle, skidact_os::ax::AxBounds) -> core::result::Result<skidact_os::ax::AxSnapshot, skidact_os::error::OsError>
-impl core::marker::Forget for skidact_os::ax::NativeAx
-impl !core::marker::Freeze for skidact_os::ax::NativeAx
-impl core::marker::Move for skidact_os::ax::NativeAx
-impl core::marker::Send for skidact_os::ax::NativeAx
-impl core::marker::Sync for skidact_os::ax::NativeAx
-impl core::marker::Unpin for skidact_os::ax::NativeAx
-impl core::marker::UnsafeUnpin for skidact_os::ax::NativeAx
-impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::ax::NativeAx
-impl core::panic::unwind_safe::UnwindSafe for skidact_os::ax::NativeAx
-pub struct skidact_os::platform::linux::NativeOsDoctor
-impl core::clone::Clone for skidact_os::doctor::NativeOsDoctor
-pub fn skidact_os::doctor::NativeOsDoctor::clone(&self) -> Self
-impl core::default::Default for skidact_os::doctor::NativeOsDoctor
-pub fn skidact_os::doctor::NativeOsDoctor::default() -> Self
-impl core::fmt::Debug for skidact_os::doctor::NativeOsDoctor
-pub fn skidact_os::doctor::NativeOsDoctor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl skidact_os::doctor::OsDoctor for skidact_os::doctor::NativeOsDoctor
-pub fn skidact_os::doctor::NativeOsDoctor::check(&self) -> skidact_os::doctor::DoctorReport
-impl core::marker::Forget for skidact_os::doctor::NativeOsDoctor
-impl core::marker::Freeze for skidact_os::doctor::NativeOsDoctor
-impl core::marker::Move for skidact_os::doctor::NativeOsDoctor
-impl core::marker::Send for skidact_os::doctor::NativeOsDoctor
-impl core::marker::Sync for skidact_os::doctor::NativeOsDoctor
-impl core::marker::Unpin for skidact_os::doctor::NativeOsDoctor
-impl core::marker::UnsafeUnpin for skidact_os::doctor::NativeOsDoctor
-impl core::panic::unwind_safe::RefUnwindSafe for skidact_os::doctor::NativeOsDoctor
-impl core::panic::unwind_safe::UnwindSafe for skidact_os::doctor::NativeOsDoctor
 pub fn skidact_os::platform::linux::atspi_window_id(&str, &str) -> skidact_os::WindowId
 pub fn skidact_os::platform::linux::display_id(u32) -> skidact_os::DisplayId
 pub fn skidact_os::platform::linux::window_id(i32, u32) -> skidact_os::WindowId
