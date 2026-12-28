@@ -280,3 +280,48 @@ fn native_ax_shutdown_is_concurrently_idempotent() {
     }
     ax.shutdown();
 }
+
+#[cfg(all(feature = "ax", feature = "test-util"))]
+#[test]
+fn secure_text_field_preserves_labels_while_redacting_value() {
+    use skidact_os::WindowId;
+    use skidact_os::ax::{
+        AxBounds, AxNode, AxRole, AxValue, BackgroundAx, ElementHandle, WindowBounds, WindowInfo,
+    };
+    use skidact_os::mock::MockOs;
+
+    let os = MockOs::new();
+    let wid: WindowId = "mock:sec".parse().unwrap();
+    let pass_node = AxNode::new(ElementHandle::new("pass"), AxRole::TextField)
+        .with_raw_role(Some("AXSecureTextField".into()))
+        .with_subrole(Some("AXSecureTextField".into()))
+        .with_title(Some("登录密码".into()))
+        .with_placeholder(Some("请输入密码".into()))
+        .with_help(Some("leak sk-1234567890abcdef".into()))
+        .with_value(Some("Compass#2026".into()))
+        .with_typed_value(Some(AxValue::Text("Compass#2026".into())));
+    let root =
+        AxNode::new(ElementHandle::new("root"), AxRole::Window).with_children(vec![pass_node]);
+    os.add_window(
+        WindowInfo::new(
+            wid.clone(),
+            "Login",
+            "App",
+            WindowBounds::new(0, 0, 100, 100),
+        ),
+        root,
+    );
+
+    let snap = os.snapshot(&wid, AxBounds::default()).unwrap();
+    let node = &snap.root().children()[0];
+    assert_eq!(node.title(), Some("登录密码"));
+    assert_eq!(node.placeholder(), Some("请输入密码"));
+    assert_eq!(node.value(), Some("[REDACTED]"));
+    assert_eq!(
+        node.typed_value(),
+        Some(&AxValue::Text("[REDACTED]".into()))
+    );
+    let help = node.help().unwrap();
+    assert!(help.contains("[REDACTED"));
+    assert!(!help.contains("sk-1234567890abcdef"));
+}

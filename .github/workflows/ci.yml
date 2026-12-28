@@ -83,8 +83,8 @@ jobs:
       - run: cargo run -p skidact-net --example loopback_rpc --all-features
       - run: cargo run -p skidact-os --example doctor_and_mock --all-features
       - run: cargo publish --dry-run --allow-dirty -p skidact-core
-      - run: cargo package --list --allow-dirty -p skidact-net | grep -q "LICENSE"
-      - run: cargo package --list --allow-dirty -p skidact-os | grep -q "LICENSE"
+      - run: cargo package --list --allow-dirty -p skidact-net | grep -q "^LICENSE$"
+      - run: cargo package --list --allow-dirty -p skidact-os | grep -q "^LICENSE$"
       - name: Generate and validate CycloneDX SBOM
         run: |
           python3 - <<'PY'
@@ -101,6 +101,8 @@ jobs:
               }
               if pkg.get("license"):
                   comp["licenses"] = [{"license": {"id": pkg["license"]}}]
+              elif pkg.get("license_file"):
+                  comp["licenses"] = [{"license": {"id": "LicenseRef-MITNC-1.1"}}]
               components.append(comp)
           sbom = {
               "bomFormat": "CycloneDX",

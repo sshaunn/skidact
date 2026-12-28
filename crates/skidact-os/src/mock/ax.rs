@@ -76,21 +76,22 @@ impl AxWalkBackend for MockWalkBackend {
         raw_id: Option<&str>,
         max_text_bytes: usize,
     ) -> AxNode {
-        let san = |s: &str| sanitize_text(role, s, max_text_bytes);
+        let san_label = |s: &str| sanitize_text("AXLabel", s, max_text_bytes);
+        let san_val = |s: &str| sanitize_text(role, s, max_text_bytes);
         let typed_value = node.typed_value().map(|tv| match tv {
-            AxValue::Text(s) => AxValue::Text(san(s)),
+            AxValue::Text(s) => AxValue::Text(san_val(s)),
             other => other.clone(),
         });
-        base.with_title(raw_title.map(san))
-            .with_value(node.value().map(san))
+        base.with_title(raw_title.map(san_label))
+            .with_value(node.value().map(san_val))
             .with_typed_value(typed_value)
             .with_bounds(node.bounds())
-            .with_identifier(raw_id.map(san))
+            .with_identifier(raw_id.map(san_label))
             .with_enabled(node.enabled())
             .with_selected(node.selected())
-            .with_placeholder(node.placeholder().map(san))
-            .with_help(node.help().map(san))
-            .with_url(node.url().map(san))
+            .with_placeholder(node.placeholder().map(san_label))
+            .with_help(node.help().map(san_label))
+            .with_url(node.url().map(san_label))
             .with_focused(node.focused())
     }
 }

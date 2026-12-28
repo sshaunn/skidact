@@ -1,6 +1,8 @@
 # skidact (`skidact-core` / `skidact-net` `1.0.0-rc.6`, `skidact-os` `0.16.0`)
 
-Zero-trust QUIC + capability-gated automation workspace (`skidact-core`, `skidact-net`, `skidact-os` + isolated `adapters/skidact-mcp`, Rust Edition 2024).
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
+Zero-trust QUIC + capability-gated automation workspace (`skidact-core`, `skidact-net`, `skidact-os` + isolated `adapters/skidact-mcp`, Rust Edition 2024, licensed under `MITNC-1.1` / `LicenseRef-MITNC-1.1`).
 
 > Architecture & LTS 1.x Constitution (Single Source of Truth): [CONSTITUTION.md](./CONSTITUTION.md)
 > Normative Specs: [Wire & Persistence v1](./docs/SPEC-WIRE-v1.md) · [Canonical JSON v1](./docs/SPEC-CANONICAL-JSON-v1.md) · [Security Policy](./SECURITY.md)

@@ -179,7 +179,7 @@ pub(crate) fn resolve_and_verify_handle(
         return Err(OsError::stale_handle());
     }
     let cur_title = read_prop_str(&conn, &bus, &path, IFACE_ACCESSIBLE, "Name")
-        .map(|s| sanitize_text(&cur_role, &s, max_bytes));
+        .map(|s| sanitize_text("AXLabel", &s, max_bytes));
     if !handle_identity_matches(&exp_title, &cur_title, &None, &None) {
         return Err(OsError::stale_handle());
     }
@@ -236,7 +236,7 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
             expected_role: role.to_string(),
             expected_title: raw_title
                 .as_deref()
-                .map(|s| sanitize_text(role, s, max_text_bytes)),
+                .map(|s| sanitize_text("AXLabel", s, max_text_bytes)),
             max_text_bytes,
         }
     }
@@ -254,11 +254,12 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
         _raw_id: Option<&str>,
         max_text_bytes: usize,
     ) -> AxNode {
-        let san = |s: &str| sanitize_text(role, s, max_text_bytes);
-        let title = raw_title.map(san);
+        let san_label = |s: &str| sanitize_text("AXLabel", s, max_text_bytes);
+        let san_val = |s: &str| sanitize_text(role, s, max_text_bytes);
+        let title = raw_title.map(san_label);
         let help = read_prop_str(self.conn, bus, path, IFACE_ACCESSIBLE, "Description")
             .as_deref()
-            .map(san);
+            .map(san_label);
         let states: Vec<u32> = proxy(self.conn, bus, path, IFACE_ACCESSIBLE)
             .and_then(|acc| block_on(acc.call("GetState", &())).ok())
             .unwrap_or_default();
@@ -275,7 +276,7 @@ impl AxWalkBackend for LinuxWalkBackend<'_> {
                 })?
             })
             .as_deref()
-            .map(san);
+            .map(san_val);
         let typed_value = proxy(self.conn, bus, path, IFACE_VALUE)
             .and_then(|p| block_on(p.get_property::<f64>("CurrentValue")).ok())
             .filter(|f| f.is_finite())

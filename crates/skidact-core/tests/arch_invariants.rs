@@ -496,19 +496,23 @@ fn invariant_11_crate_licenses_and_fixtures_match_root() {
         panic!("workspace_root failed");
     };
 
-    for license in ["LICENSE"] {
-        let root_bytes = fs::read(root.join(license))
-            .unwrap_or_else(|e| panic!("failed to read root {license}: {e}"));
-        for crate_name in ["skidact-core", "skidact-net", "skidact-os"] {
-            let crate_license = root.join("crates").join(crate_name).join(license);
-            let crate_bytes = fs::read(&crate_license)
-                .unwrap_or_else(|e| panic!("failed to read {}: {e}", crate_license.display()));
-            assert_eq!(
-                crate_bytes,
-                root_bytes,
-                "{} must be byte-identical to root {}",
-                crate_license.display(),
-                license
+    let root_license = fs::read(root.join("LICENSE"))
+        .unwrap_or_else(|e| panic!("failed to read root LICENSE: {e}"));
+    for crate_name in ["skidact-core", "skidact-net", "skidact-os"] {
+        let crate_dir = root.join("crates").join(crate_name);
+        let crate_license = crate_dir.join("LICENSE");
+        let crate_bytes = fs::read(&crate_license)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", crate_license.display()));
+        assert_eq!(
+            crate_bytes,
+            root_license,
+            "{} must be byte-identical to root LICENSE",
+            crate_license.display(),
+        );
+        for legacy in ["LICENSE-MIT", "LICENSE-APACHE"] {
+            assert!(
+                !crate_dir.join(legacy).exists() && !root.join(legacy).exists(),
+                "legacy license file {legacy} must not exist"
             );
         }
     }

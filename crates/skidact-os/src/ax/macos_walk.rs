@@ -257,17 +257,19 @@ impl AxWalkBackend for MacOsWalkBackend {
         raw_id: Option<&str>,
         max_text_bytes: usize,
     ) -> AxNode {
-        let san = |s: &str| sanitize_text(role, s, max_text_bytes);
-        let title = raw_title.map(san);
+        let san_label = |s: &str| sanitize_text("AXLabel", s, max_text_bytes);
+        let title = raw_title.map(san_label);
         let (value, typed_value) = read_value_and_typed(elem, role, max_text_bytes);
-        let identifier = raw_id.map(san);
+        let identifier = raw_id.map(san_label);
         let enabled = read_bool_attr(elem, ax::attr::enabled());
         let selected = read_bool_attr(elem, ax::attr::selected());
         let placeholder = read_str_attr(elem, ax::attr::placeholder_value())
             .as_deref()
-            .map(san);
-        let help = read_str_attr(elem, ax::attr::help()).as_deref().map(san);
-        let url = read_url_attr(elem).as_deref().map(san);
+            .map(san_label);
+        let help = read_str_attr(elem, ax::attr::help())
+            .as_deref()
+            .map(san_label);
+        let url = read_url_attr(elem).as_deref().map(san_label);
         let focused = read_bool_attr(elem, ax::attr::focused());
         let bounds = read_bounds(elem);
 

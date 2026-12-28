@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Re-licensed repository, workspace crates, and `adapters/skidact-mcp` to `MITNC-1.1` (`LicenseRef-MITNC-1.1`, `license-file = "LICENSE"`).
+- Fixed `skidact-os` `AXSecureTextField` / password-role over-redaction in `macos_walk.rs`, `linux_walk.rs`, and `mock/ax.rs`: `value`/`typed_value` remain `[REDACTED]` while `title`/`placeholder`/`help` preserve control labels (still subject to token/PEM redaction).
+
 ### Added
 - `docs/SPEC-WIRE-v1.md` and `docs/SPEC-CANONICAL-JSON-v1.md` normative specifications.
 - `compat/v1.0/vectors.json` cross-language test vectors and zero-dependency `scripts/verify_vectors.py` verifier.
